@@ -113,28 +113,26 @@ struct TaskComposerView: View {
     }
 
     private var directionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            FieldLabel(number: "01", text: language.text("大方向", "Direction"))
-            TextField(language.text("例如：产品发布 / 健身 / 学习", "e.g. Product Launch / Fitness / Learning"), text: $direction)
-                .deckTextField()
-                .accessibilityLabel(language.text("大方向", "Direction"))
-
-            if !store.directions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(store.directions, id: \.self) { item in
-                            Button(item) { direction = item }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(direction == item ? DeckTheme.void : DeckTheme.muted)
-                                .padding(.horizontal, 9)
-                                .frame(height: 24)
-                                .background(direction == item ? DeckTheme.cyan : DeckTheme.panelRaised)
-                                .clipShape(Capsule())
-                        }
-                    }
-                }
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                FieldLabel(number: "01", text: language.text("大方向", "Direction"))
+                Spacer()
+                Label(
+                    language.text("选择已有或创建新方向", "Choose existing or create new"),
+                    systemImage: "arrow.down.circle"
+                )
+                .font(.system(size: 7.5, weight: .bold))
+                .foregroundStyle(DeckTheme.cyan)
             }
+
+            DirectionInputField(direction: $direction, directions: store.directions)
+
+            Text(language.text(
+                "方向用于归类长期目标；点击输入框即可从匹配结果中选择。",
+                "Directions group long-term goals; click the field to choose from matching results."
+            ))
+            .font(.system(size: 8, weight: .medium))
+            .foregroundStyle(DeckTheme.muted)
         }
     }
 
@@ -405,6 +403,227 @@ struct TaskComposerView: View {
             subtask.position = position
             return subtask
         }
+    }
+}
+
+struct DirectionInputField: View {
+    @EnvironmentObject private var language: LanguageStore
+    @Binding var direction: String
+    let directions: [String]
+    var compact = false
+
+    @State private var showingSuggestions = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: compact ? 7 : 9) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: compact ? 9 : 11, weight: .bold))
+                .foregroundStyle(DeckTheme.cyan)
+
+            TextField(
+                language.text("搜索或输入方向", "Search or enter a direction"),
+                text: $direction
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: compact ? 10 : 12, weight: .medium))
+            .focused($isFocused)
+            .onSubmit {
+                direction = trimmedDirection
+                showingSuggestions = false
+            }
+            .accessibilityLabel(language.text("大方向", "Direction"))
+            .accessibilityHint(language.text(
+                "输入时会显示匹配的已有方向，也可以创建新方向",
+                "Typing shows matching existing directions and also allows a new direction"
+            ))
+
+            if !direction.isEmpty {
+                Button {
+                    direction = ""
+                    showingSuggestions = true
+                    isFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(DeckTheme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(language.text("清空方向", "Clear direction"))
+            }
+
+            Button {
+                showingSuggestions.toggle()
+                if showingSuggestions { isFocused = true }
+            } label: {
+                Image(systemName: showingSuggestions ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8, weight: .black))
+                    .foregroundStyle(DeckTheme.cyan)
+                    .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
+                    .background(DeckTheme.cyan.opacity(0.09))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(language.text("显示匹配方向", "Show matching directions"))
+        }
+        .padding(.horizontal, compact ? 10 : 12)
+        .frame(height: compact ? 34 : 42)
+        .background(compact ? DeckTheme.panelRaised : DeckTheme.panel)
+        .clipShape(RoundedRectangle(cornerRadius: compact ? 7 : 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: compact ? 7 : 9)
+                .stroke(showingSuggestions || isFocused ? DeckTheme.cyan : DeckTheme.border, lineWidth: 1)
+        )
+        .popover(isPresented: $showingSuggestions, arrowEdge: .top) {
+            directionSuggestions
+        }
+        .onChange(of: isFocused) { focused in
+            if focused { showingSuggestions = true }
+        }
+        .onChange(of: direction) { _ in
+            if isFocused { showingSuggestions = true }
+        }
+    }
+
+    private var directionSuggestions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TASKDECK // DIRECTION")
+                        .font(.system(size: 7, weight: .black))
+                        .tracking(0.9)
+                        .foregroundStyle(DeckTheme.cyan)
+                    Text(language.text("匹配方向", "Matching Directions"))
+                        .font(.system(size: 12, weight: .black))
+                }
+                Spacer()
+                Text("\(matchingDirections.count)")
+                    .font(.system(size: 9, weight: .black))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+
+            if matchingDirections.isEmpty {
+                Text(trimmedDirection.isEmpty
+                    ? language.text("暂无已有方向，直接输入即可创建。", "No existing direction yet. Type to create one.")
+                    : language.text("没有匹配的已有方向。", "No existing direction matches."))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(DeckTheme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(matchingDirections, id: \.self) { item in
+                            directionButton(item)
+                        }
+                    }
+                }
+                .frame(maxHeight: 190)
+                .scrollIndicators(.never)
+            }
+
+            if canCreateDirection {
+                Divider().overlay(DeckTheme.border)
+                Button {
+                    selectDirection(trimmedDirection)
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .black))
+                            .foregroundStyle(DeckTheme.void)
+                            .frame(width: 24, height: 24)
+                            .background(DeckTheme.cyan)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        Text(language.format(
+                            "创建新方向“%@”",
+                            "Create new direction “%@”",
+                            trimmedDirection
+                        ))
+                        .font(.system(size: 9, weight: .bold))
+                        .lineLimit(1)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(language.format(
+                    "创建新方向 %@",
+                    "Create new direction %@",
+                    trimmedDirection
+                ))
+            }
+        }
+        .padding(14)
+        .frame(width: compact ? 292 : 360)
+        .background(DeckTheme.void)
+        .foregroundStyle(DeckTheme.text)
+        .fontDesign(.monospaced)
+    }
+
+    private func directionButton(_ item: String) -> some View {
+        Button {
+            selectDirection(item)
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: item.caseInsensitiveCompare(trimmedDirection) == .orderedSame
+                    ? "checkmark.circle.fill"
+                    : "folder")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(DeckTheme.cyan)
+                    .frame(width: 24, height: 24)
+                    .background(DeckTheme.cyan.opacity(0.09))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                Text(item)
+                    .font(.system(size: 9, weight: .bold))
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "arrow.turn.down.left")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 36)
+            .background(DeckTheme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeckTheme.border))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(language.text("选择方向", "Select direction") + " " + item)
+    }
+
+    private var trimmedDirection: String {
+        direction.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var availableDirections: [String] {
+        directions.filter { !$0.isEmpty && $0 != "未分类" }
+    }
+
+    private var matchingDirections: [String] {
+        let query = trimmedDirection
+        guard !query.isEmpty else { return Array(availableDirections.prefix(8)) }
+        return availableDirections
+            .filter { $0.localizedCaseInsensitiveContains(query) }
+            .sorted { left, right in
+                let normalizedQuery = query.lowercased()
+                let leftPrefix = left.lowercased().hasPrefix(normalizedQuery)
+                let rightPrefix = right.lowercased().hasPrefix(normalizedQuery)
+                if leftPrefix != rightPrefix { return leftPrefix }
+                return left.localizedCaseInsensitiveCompare(right) == .orderedAscending
+            }
+            .prefix(8)
+            .map { $0 }
+    }
+
+    private var canCreateDirection: Bool {
+        !trimmedDirection.isEmpty
+            && !availableDirections.contains { $0.caseInsensitiveCompare(trimmedDirection) == .orderedSame }
+    }
+
+    private func selectDirection(_ value: String) {
+        direction = value
+        showingSuggestions = false
+        isFocused = false
     }
 }
 

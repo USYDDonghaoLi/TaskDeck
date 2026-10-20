@@ -65,6 +65,36 @@ final class TaskDeckTests: XCTestCase {
     }
 
     @MainActor
+    func testFocusHUDSubtaskTogglePersistsWithoutInterruptingFocus() throws {
+        try withTemporaryDatabase { databaseURL in
+            let store = TaskStore(databaseURL: databaseURL)
+            let focus = FocusStore(databaseURL: databaseURL)
+            let task = store.add(
+                direction: "Release",
+                title: "Ship the focus HUD",
+                estimatedMinutes: 25,
+                dueAt: nil,
+                reminderEnabled: false,
+                subtasks: [
+                    Subtask(title: "Verify the controls"),
+                    Subtask(title: "Write the release notes")
+                ]
+            )
+            let subtaskID = try XCTUnwrap(task.subtasks.first?.id)
+
+            XCTAssertTrue(focus.beginOrToggle(task, now: Date(timeIntervalSince1970: 1_812_000_000)))
+            store.toggleSubtask(taskID: task.id, subtaskID: subtaskID)
+
+            XCTAssertEqual(focus.active?.taskID, task.id)
+            XCTAssertFalse(focus.active?.isPaused ?? true)
+            XCTAssertTrue(focus.sessions.isEmpty)
+            let reopened = TaskStore(databaseURL: databaseURL)
+            XCTAssertTrue(reopened.tasks.first?.subtasks.first?.isCompleted == true)
+            XCTAssertFalse(reopened.tasks.first?.isCompleted ?? true)
+        }
+    }
+
+    @MainActor
     func testTaskLifecyclePersistsWithoutTouchingUserData() throws {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)

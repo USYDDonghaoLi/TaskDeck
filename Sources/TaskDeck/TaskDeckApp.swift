@@ -179,9 +179,16 @@ private struct MenuBarQuickAddView: View {
                 }
             }
 
-            TextField(language.text("大方向（可选）", "Direction (optional)"), text: $direction)
-                .quickAddField()
-                .accessibilityLabel(language.text("大方向", "Direction"))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(language.text("大方向 · 可搜索或新建", "Direction · Search or create").uppercased())
+                    .font(.system(size: 7, weight: .black))
+                    .foregroundStyle(DeckTheme.cyan)
+                DirectionInputField(
+                    direction: $direction,
+                    directions: store.directions,
+                    compact: true
+                )
+            }
             TextField(language.text("精准任务描述", "Precise task description"), text: $title)
                 .quickAddField()
                 .onSubmit(save)
@@ -465,6 +472,7 @@ private struct FocusHUDView: View {
     @EnvironmentObject private var presentation: FocusHUDPresentationState
     @EnvironmentObject private var language: LanguageStore
     @State private var isSwitcherPresented = false
+    @State private var isSubtasksPresented = false
     @State private var switchSearch = ""
 
     var body: some View {
@@ -496,6 +504,7 @@ private struct FocusHUDView: View {
         }
         .onChange(of: focus.active?.taskID) { _ in
             isSwitcherPresented = false
+            isSubtasksPresented = false
             switchSearch = ""
         }
     }
@@ -576,6 +585,44 @@ private struct FocusHUDView: View {
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let task = activeTask, !task.subtasks.isEmpty {
+                        Button {
+                            isSubtasksPresented.toggle()
+                        } label: {
+                            VStack(spacing: 1) {
+                                Image(systemName: "checklist")
+                                    .font(.system(size: 9, weight: .black))
+                                Text("\(task.completedSubtaskCount)/\(task.subtasks.count)")
+                                    .font(.system(size: 5.5, weight: .black))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(task.completedSubtaskCount == task.subtasks.count
+                                ? DeckTheme.lime
+                                : DeckTheme.cyan)
+                            .frame(width: 38, height: 34)
+                            .background(DeckTheme.cyan.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(DeckTheme.cyan.opacity(0.22), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $isSubtasksPresented, arrowEdge: .bottom) {
+                            FocusSubtaskPopover(
+                                taskID: task.id,
+                                isPresented: $isSubtasksPresented
+                            )
+                        }
+                        .help(language.text("勾选当前任务的子任务", "Check subtasks for the current task"))
+                        .accessibilityLabel(language.format(
+                            "打开子任务，已完成 %d 项，共 %d 项",
+                            "Open subtasks, %d of %d completed",
+                            task.completedSubtaskCount,
+                            task.subtasks.count
+                        ))
+                    }
 
                     Button {
                         switchSearch = ""
@@ -731,6 +778,11 @@ private struct FocusHUDView: View {
         direction == "未分类" ? language.text("未分类", "Uncategorized") : direction
     }
 
+    private var activeTask: TaskItem? {
+        guard let taskID = focus.active?.taskID else { return nil }
+        return store.activeTasks.first { $0.id == taskID }
+    }
+
     private func progress(_ elapsed: TimeInterval, targetMinutes: Int) -> Double {
         min(1, elapsed / Double(max(60, targetMinutes * 60)))
     }
@@ -742,6 +794,115 @@ private struct FocusHUDView: View {
         return hours > 0
             ? String(format: "%02d:%02d:%02d", hours, minutes, remaining)
             : String(format: "%02d:%02d", minutes, remaining)
+    }
+}
+
+private struct FocusSubtaskPopover: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var language: LanguageStore
+    let taskID: UUID
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("FOCUS // SUBTASKS")
+                        .font(.system(size: 8, weight: .black))
+                        .tracking(1.0)
+                        .foregroundStyle(DeckTheme.cyan)
+                    Text(language.text("当前任务步骤", "Current Task Steps"))
+                        .font(.system(size: 14, weight: .black))
+                }
+                Spacer()
+                if let task {
+                    Text("\(task.completedSubtaskCount)/\(task.subtasks.count)")
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle(task.completedSubtaskCount == task.subtasks.count
+                            ? DeckTheme.lime
+                            : DeckTheme.cyan)
+                        .monospacedDigit()
+                }
+                Button { isPresented = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .black))
+                        .frame(width: 26, height: 26)
+                        .background(DeckTheme.panelRaised)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(language.text("关闭子任务", "Close subtasks"))
+            }
+
+            if let task {
+                Text(task.title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(DeckTheme.muted)
+                    .lineLimit(1)
+
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(task.subtasks) { subtask in
+                            Button {
+                                store.toggleSubtask(taskID: task.id, subtaskID: subtask.id)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: subtask.isCompleted
+                                        ? "checkmark.square.fill"
+                                        : "square")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(subtask.isCompleted ? DeckTheme.lime : DeckTheme.cyan)
+                                    Text(subtask.title)
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(subtask.isCompleted ? DeckTheme.muted : DeckTheme.text)
+                                        .strikethrough(subtask.isCompleted)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 38)
+                                .background(DeckTheme.panel)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeckTheme.border))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(subtask.isCompleted
+                                ? language.text("恢复子任务", "Restore subtask") + " " + subtask.title
+                                : language.text("完成子任务", "Complete subtask") + " " + subtask.title)
+                            .accessibilityValue(subtask.isCompleted
+                                ? language.text("已完成", "Completed")
+                                : language.text("未完成", "Incomplete"))
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+                .scrollIndicators(.never)
+
+                Text(language.text(
+                    "勾选只更新步骤状态；专注计时和主任务会继续保持当前状态。",
+                    "Checking a step only updates that subtask; focus timing and the main task continue unchanged."
+                ))
+                .font(.system(size: 7, weight: .medium))
+                .foregroundStyle(DeckTheme.muted)
+            } else {
+                Text(language.text("当前任务已不可用", "The current task is no longer available"))
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(DeckTheme.muted)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
+        .background(DeckTheme.void)
+        .foregroundStyle(DeckTheme.text)
+        .fontDesign(.monospaced)
+    }
+
+    private var task: TaskItem? {
+        store.activeTasks.first { $0.id == taskID }
     }
 }
 

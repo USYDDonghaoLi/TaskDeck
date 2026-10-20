@@ -2,6 +2,14 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.4.0 (Build 18) - Focus Steps & Direction Suggestions
+
+- Added a subtask progress control to the top focus HUD for checking or restoring steps without interrupting the timer.
+- Kept the parent task and active focus state unchanged when a subtask is updated from the HUD.
+- Replaced the task composer's direction chips with a searchable dropdown that prioritizes prefix matches and supports creating a new direction.
+- Added the same searchable direction picker to Menu Bar Quick Add, with bilingual hints and VoiceOver descriptions.
+- Added isolated regression coverage proving that HUD subtask changes persist without completing the task or stopping focus.
+
 ## 2.3.1 (Build 17) - Configurable Focus HUD
 
 - Added Always Show, Show on Hover, and Hidden modes for the top focus HUD in Settings.

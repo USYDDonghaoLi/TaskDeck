@@ -33,6 +33,7 @@ This repository is public to document TaskDeck's design, implementation, and ong
 ## Features
 
 - Create tasks with a direction, a precise action, and an estimated duration
+- Match existing directions from a searchable dropdown when creating or editing a task, or create a new direction inline
 - Split work into individually checkable subtasks; recurring tasks receive a fresh incomplete copy
 - Use the visible pencil on a task card to edit its name, estimate, priority, notes, and schedule
 - Repeat tasks daily, on weekdays, weekly, or monthly
@@ -41,6 +42,7 @@ This repository is public to document TaskDeck's design, implementation, and ong
 - Start, pause, resume, and finish a focus session for a specific task
 - End focus without completing, end and complete, or end and switch to the next task, with an optional outcome note
 - Show the top focus HUD always, reveal it from a compact top-edge handle on hover, or hide it entirely
+- Check or restore the active task's subtasks directly from the top focus HUD without interrupting the timer
 - Optionally enable a Pomodoro timer with custom focus/break lengths, round alerts, and automatic breaks
 - Ask whether returned idle time should count, keeping focus reports accurate
 - Track the current completion streak and a 12-week activity heatmap
@@ -152,6 +154,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.3.1 (Build 17).
+Current version: TaskDeck 2.4.0 (Build 18).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.
