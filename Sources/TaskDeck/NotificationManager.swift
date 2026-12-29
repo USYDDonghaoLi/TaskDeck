@@ -7,9 +7,41 @@ import UserNotifications
 final class NotificationManager: ObservableObject {
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
 
+    private var widgetObserver: NSObjectProtocol?
+
     init(refreshesStatus: Bool = true) {
         if refreshesStatus {
             refreshStatus()
+            widgetObserver = DistributedNotificationCenter.default().addObserver(
+                forName: TaskDeckShared.widgetCompletionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.reconcileTaskReminders() }
+            }
+            reconcileTaskReminders()
+        }
+    }
+
+    /// The host also reconciles at launch if it was closed or the extension
+    /// was suspended between committing the task and updating notifications.
+    private func reconcileTaskReminders() {
+        UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
+            let pending = Set(requests.map(\.identifier).filter { UUID(uuidString: $0) != nil })
+            Task { @MainActor [weak self] in
+                guard let self, let tasks = try? TaskDeckShared.loadTasks() else { return }
+                let now = Date()
+                let upcoming = tasks.filter {
+                    $0.reminderEnabled && !$0.isDeleted && !$0.isCompleted && ($0.dueAt ?? .distantPast) > now
+                }
+                let obsolete = pending.subtracting(upcoming.map { $0.id.uuidString })
+                if !obsolete.isEmpty {
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: Array(obsolete))
+                }
+                for task in upcoming where !pending.contains(task.id.uuidString) {
+                    self.schedule(for: task)
+                }
+            }
         }
     }
 
@@ -23,26 +55,9 @@ final class NotificationManager: ObservableObject {
     }
 
     func schedule(for task: TaskItem) {
-        guard task.reminderEnabled, let date = task.dueAt, date > Date() else { return }
-
         let language = UserDefaults.standard.string(forKey: LanguageStore.defaultsKey)
             .flatMap(AppLanguage.init(rawValue:)) ?? .simplifiedChinese
-
-        let content = UNMutableNotificationContent()
-        content.title = "TASKDECK // \(task.displayDirection(in: language).uppercased())"
-        content.body = task.title
-        content.sound = .default
-
-        let components = Calendar.current.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second],
-            from: date
-        )
-        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-        let request = UNNotificationRequest(
-            identifier: task.id.uuidString,
-            content: content,
-            trigger: trigger
-        )
+        guard let request = TaskDeckShared.reminderRequest(for: task, language: language) else { return }
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
                 NSLog("TaskDeck could not schedule reminder: %@", error.localizedDescription)

@@ -10,6 +10,8 @@ struct LogicCheck {
         try checkPreviousAppGroupDatabaseMigration()
         try checkSharedStorageMigration()
         try checkCorruptDatabaseProtection()
+        try checkSchedulesAndWidgetCompletion()
+        try checkDailyPlanning()
         try checkTaskLifecycleAndBackups()
         try checkTrashUndoAndSafeRestore()
         try checkVersionOneDatabaseMigration()
@@ -19,7 +21,7 @@ struct LogicCheck {
         try checkArchiveRoundTrip()
         try checkCompletionStreak()
         checkLanguagePreference()
-        print("TaskDeck SQLite, migration, backup, editing, and JSON checks passed")
+        print("TaskDeck storage, migration, backup, editing, planning, focus, widget and JSON checks passed")
     }
 
     @MainActor
@@ -246,15 +248,129 @@ struct LogicCheck {
 
         let store = TaskStore(databaseURL: databaseURL)
         precondition(store.persistenceError != nil)
-        _ = store.add(
+        let rejected = store.add(
             direction: "安全检查",
             title: "这条记录只能留在内存",
             estimatedMinutes: 10,
             dueAt: nil,
             reminderEnabled: false
         )
+        precondition(rejected == nil && store.tasks.isEmpty)
         let databaseDataAfterAttemptedSave = try Data(contentsOf: databaseURL)
         precondition(databaseDataAfterAttemptedSave == corruptData)
+    }
+
+    @MainActor
+    private static func checkSchedulesAndWidgetCompletion() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        func date(_ day: Int, _ hour: Int = 9) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour))!
+        }
+        for day in 2...8 {
+            precondition(TaskSchedule.nextMondayMorning(after: date(day, 14), calendar: calendar) == date(9))
+        }
+        precondition(TaskRecurrence.daily.nextDate(after: date(2), completedAt: date(5, 8), calendar: calendar) == date(5))
+        precondition(TaskRecurrence.weekdays.nextDate(after: date(2), completedAt: date(6), calendar: calendar) == date(9))
+        precondition(TaskRecurrence.weekly.nextDate(after: date(2), completedAt: date(16), calendar: calendar) == date(23))
+        precondition(TaskRecurrence.monthly.nextDate(after: date(2), completedAt: date(5), calendar: calendar)
+            == calendar.date(byAdding: .month, value: 1, to: date(2)))
+
+        let root = temporaryRoot("TaskDeckWidgetFocus")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        let task = store.add(direction: "Test", title: "Recurring", estimatedMinutes: 20,
+                             dueAt: date(2), reminderEnabled: true, recurrence: .daily)!
+        let other = store.add(direction: "Test", title: "Another", estimatedMinutes: 20,
+                              dueAt: nil, reminderEnabled: false)!
+        let now = date(9, 14)
+        precondition(focus.beginOrToggle(task, now: now.addingTimeInterval(-120)))
+        focus.pause(now: now.addingTimeInterval(-90))
+        focus.resume(now: now.addingTimeInterval(-45))
+        let completion = try TaskDeckShared.completeTask(id: task.id, at: url, now: now, calendar: calendar)
+        let repeated = try TaskDeckShared.completeTask(id: task.id, at: url, now: now, calendar: calendar)
+        precondition(repeated == nil && completion?.nextTask?.dueAt == date(10))
+        precondition(TaskDeckShared.reminderRequest(for: completion!.task, language: .english, now: now) == nil)
+        precondition(TaskDeckShared.reminderRequest(for: completion!.nextTask!, language: .english, now: now) != nil)
+        store.refreshFromDisk()
+        focus.refreshFromDatabase()
+        precondition(store.tasks.count == 3 && focus.active == nil && focus.seconds(for: task.id) == 75)
+        precondition(store.update(task) == nil, "A stale editor must not restore a completed task")
+        precondition(focus.beginOrToggle(other, now: now))
+        focus.pause(now: now.addingTimeInterval(15))
+        _ = try TaskDeckShared.toggleTask(id: other.id, at: url, now: now.addingTimeInterval(30))
+        let reopened = FocusStore(databaseURL: url)
+        precondition(reopened.active == nil && reopened.seconds(for: other.id) == 15)
+        let next = completion!.nextTask!
+        precondition(store.toggle(next, now: date(14, 0))?.dueAt == date(14))
+        precondition(store.report(for: .day, reference: date(13)).completedCount == 0)
+        precondition(store.report(for: .day, reference: date(14)).completedCount == 1)
+        precondition(store.toggle(next, now: date(14, 12)) == nil && store.tasks.count == 4)
+    }
+
+    @MainActor
+    private static func checkDailyPlanning() throws {
+        let root = temporaryRoot("TaskDeckDailyPlanning")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 11))!
+        let midnight = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: midnight)!
+        let nextWeek = calendar.date(byAdding: .day, value: 7, to: midnight)!
+        precondition(tomorrow.timeIntervalSince(midnight) == 23 * 3_600)
+
+        let done = (1...2).map {
+            TaskItem(direction: "Plan", title: "Task \($0)", estimatedMinutes: 240, dueAt: now, completedAt: now)
+        }
+        let inbox = (1...8).map {
+            TaskItem(direction: "Inbox", title: "Idea \($0)", estimatedMinutes: 90)
+        }
+        let older = TaskItem(direction: "Plan", title: "Carried", estimatedMinutes: 75, dueAt: midnight.addingTimeInterval(-1))
+        let later = TaskItem(direction: "Plan", title: "Next week", estimatedMinutes: 60, dueAt: nextWeek)
+        let unscheduledDone = TaskItem(direction: "Inbox", title: "Quick", estimatedMinutes: 40, completedAt: now)
+        let deleted = TaskItem(direction: "Plan", title: "Deleted", estimatedMinutes: 60, dueAt: now, deletedAt: now)
+        let fixture = done + inbox + [older, later, unscheduledDone, deleted]
+        try TaskDatabase(url: url).replaceTasks(fixture)
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let full = store.dailyPlan(on: now)
+        precondition(full.progress == 1 && full.plannedMinutes == 480 && full.excessMinutes == 0)
+        precondition(store.tasks(for: .inbox, reference: now).count == 8)
+        precondition(store.tasks(for: .overdue, reference: now).map(\.id) == [older.id])
+        precondition(store.tasks(for: .allTasks, reference: now).count == 10)
+        precondition(store.report(for: .day, reference: now).completedCount == 3)
+        precondition(store.tasks(for: .nextSevenDays, reference: now).isEmpty)
+        let tonight = TaskSchedule.today(after: tomorrow.addingTimeInterval(-90), calendar: calendar)
+        precondition(tonight < tomorrow && tonight > tomorrow.addingTimeInterval(-90))
+        let added = store.reschedule(inbox[0], to: tonight)!
+        let over = store.dailyPlan(on: now)
+        precondition(over.plannedMinutes == 570 && over.excessMinutes == 90 && over.availableMinutes == 0)
+        precondition(over.progress == 2.0 / 3.0 && over.load == 1.1875)
+        precondition(over.completionPercent == 66 && over.pending.map(\.id) == [added.id])
+        precondition(DailyPlan.duration(over.excessMinutes) == "1h 30m")
+        precondition(store.dailyPlan(on: now, budgetMinutes: 600).availableMinutes == 30)
+        precondition(store.tasks(for: .nextSevenDays, reference: now).map(\.id) == [added.id])
+        _ = store.reschedule(added, to: TaskSchedule.tomorrowMorning(after: now, calendar: calendar))
+        let reopened = TaskStore(databaseURL: url, calendar: calendar)
+        precondition(reopened.dailyPlan(on: now).progress == 1)
+        precondition(reopened.tasks(for: .inbox, reference: now).count == 7)
+        precondition(reopened.tasks(for: .tomorrow, reference: now).map(\.id) == [added.id])
+        precondition(reopened.dailyPlan(on: tomorrow).plannedMinutes == 90)
+        precondition(reopened.reschedule(added, to: nil)?.dueAt == nil)
+        precondition(reopened.tasks(for: .inbox, reference: now).count == 8)
+        precondition(reopened.reschedule(done[0], to: tomorrow) == nil)
+
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        precondition(focus.beginOrToggle(older, now: midnight.addingTimeInterval(-300)))
+        focus.pause(now: midnight.addingTimeInterval(120))
+        precondition(focus.focusedToday(at: now) == 120)
+        focus.resume(now: now.addingTimeInterval(-180))
+        precondition(focus.focusedToday(at: now) == 300)
+        _ = focus.finish(now: now)
+        precondition(focus.focusedToday(at: now) == 300 && focus.seconds(for: older.id) == 600)
     }
 
     @MainActor
@@ -270,14 +386,14 @@ struct LogicCheck {
             estimatedMinutes: 45,
             dueAt: Date().addingTimeInterval(3_600),
             reminderEnabled: true
-        )
+        )!
         var editable = store.add(
             direction: "学习",
             title: "回顾 Swift 并记五条笔记",
             estimatedMinutes: 25,
             dueAt: nil,
             reminderEnabled: false
-        )
+        )!
 
         editable.title = "回顾 Swift 并记录五条笔记"
         editable.estimatedMinutes = 50
@@ -306,9 +422,11 @@ struct LogicCheck {
             dueAt: Date().addingTimeInterval(10_800),
             reminderEnabled: true,
             recurrence: .daily
-        )
+        )!
         precondition(store.toggle(recurring)?.recurrence == .daily)
-        _ = store.toggle(recurring)
+        let completed = store.tasks.first { $0.id == recurring.id }!
+        _ = store.toggle(completed)
+        precondition(store.tasks.first { $0.id == recurring.id }?.isCompleted == false)
         precondition(store.toggle(recurring) == nil)
 
         // Generate more than the retention limit and verify the newest 30 remain.
@@ -334,7 +452,7 @@ struct LogicCheck {
 
         let store = TaskStore(databaseURL: databaseURL)
         let focus = FocusStore(databaseURL: databaseURL)
-        let first = store.add(direction: "安全删除", title: "保留任务 A", estimatedMinutes: 20, dueAt: nil, reminderEnabled: false)
+        let first = store.add(direction: "安全删除", title: "保留任务 A", estimatedMinutes: 20, dueAt: nil, reminderEnabled: false)!
         store.delete(first)
         precondition(store.activeTasks.isEmpty)
         precondition(store.trashedTasks.map(\.id) == [first.id])
@@ -436,7 +554,7 @@ struct LogicCheck {
                 Subtask(title: "验收 API 搜索", position: 0),
                 Subtask(title: "检查菜单栏", position: 1)
             ]
-        )
+        )!
         let unscheduled = store.add(
             direction: "学习",
             title: "整理 SwiftUI 笔记",
@@ -444,7 +562,7 @@ struct LogicCheck {
             priority: .important,
             dueAt: nil,
             reminderEnabled: false
-        )
+        )!
         _ = store.add(
             direction: "计划",
             title: "准备下周迭代",
@@ -454,9 +572,9 @@ struct LogicCheck {
         )
 
         precondition(store.tasks(for: .today, searchText: "API").map(\.id) == [overdue.id])
-        precondition(store.tasks(for: .inbox, priorityFilter: .urgent, dateFilter: .overdue).map(\.id) == [overdue.id])
+        precondition(store.tasks(for: .allTasks, priorityFilter: .urgent, dateFilter: .overdue).map(\.id) == [overdue.id])
         precondition(store.tasks(for: .inbox, priorityFilter: .important, dateFilter: .unscheduled).map(\.id) == [unscheduled.id])
-        precondition(store.tasks(for: .inbox, dateFilter: .upcoming).count == 1)
+        precondition(store.tasks(for: .allTasks, dateFilter: .upcoming).count == 1)
 
         let firstSubtaskID = overdue.subtasks[0].id
         store.toggleSubtask(taskID: overdue.id, subtaskID: firstSubtaskID)
@@ -481,7 +599,7 @@ struct LogicCheck {
             reminderEnabled: false,
             recurrence: .daily,
             subtasks: [Subtask(title: "步骤一", completedAt: Date()), Subtask(title: "步骤二")]
-        )
+        )!
         guard let next = store.toggle(recurring) else {
             preconditionFailure("Expected a new recurring task")
         }
@@ -535,7 +653,7 @@ struct LogicCheck {
             estimatedMinutes: 20,
             dueAt: nil,
             reminderEnabled: false
-        )
+        )!
         _ = staleWindow.add(
             direction: "并发安全",
             title: "旧视图再添加一件事",
@@ -576,7 +694,7 @@ struct LogicCheck {
             priority: .important,
             dueAt: nil,
             reminderEnabled: false
-        )
+        )!
         let base = Date(timeIntervalSince1970: 1_788_300_000)
         precondition(sourceFocus.beginOrToggle(task, now: base))
         _ = sourceFocus.finish(note: "完成归档验证", now: base.addingTimeInterval(300))

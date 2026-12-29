@@ -36,8 +36,9 @@ struct DashboardView: View {
 
             HStack(spacing: 0) {
                 SidebarView(
-                    filter: $filter,
-                    selectedDirection: $selectedDirection,
+                    filter: filter,
+                    selectedDirection: selectedDirection,
+                    onSelect: selectFilter,
                     onAdd: presentNewTask
                 )
                 .frame(width: 224)
@@ -92,6 +93,7 @@ struct DashboardView: View {
         }
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
                 if let deleted = store.lastDeletedTask {
@@ -139,7 +141,7 @@ struct DashboardView: View {
             }
         }
         .sheet(isPresented: $showingComposer, onDismiss: { editingTask = nil }) {
-            TaskComposerView(editingTask: editingTask)
+            TaskComposerView(editingTask: editingTask, filter: filter, selectedDirection: selectedDirection)
                 .environmentObject(store)
                 .environmentObject(notifications)
                 .environmentObject(language)
@@ -160,18 +162,23 @@ struct DashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckNewTask)) { _ in presentNewTask() }
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckFocusSearch)) { _ in searchFocused = true }
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckClearFilters)) { _ in
-            searchText = ""
-            priorityFilter = .all
-            dateFilter = .all
-            selectedDirection = nil
+            selectFilter(filter)
         }
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckOpenDesktop)) { _ in openWindow(id: "desktop") }
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckSelectFilter)) { notification in
             guard let rawValue = notification.object as? String, let selected = TaskFilter(rawValue: rawValue) else { return }
-            filter = selected
-            selectedDirection = nil
-            highlightedTaskID = nil
+            selectFilter(selected)
         }
+    }
+
+    private func selectFilter(_ selected: TaskFilter, direction: String? = nil) {
+        searchFocused = false
+        searchText = ""
+        priorityFilter = .all
+        dateFilter = .all
+        highlightedTaskID = nil
+        selectedDirection = direction
+        filter = selected
     }
 
     private func presentNewTask() {
@@ -187,25 +194,22 @@ struct DashboardView: View {
     private func openDeepLink(_ url: URL) {
         guard url.scheme?.lowercased() == "taskdeck" else { return }
 
-        if url.host?.lowercased() == "today" {
-            filter = .today
-            selectedDirection = nil
-            highlightedTaskID = nil
-            return
-        }
+        switch url.host?.lowercased() {
+        case "today": selectFilter(.today)
+        case "inbox": selectFilter(.inbox)
+        case "task":
+            guard
+                let idText = url.pathComponents.dropFirst().first,
+                let id = UUID(uuidString: idText),
+                let task = store.activeTasks.first(where: { $0.id == id })
+            else { return }
 
-        guard
-            url.host?.lowercased() == "task",
-            let idText = url.pathComponents.dropFirst().first,
-            let id = UUID(uuidString: idText),
-            let task = store.activeTasks.first(where: { $0.id == id })
-        else { return }
-
-        filter = task.isCompleted ? .completed : .inbox
-        selectedDirection = task.normalizedDirection
-        highlightedTaskID = nil
-        DispatchQueue.main.async {
-            highlightedTaskID = id
+            let destination: TaskFilter = task.isCompleted ? .completed : (task.dueAt == nil ? .inbox : .allTasks)
+            selectFilter(destination, direction: task.normalizedDirection)
+            DispatchQueue.main.async {
+                highlightedTaskID = id
+            }
+        default: return
         }
     }
 
@@ -266,7 +270,7 @@ private struct OnboardingView: View {
                     onboardingFeature(
                         "command",
                         language.text("键盘优先", "Keyboard First"),
-                        language.text("⌘N 新建 · ⌘F 搜索 · ⌘1/2/3 切换任务流", "⌘N new · ⌘F search · ⌘1/2/3 switch task views")
+                        language.text("⌘N 新建 · ⌘F 搜索 · ⌘1/2/3/4 切换任务流", "⌘N new · ⌘F search · ⌘1/2/3/4 switch task views")
                     )
                 }
                 .frame(maxWidth: 780)
@@ -406,8 +410,9 @@ private struct SearchFilterBar: View {
 private struct SidebarView: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var language: LanguageStore
-    @Binding var filter: TaskFilter
-    @Binding var selectedDirection: String?
+    let filter: TaskFilter
+    let selectedDirection: String?
+    let onSelect: (TaskFilter, String?) -> Void
     let onAdd: () -> Void
 
     var body: some View {
@@ -434,7 +439,7 @@ private struct SidebarView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 20)
-            .padding(.bottom, 24)
+            .padding(.bottom, 18)
 
             Button(action: onAdd) {
                 HStack {
@@ -466,11 +471,10 @@ private struct SidebarView: View {
                     SidebarRow(
                         title: item.title(in: language.current),
                         symbol: item.symbol,
-                        count: count(for: item),
+                        count: store.count(for: item),
                         isSelected: filter == item && selectedDirection == nil
                     ) {
-                        filter = item
-                        selectedDirection = nil
+                        onSelect(item, nil)
                     }
                 }
             }
@@ -478,10 +482,10 @@ private struct SidebarView: View {
 
             Text(language.text("作战方向", "Directions"))
                 .sidebarLabel()
-                .padding(.top, 22)
+                .padding(.top, 16)
 
             ScrollView {
-                VStack(spacing: 4) {
+                LazyVStack(spacing: 4) {
                     ForEach(store.directions, id: \.self) { direction in
                         SidebarRow(
                             title: direction,
@@ -489,15 +493,12 @@ private struct SidebarView: View {
                             count: store.count(for: direction),
                             isSelected: selectedDirection == direction
                         ) {
-                            filter = .inbox
-                            selectedDirection = direction
+                            onSelect(.allTasks, direction)
                         }
                     }
                 }
                 .padding(.horizontal, 10)
             }
-
-            Spacer(minLength: 16)
 
             HStack(spacing: 7) {
                 Circle()
@@ -512,14 +513,6 @@ private struct SidebarView: View {
             .padding(18)
         }
         .background(DeckTheme.panel.opacity(0.58))
-    }
-
-    private func count(for item: TaskFilter) -> Int {
-        switch item {
-        case .today: return store.tasks(for: .today).filter { !$0.isCompleted }.count
-        case .inbox: return store.pendingTasks.count
-        case .completed: return store.tasks(for: .completed).count
-        }
     }
 }
 

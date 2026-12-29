@@ -14,7 +14,7 @@ final class FocusStore: ObservableObject {
     init(
         databaseURL: URL? = nil,
         legacyDirectory: URL? = nil,
-        calendar: Calendar = .current
+        calendar: Calendar = .autoupdatingCurrent
     ) {
         self.databaseURL = databaseURL ?? TaskDeckShared.databaseURL()
         self.calendar = calendar
@@ -53,8 +53,7 @@ final class FocusStore: ObservableObject {
                 let segmentSeconds = max(0, now.timeIntervalSince(runningSince))
                 updated.accumulatedSeconds += segmentSeconds
                 updated.runningSince = nil
-                let session = makeSession(
-                    for: current,
+                let session = current.session(
                     startedAt: runningSince,
                     endedAt: now,
                     seconds: segmentSeconds
@@ -94,8 +93,7 @@ final class FocusStore: ObservableObject {
         let segmentSeconds = max(0, now.timeIntervalSince(runningSince))
         updated.accumulatedSeconds += segmentSeconds
         updated.runningSince = nil
-        let session = makeSession(
-            for: current,
+        let session = current.session(
             startedAt: runningSince,
             endedAt: now,
             seconds: segmentSeconds
@@ -149,8 +147,7 @@ final class FocusStore: ObservableObject {
         let focusedSeconds = max(0, idleStart.timeIntervalSince(runningSince))
         updated.accumulatedSeconds += focusedSeconds
         updated.runningSince = nil
-        let focusedSession = makeSession(
-            for: current,
+        let focusedSession = current.session(
             startedAt: runningSince,
             endedAt: idleStart,
             seconds: focusedSeconds
@@ -221,6 +218,15 @@ final class FocusStore: ObservableObject {
         let start = calendar.startOfDay(for: date)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
         return totalSeconds(in: DateInterval(start: start, end: end))
+    }
+
+    /// Previously paused segments are persisted. Count only the unsaved running interval here.
+    func focusedToday(at now: Date) -> Int {
+        let start = calendar.startOfDay(for: now)
+        let today = DateInterval(start: start, end: now)
+        let recorded = sessions.reduce(0) { $0 + $1.seconds(in: today) }
+        guard let running = active?.runningSince else { return recorded }
+        return recorded + max(0, Int(now.timeIntervalSince(max(start, running))))
     }
 
     func refreshFromDatabase() {
@@ -320,46 +326,10 @@ final class FocusStore: ObservableObject {
     }
 
     private func sessionsNeededToFinish(_ active: ActiveFocus, now: Date) -> [FocusSession] {
-        var result: [FocusSession] = []
         let alreadyRecorded = sessions.reduce(0) { total, session in
             guard session.taskID == active.taskID, session.startedAt >= active.initiatedAt else { return total }
             return total + session.durationSeconds
         }
-        let unrecorded = max(0, active.accumulatedSeconds - Double(alreadyRecorded))
-        if let legacy = makeSession(
-            for: active,
-            startedAt: active.initiatedAt,
-            endedAt: active.runningSince ?? now,
-            seconds: unrecorded
-        ) {
-            result.append(legacy)
-        }
-        if let runningSince = active.runningSince,
-           let running = makeSession(
-               for: active,
-               startedAt: runningSince,
-               endedAt: now,
-               seconds: max(0, now.timeIntervalSince(runningSince))
-           ) {
-            result.append(running)
-        }
-        return result
-    }
-
-    private func makeSession(
-        for active: ActiveFocus,
-        startedAt: Date,
-        endedAt: Date,
-        seconds: TimeInterval
-    ) -> FocusSession? {
-        guard endedAt > startedAt, seconds >= 0.5 else { return nil }
-        return FocusSession(
-            taskID: active.taskID,
-            taskTitle: active.taskTitle,
-            direction: active.direction,
-            startedAt: startedAt,
-            endedAt: endedAt,
-            durationSeconds: Int(seconds.rounded())
-        )
+        return active.finalSessions(at: now, alreadyRecordedSeconds: alreadyRecorded)
     }
 }

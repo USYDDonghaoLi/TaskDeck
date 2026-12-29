@@ -32,6 +32,17 @@ This repository is public to document TaskDeck's design, implementation, and ong
 
 ## Features
 
+### Daily planning
+
+- Open Inbox with `⌘4` to review menu bar captures and other unscheduled tasks. Select Today on a task card to schedule it.
+- Today counts scheduled work only. Older open tasks appear in Overdue. Tomorrow and Next 7 Days show pending work, with the seven-day window starting today.
+- Use Budget on the plan card or Settings → Task Editing to adjust the local eight-hour default in 15-minute steps. When over budget, choose a task under Move to tomorrow to reschedule it for 09:00.
+- Completed tasks keep their planned time for the day. Focused includes time spent today on all tasks, including the running timer. Reports use the actual completion date and show cumulative time per completed task.
+
+See the [product research and roadmap](docs/PRODUCT_ROADMAP.md) in Chinese.
+
+### Tasks, focus and reports
+
 - Create tasks with a direction, a precise action, and an estimated duration
 - Match existing directions from a searchable dropdown when creating or editing a task, or create a new direction inline
 - Split work into individually checkable subtasks; recurring tasks receive a fresh incomplete copy
@@ -57,7 +68,7 @@ This repository is public to document TaskDeck's design, implementation, and ong
 - Browse automatic backups, check integrity, and safely restore task and focus data in Settings
 - Search task names, directions, notes, and subtasks globally, then combine priority and date filters
 - Add tasks from the macOS menu bar without opening the main window first
-- Use `⌘N` for new task, `⌘F` for search, `⌘⌥F` to clear filters, `⌘1/2/3` to switch task flows, `⌘⇧D` for the desktop board, `⌘⌥K` for the focus switcher, and `⌘⌥J` for the recent task
+- Use `⌘N` for new task, `⌘F` for search, `⌘⌥F` to clear filters, `⌘1/2/3/4` to switch task flows, `⌘⇧D` for the desktop board, `⌘⌥K` for the focus switcher, and `⌘⌥J` for the recent task
 - See bilingual onboarding only on an empty first installation; users with existing tasks are never interrupted
 - Navigate task, subtask, focus, report, filter, composer, sidebar, and desktop-board controls with descriptive VoiceOver labels
 - Run the native XCTest target against isolated temporary databases for core safety and compatibility coverage
@@ -129,6 +140,8 @@ The public pipeline produces an arm64 + x86_64 Universal app, exports with Devel
 
 ## Getting Started
 
+If a local test archive is in a synced folder, copy the ZIP to an unsynced local folder before extracting it. A file provider can attach Finder metadata that interferes with strict signature verification.
+
 1. Unzip `TaskDeck-macOS.zip` and move `TaskDeck.app` into Applications.
 2. On first launch, if macOS displays a security confirmation, right-click the app and choose Open.
 3. Add a precise task and use its play button to start focusing.
@@ -154,6 +167,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.4.0 (Build 18).
+Current version: TaskDeck 2.5.0 (Build 20).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

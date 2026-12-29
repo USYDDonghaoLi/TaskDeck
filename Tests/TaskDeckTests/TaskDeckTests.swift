@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 
 final class TaskDeckTests: XCTestCase {
@@ -6,13 +7,13 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let task = store.add(
+            let task = try XCTUnwrap(store.add(
                 direction: "Deep Work",
                 title: "Complete from floating controls",
                 estimatedMinutes: 25,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             let startedAt = Date(timeIntervalSince1970: 1_810_000_000)
 
             XCTAssertTrue(focus.beginOrToggle(task, now: startedAt))
@@ -69,7 +70,7 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let task = store.add(
+            let task = try XCTUnwrap(store.add(
                 direction: "Release",
                 title: "Ship the focus HUD",
                 estimatedMinutes: 25,
@@ -79,7 +80,7 @@ final class TaskDeckTests: XCTestCase {
                     Subtask(title: "Verify the controls"),
                     Subtask(title: "Write the release notes")
                 ]
-            )
+            ))
             let subtaskID = try XCTUnwrap(task.subtasks.first?.id)
 
             XCTAssertTrue(focus.beginOrToggle(task, now: Date(timeIntervalSince1970: 1_812_000_000)))
@@ -98,14 +99,14 @@ final class TaskDeckTests: XCTestCase {
     func testTaskLifecyclePersistsWithoutTouchingUserData() throws {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
-            let task = store.add(
+            let task = try XCTUnwrap(store.add(
                 direction: "Release",
                 title: "Ship a precise build",
                 estimatedMinutes: 30,
                 priority: .urgent,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             XCTAssertEqual(store.activeTasks.count, 1)
             XCTAssertEqual(store.toggle(task), nil)
             XCTAssertTrue(store.tasks.first?.isCompleted == true)
@@ -120,7 +121,7 @@ final class TaskDeckTests: XCTestCase {
     func testSubtasksSearchAndCompoundFilters() throws {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
-            let task = store.add(
+            let task = try XCTUnwrap(store.add(
                 direction: "Quality",
                 title: "Verify version 1.9",
                 notes: "Accessibility pass",
@@ -129,11 +130,11 @@ final class TaskDeckTests: XCTestCase {
                 dueAt: Date().addingTimeInterval(-600),
                 reminderEnabled: false,
                 subtasks: [Subtask(title: "Run VoiceOver audit")]
-            )
+            ))
 
             XCTAssertEqual(store.tasks(for: .today, searchText: "VoiceOver").map(\.id), [task.id])
             XCTAssertEqual(
-                store.tasks(for: .inbox, priorityFilter: .urgent, dateFilter: .overdue).map(\.id),
+                store.tasks(for: .allTasks, priorityFilter: .urgent, dateFilter: .overdue).map(\.id),
                 [task.id]
             )
 
@@ -149,13 +150,13 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let first = store.add(
+            let first = try XCTUnwrap(store.add(
                 direction: "Safety",
                 title: "Keep this task",
                 estimatedMinutes: 20,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             store.delete(first)
             XCTAssertTrue(store.activeTasks.isEmpty)
             XCTAssertEqual(store.trashedTasks.first?.id, first.id)
@@ -307,20 +308,20 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let tasks = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let first = tasks.add(
+            let first = try XCTUnwrap(tasks.add(
                 direction: "Build",
                 title: "First task",
                 estimatedMinutes: 25,
                 dueAt: nil,
                 reminderEnabled: false
-            )
-            let second = tasks.add(
+            ))
+            let second = try XCTUnwrap(tasks.add(
                 direction: "Review",
                 title: "Second task",
                 estimatedMinutes: 45,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             let start = Date(timeIntervalSince1970: 1_800_000_000)
 
             XCTAssertTrue(focus.beginOrToggle(first, now: start))
@@ -362,20 +363,20 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let tasks = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let first = tasks.add(
+            let first = try XCTUnwrap(tasks.add(
                 direction: "Build",
                 title: "First running task",
                 estimatedMinutes: 25,
                 dueAt: nil,
                 reminderEnabled: false
-            )
-            let second = tasks.add(
+            ))
+            let second = try XCTUnwrap(tasks.add(
                 direction: "Review",
                 title: "Second running task",
                 estimatedMinutes: 45,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             let start = Date(timeIntervalSince1970: 1_820_000_000)
 
             XCTAssertTrue(focus.beginOrToggle(first, now: start))
@@ -400,13 +401,13 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let tasks = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let task = tasks.add(
+            let task = try XCTUnwrap(tasks.add(
                 direction: "Writing",
                 title: "Capture an outcome",
                 estimatedMinutes: 25,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             let start = Date(timeIntervalSince1970: 1_830_000_000)
 
             XCTAssertTrue(focus.beginOrToggle(task, now: start))
@@ -429,13 +430,13 @@ final class TaskDeckTests: XCTestCase {
         try withTemporaryDatabase { databaseURL in
             let tasks = TaskStore(databaseURL: databaseURL)
             let focus = FocusStore(databaseURL: databaseURL)
-            let task = tasks.add(
+            let task = try XCTUnwrap(tasks.add(
                 direction: "Research",
                 title: "Review idle accounting",
                 estimatedMinutes: 25,
                 dueAt: nil,
                 reminderEnabled: false
-            )
+            ))
             let start = Date(timeIntervalSince1970: 1_840_000_000)
 
             XCTAssertTrue(focus.beginOrToggle(task, now: start))
@@ -464,7 +465,7 @@ final class TaskDeckTests: XCTestCase {
     func testRestoringCompletedTaskPreservesTaskAndFocusHistory() throws {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
-            let task = store.add(
+            let task = try XCTUnwrap(store.add(
                 direction: "Recovery",
                 title: "Keep every field",
                 notes: "Important context",
@@ -473,7 +474,7 @@ final class TaskDeckTests: XCTestCase {
                 dueAt: Date(timeIntervalSince1970: 1_900_000_000),
                 reminderEnabled: true,
                 subtasks: [Subtask(title: "Preserve this step")]
-            )
+            ))
             let database = try TaskDatabase(url: databaseURL)
             let session = FocusSession(
                 taskID: task.id,
@@ -511,6 +512,160 @@ final class TaskDeckTests: XCTestCase {
         let tooShort = TaskItem(direction: "", title: "Short", estimatedMinutes: 0)
         XCTAssertEqual(tooLong.estimatedMinutes, 3_600)
         XCTAssertEqual(tooShort.estimatedMinutes, 1)
+    }
+
+    @MainActor
+    func testWidgetCompletionCommitsFocusAndRecurrenceOnce() throws {
+        try withTemporaryDatabase { url in
+            let database = try TaskDatabase(url: url)
+            let start = Date(timeIntervalSince1970: 1_840_000_000)
+            let task = TaskItem(
+                direction: "Widget", title: "Recurring work", estimatedMinutes: 25,
+                dueAt: start.addingTimeInterval(-3 * 86_400), reminderEnabled: true, recurrence: .daily,
+                subtasks: [Subtask(title: "Step", completedAt: start)]
+            )
+            try database.replaceTasks([task])
+            let focus = FocusStore(databaseURL: url)
+            XCTAssertTrue(focus.beginOrToggle(task, now: start))
+            focus.pause(now: start.addingTimeInterval(60))
+            focus.resume(now: start.addingTimeInterval(90))
+            let finish = start.addingTimeInterval(180)
+            let completed = try XCTUnwrap(TaskDeckShared.completeTask(id: task.id, at: url, now: finish))
+            XCTAssertFalse(try TaskDeckShared.toggleTask(id: task.id, at: url, now: finish))
+            XCTAssertNil(try database.loadActiveFocus())
+            XCTAssertEqual(try database.loadFocusSessions().map(\.durationSeconds).sorted(), [60, 90])
+            XCTAssertEqual(try database.taskCount(), 2)
+            XCTAssertNil(TaskDeckShared.reminderRequest(for: completed.task, language: .english, now: finish))
+            let next = try XCTUnwrap(completed.nextTask)
+            XCTAssertEqual(completed.task.generatedNextTaskID, next.id)
+            XCTAssertGreaterThan(try XCTUnwrap(next.dueAt), finish)
+            XCTAssertEqual(next.subtasks.map(\.isCompleted), [false])
+            let request = TaskDeckShared.reminderRequest(for: next, language: .english, now: finish)
+            XCTAssertEqual(request?.identifier, next.id.uuidString)
+            XCTAssertNil(focus.finish(now: finish.addingTimeInterval(120)))
+            XCTAssertEqual(try database.focusSessionCount(), 2)
+        }
+    }
+
+    @MainActor
+    func testWidgetPreservesUnrelatedTimerAndDoesNotDoubleCountPausedWork() throws {
+        try withTemporaryDatabase { url in
+            let database = try TaskDatabase(url: url)
+            let start = Date(timeIntervalSince1970: 1_840_000_000)
+            let task = TaskItem(direction: "Widget", title: "Paused", estimatedMinutes: 10)
+            let other = TaskItem(direction: "Widget", title: "Unrelated", estimatedMinutes: 10)
+            try database.replaceTasks([task, other])
+            let focus = FocusStore(databaseURL: url)
+            XCTAssertTrue(focus.beginOrToggle(task, now: start))
+            XCTAssertTrue(try TaskDeckShared.toggleTask(id: other.id, at: url, now: start.addingTimeInterval(30)))
+            XCTAssertEqual(try database.loadActiveFocus()?.taskID, task.id)
+            focus.pause(now: start.addingTimeInterval(60))
+            XCTAssertTrue(try TaskDeckShared.toggleTask(id: task.id, at: url, now: start.addingTimeInterval(180)))
+            XCTAssertNil(try database.loadActiveFocus())
+            XCTAssertEqual(try database.loadFocusSessions().map(\.durationSeconds), [60])
+        }
+    }
+
+    @MainActor
+    func testPlanningViewsUseLocalDayBoundariesAcrossDaylightSavingTime() throws {
+        try withTemporaryDatabase { url in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+            let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 12)))
+            let start = calendar.startOfDay(for: now)
+            let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: start))
+            let afterTomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 2, to: start))
+            let nextWeek = try XCTUnwrap(calendar.date(byAdding: .day, value: 7, to: start))
+            XCTAssertEqual(tomorrow.timeIntervalSince(start), 23 * 3_600)
+
+            func item(_ title: String, _ due: Date?, completed: Date? = nil, deleted: Date? = nil) -> TaskItem {
+                TaskItem(
+                    direction: "Planning", title: title, estimatedMinutes: 30, dueAt: due,
+                    createdAt: start.addingTimeInterval(-86_400), completedAt: completed, deletedAt: deleted
+                )
+            }
+            let inbox = item("Capture", nil)
+            let previous = item("Backlog", start.addingTimeInterval(-1))
+            let today = item("Today", start)
+            let done = item("Done today", start, completed: now)
+            let upcoming = item("Tomorrow", tomorrow)
+            let later = item("Later", afterTomorrow)
+            let last = item("Last second", nextWeek.addingTimeInterval(-1))
+            let outside = item("Next week", nextWeek)
+            let capturedDone = item("Unscheduled completion", nil, completed: now)
+            let early = item("Finished early", tomorrow, completed: now)
+            let late = item("Finished late", previous.dueAt, completed: now)
+            let deleted = item("Trashed", now, deleted: now)
+            try TaskDatabase(url: url).replaceTasks([
+                inbox, previous, today, done, upcoming, later, last, outside, capturedDone, early, late, deleted
+            ])
+            let store = TaskStore(databaseURL: url, calendar: calendar)
+            let ids = { (filter: TaskFilter) in Set(store.tasks(for: filter, reference: now).map(\.id)) }
+            XCTAssertEqual(ids(.inbox), [inbox.id])
+            XCTAssertEqual(ids(.overdue), [previous.id])
+            XCTAssertEqual(ids(.today), [today.id, done.id])
+            XCTAssertEqual(ids(.tomorrow), [upcoming.id])
+            XCTAssertEqual(ids(.nextSevenDays), [today.id, upcoming.id, later.id, last.id])
+            XCTAssertEqual(ids(.allTasks), [inbox.id, previous.id, today.id, upcoming.id, later.id, last.id, outside.id])
+            XCTAssertEqual(ids(.completed), [done.id, capturedDone.id, early.id, late.id])
+            XCTAssertEqual(store.report(for: .day, reference: now).completedCount, 4)
+            let plan = store.dailyPlan(on: now, budgetMinutes: 90)
+            XCTAssertEqual(plan.plannedMinutes, 60)
+            XCTAssertEqual(plan.availableMinutes, 30)
+            XCTAssertEqual(plan.excessMinutes, 0)
+            XCTAssertEqual(plan.progress, 0.5)
+            XCTAssertEqual(store.tasks(for: .today, reference: tomorrow).map(\.id), [upcoming.id])
+        }
+    }
+
+    @MainActor
+    func testCapturingIdeasPreservesProgressUntilScheduledEvenNearMidnight() throws {
+        try withTemporaryDatabase { url in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 23, minute: 50)))
+            let done = (1...2).map {
+                TaskItem(direction: "Plan", title: "Finished \($0)", estimatedMinutes: 30,
+                         dueAt: now, createdAt: now, completedAt: now)
+            }
+            let ideas = (1...8).map {
+                TaskItem(direction: "Inbox", title: "Idea \($0)", estimatedMinutes: 15, createdAt: now)
+            }
+            try TaskDatabase(url: url).replaceTasks(done + ideas)
+            let store = TaskStore(databaseURL: url, calendar: calendar)
+            let full = store.dailyPlan(on: now, budgetMinutes: 60)
+            XCTAssertEqual(full.progress, 1)
+            XCTAssertEqual(full.load, 1)
+            XCTAssertEqual(full.availableMinutes, 0)
+            XCTAssertEqual(full.excessMinutes, 0)
+            XCTAssertEqual(store.tasks(for: .inbox, reference: now).count, 8)
+
+            let target = TaskSchedule.today(after: now, calendar: calendar)
+            XCTAssertGreaterThan(target, now)
+            XCTAssertTrue(calendar.isDate(target, inSameDayAs: now))
+            let scheduled = try XCTUnwrap(store.reschedule(ideas[0], to: target))
+            XCTAssertEqual(scheduled.id, ideas[0].id)
+            XCTAssertFalse(scheduled.reminderEnabled)
+            let reopened = TaskStore(databaseURL: url, calendar: calendar)
+            XCTAssertEqual(Set(reopened.tasks(for: .inbox, reference: now).map(\.id)), Set(ideas.dropFirst().map(\.id)))
+            let over = reopened.dailyPlan(on: now, budgetMinutes: 60)
+            XCTAssertEqual(over.completedCount, 2)
+            XCTAssertEqual(over.progress, 2.0 / 3.0, accuracy: 0.000_001)
+            XCTAssertEqual(over.plannedMinutes, 75)
+            XCTAssertEqual(over.availableMinutes, 0)
+            XCTAssertEqual(over.excessMinutes, 15)
+            XCTAssertEqual(over.load, 1.25)
+
+            reopened.toggle(scheduled, now: now.addingTimeInterval(60))
+            let finished = reopened.dailyPlan(on: now, budgetMinutes: 60)
+            XCTAssertEqual(finished.progress, 1)
+            XCTAssertEqual(finished.plannedMinutes, 75)
+            let tomorrow = reopened.dailyPlan(on: now.addingTimeInterval(600))
+            XCTAssertTrue(tomorrow.tasks.isEmpty)
+            XCTAssertEqual(tomorrow.progress, 0)
+            XCTAssertEqual(tomorrow.load, 0)
+            XCTAssertEqual(tomorrow.availableMinutes, DailyPlan.defaultBudget)
+        }
     }
 
     private func withTemporaryDatabase(

@@ -2,6 +2,56 @@ import AppKit
 import CoreGraphics
 import Foundation
 
+/// Heatmap days and lifetime task totals are independent of the selected report period.
+struct ReportActivity {
+    struct Day {
+        let date: Date
+        let completed: Int
+        let focusSeconds: Int
+        var level: Int { min(4, completed + focusSeconds / 1_500) }
+    }
+
+    static let weeks = 12
+    let days: [Day]
+    let secondsByTask: [UUID: Int]
+
+    static func duration(_ seconds: Int) -> String {
+        let minutes = seconds / 60
+        guard minutes >= 60 else { return "\(minutes)M" }
+        let remainder = minutes % 60
+        return "\(minutes / 60)H" + (remainder == 0 ? "" : " \(remainder)M")
+    }
+
+    init(tasks: [TaskItem], sessions: [FocusSession], reference: Date, calendar: Calendar = .current) {
+        let today = calendar.startOfDay(for: reference)
+        let week = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+        let firstDay = calendar.date(byAdding: .weekOfYear, value: 1 - Self.weeks, to: week) ?? week
+        var completions: [Date: Int] = [:]
+        for task in tasks where !task.isDeleted {
+            guard let date = task.completedAt, date >= firstDay else { continue }
+            completions[calendar.startOfDay(for: date), default: 0] += 1
+        }
+
+        var totals: [UUID: Int] = [:]
+        var daily: [Date: Int] = [:]
+        for session in sessions {
+            totals[session.taskID, default: 0] += session.durationSeconds
+            var cursor = max(session.startedAt, firstDay)
+            while cursor < session.endedAt && cursor <= reference {
+                guard let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor else { break }
+                daily[day.start, default: 0] += session.seconds(in: day)
+                cursor = day.end
+            }
+        }
+        secondsByTask = totals
+        days = (0..<(Self.weeks * 7)).map { offset in
+            let offsetDate = calendar.date(byAdding: .day, value: offset, to: firstDay) ?? firstDay
+            let date = calendar.startOfDay(for: offsetDate)
+            return Day(date: date, completed: completions[date, default: 0], focusSeconds: daily[date, default: 0])
+        }
+    }
+}
+
 struct PDFReportPayload {
     let periodTitle: String
     let interval: DateInterval
@@ -10,6 +60,7 @@ struct PDFReportPayload {
     let streak: Int
     let generatedAt: Date
     let language: AppLanguage
+    let activity: ReportActivity
 }
 
 enum PDFReportError: LocalizedError {
@@ -33,7 +84,6 @@ enum PDFReportExporter {
 private final class PDFRenderer {
     private let payload: PDFReportPayload
     private let pageSize: CGSize
-    private let calendar = Calendar.current
     private let margin: CGFloat = 46
     private let firstPageCount = 5
 
@@ -77,14 +127,20 @@ private final class PDFRenderer {
         let cardWidth: CGFloat = 116
         let gap: CGFloat = 11
         drawMetricCard(x: margin, value: "\(payload.completedTasks.count)", label: tr("已完成", "COMPLETED"), color: lime)
-        drawMetricCard(x: margin + cardWidth + gap, value: duration(actual), label: tr("实际专注", "ACTUAL FOCUS"), color: cyan)
+        drawMetricCard(x: margin + cardWidth + gap, value: duration(actual), label: tr("本期专注", "PERIOD FOCUS"), color: cyan)
         drawMetricCard(
             x: margin + (cardWidth + gap) * 2,
             value: payload.language == .simplifiedChinese ? "\(payload.streak) 天" : "\(payload.streak) DAYS",
             label: tr("连续完成", "CURRENT STREAK"),
             color: orange
         )
-        drawMetricCard(x: margin + (cardWidth + gap) * 3, value: duration(estimated), label: tr("预计投入", "ESTIMATED"), color: violet)
+        drawMetricCard(x: margin + (cardWidth + gap) * 3, value: duration(estimated), label: tr("已完成任务预计", "EST. FOR COMPLETED"), color: violet)
+        drawText(
+            tr("本期专注包含未完成任务。已完成任务的累计专注包含此前投入。", "Period focus includes unfinished work. Completed task totals include time from earlier periods."),
+            in: CGRect(x: margin, y: 227, width: 503, height: 13),
+            font: .systemFont(ofSize: 8),
+            color: muted
+        )
 
         drawSectionTitle(tr("活动热力图 // 12 周", "ACTIVITY HEATMAP // 12 WEEKS"), y: 247)
         drawHeatmap(y: 278)
@@ -135,21 +191,16 @@ private final class PDFRenderer {
     }
 
     private func drawHeatmap(y: CGFloat) {
-        let weeks = 12
         let cell: CGFloat = 9
         let gap: CGFloat = 4
-        let startOfCurrentWeek = calendar.dateInterval(of: .weekOfYear, for: payload.generatedAt)?.start ?? calendar.startOfDay(for: payload.generatedAt)
-        let start = calendar.date(byAdding: .weekOfYear, value: -(weeks - 1), to: startOfCurrentWeek) ?? startOfCurrentWeek
-
-        for week in 0..<weeks {
+        for week in 0..<ReportActivity.weeks {
             for day in 0..<7 {
-                let date = calendar.date(byAdding: .day, value: week * 7 + day, to: start) ?? start
-                let level = activityLevel(on: date)
+                let activity = payload.activity.days[week * 7 + day]
                 let color: NSColor
-                if date > payload.generatedAt {
+                if activity.date > payload.generatedAt {
                     color = rule.withAlphaComponent(0.45)
                 } else {
-                    switch level {
+                    switch activity.level {
                     case 0: color = rule
                     case 1: color = cyan.withAlphaComponent(0.28)
                     case 2: color = cyan.withAlphaComponent(0.50)
@@ -200,8 +251,9 @@ private final class PDFRenderer {
         lime.setFill()
         NSBezierPath(ovalIn: CGRect(x: margin + 10, y: y + (height - 7) / 2, width: 7, height: 7)).fill()
         drawText(task.title, in: CGRect(x: margin + 27, y: y + 6, width: 300, height: 16), font: .systemFont(ofSize: compact ? 8.5 : 9, weight: .semibold), color: ink)
-        let actualSeconds = payload.focusSessions.filter { $0.taskID == task.id }.reduce(0) { $0 + $1.durationSeconds }
-        let metadata = "\(task.displayDirection(in: payload.language)) · EST \(task.estimatedMinutes)M · ACT \(actualSeconds / 60)M"
+        let minutes = payload.activity.secondsByTask[task.id, default: 0] / 60
+        let times = tr("预计 \(task.estimatedMinutes) 分钟 · 累计 \(minutes) 分钟", "EST \(task.estimatedMinutes)M · TOTAL \(minutes)M")
+        let metadata = "\(times) · \(task.displayDirection(in: payload.language))"
         drawText(metadata, in: CGRect(x: 355, y: y + 7, width: 184, height: 14), font: mono(size: 6.5, weight: .semibold), color: muted, alignment: .right)
     }
 
@@ -251,12 +303,7 @@ private final class PDFRenderer {
     }
 
     private func duration(_ seconds: Int) -> String {
-        let minutes = seconds / 60
-        if minutes >= 60 {
-            let hours = Double(minutes) / 60
-            return hours.formatted(.number.precision(.fractionLength(hours.rounded() == hours ? 0 : 1))) + "H"
-        }
-        return "\(minutes)M"
+        ReportActivity.duration(seconds)
     }
 
     private var intervalText: String {
@@ -276,18 +323,6 @@ private final class PDFRenderer {
 
     private func tr(_ chinese: String, _ english: String) -> String {
         payload.language == .simplifiedChinese ? chinese : english
-    }
-
-    private func activityLevel(on date: Date) -> Int {
-        let completed = payload.completedTasks.filter {
-            guard let completedAt = $0.completedAt else { return false }
-            return calendar.isDate(completedAt, inSameDayAs: date)
-        }.count
-        let start = calendar.startOfDay(for: date)
-        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        let interval = DateInterval(start: start, end: end)
-        let seconds = payload.focusSessions.reduce(0) { $0 + $1.seconds(in: interval) }
-        return min(4, completed + seconds / 1_500)
     }
 
     private var directionRows: [(direction: String, count: Int, seconds: Int)] {

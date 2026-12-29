@@ -1,5 +1,6 @@
 import AppIntents
 import SwiftUI
+import UserNotifications
 import WidgetKit
 
 private enum WidgetPalette {
@@ -14,45 +15,55 @@ private enum WidgetPalette {
 
 struct TaskDeckWidgetEntry: TimelineEntry {
     let date: Date
-    let tasks: [TaskItem]
+    let plan: DailyPlan
     let language: AppLanguage
+
+    init(date: Date, tasks: [TaskItem], language: AppLanguage) {
+        self.date = date
+        self.plan = DailyPlan(tasks: tasks, on: date)
+        self.language = language
+    }
 }
 
 struct TaskDeckTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> TaskDeckWidgetEntry {
-        TaskDeckWidgetEntry(
-            date: Date(),
+        let now = Date()
+        return TaskDeckWidgetEntry(
+            date: now,
             tasks: [
-                TaskItem(direction: "VIBE CODING", title: "Ship the next precise task", estimatedMinutes: 25),
-                TaskItem(direction: "LEARNING", title: "Review WidgetKit notes", estimatedMinutes: 15)
+                TaskItem(direction: "VIBE CODING", title: "Ship the next precise task", estimatedMinutes: 25, dueAt: now),
+                TaskItem(direction: "LEARNING", title: "Review WidgetKit notes", estimatedMinutes: 15, dueAt: now)
             ],
             language: .english
         )
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TaskDeckWidgetEntry) -> Void) {
-        completion(entry())
+        completion(TaskDeckWidgetEntry(
+            date: Date(),
+            tasks: (try? TaskDeckShared.loadTasks()) ?? [],
+            language: TaskDeckShared.storedLanguage()
+        ))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TaskDeckWidgetEntry>) -> Void) {
-        let value = entry()
-        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: value.date)
-            ?? value.date.addingTimeInterval(900)
-        completion(Timeline(entries: [value], policy: .after(nextRefresh)))
-    }
-
-    private func entry() -> TaskDeckWidgetEntry {
-        TaskDeckWidgetEntry(
-            date: Date(),
-            tasks: ((try? TaskDeckShared.loadTasks()) ?? []).filter { !$0.isDeleted },
-            language: TaskDeckShared.storedLanguage()
-        )
+        let now = Date()
+        let tasks = (try? TaskDeckShared.loadTasks()) ?? []
+        let language = TaskDeckShared.storedLanguage()
+        var entries = [TaskDeckWidgetEntry(date: now, tasks: tasks, language: language)]
+        var nextRefresh = now.addingTimeInterval(900)
+        // Publish tomorrow's plan in advance in case WidgetKit delays a reload.
+        if let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end {
+            entries.append(TaskDeckWidgetEntry(date: midnight, tasks: tasks, language: language))
+            nextRefresh = min(nextRefresh, midnight)
+        }
+        completion(Timeline(entries: entries, policy: .after(nextRefresh)))
     }
 }
 
 struct ToggleTaskIntent: AppIntent {
-    static let title: LocalizedStringResource = "Toggle Task"
-    static let description = IntentDescription("Mark a TaskDeck task complete or restore it.")
+    static let title: LocalizedStringResource = "Complete Task"
+    static let description = IntentDescription("Mark a TaskDeck task complete.")
     static let openAppWhenRun = false
 
     @Parameter(title: "Task ID")
@@ -68,7 +79,18 @@ struct ToggleTaskIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         guard let id = UUID(uuidString: taskID) else { return .result() }
-        _ = try TaskDeckShared.toggleTask(id: id)
+        if let completion = try TaskDeckShared.completeTask(id: id) {
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: [completion.task.id.uuidString])
+            if let next = completion.nextTask,
+               let request = TaskDeckShared.reminderRequest(for: next, language: TaskDeckShared.storedLanguage()) {
+                do {
+                    try await center.add(request)
+                } catch {
+                    NSLog("TaskDeck widget could not schedule reminder: %@", error.localizedDescription)
+                }
+            }
+        }
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
         return .result()
     }
@@ -121,6 +143,9 @@ private struct SmallProgressView: View {
     let entry: TaskDeckWidgetEntry
 
     var body: some View {
+        let completed = entry.plan.completedCount
+        let total = entry.plan.tasks.count
+        let progress = entry.plan.progress
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("TASKDECK", systemImage: "command")
@@ -139,11 +164,11 @@ private struct SmallProgressView: View {
                 Circle()
                     .stroke(WidgetPalette.border, lineWidth: 8)
                 Circle()
-                    .trim(from: 0, to: max(progress, 0.015))
+                    .trim(from: 0, to: progress)
                     .stroke(WidgetPalette.cyan, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 1) {
-                    Text("\(Int(progress * 100))%")
+                    Text("\(entry.plan.completionPercent)%")
                         .font(.system(size: 23, weight: .black))
                     Text(text("今日", "TODAY"))
                         .font(.system(size: 7, weight: .bold))
@@ -155,27 +180,12 @@ private struct SmallProgressView: View {
 
             Spacer(minLength: 0)
 
-            Text(text("完成 \(completed.count) / \(todayTasks.count)", "\(completed.count) / \(todayTasks.count) COMPLETE"))
+            Text(text("完成 \(completed) / \(total)", "\(completed) / \(total) COMPLETE"))
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(WidgetPalette.muted)
                 .frame(maxWidth: .infinity)
         }
         .widgetURL(URL(string: "taskdeck://today"))
-    }
-
-    private var todayTasks: [TaskItem] {
-        entry.tasks.filter { task in
-            if let completedAt = task.completedAt {
-                return Calendar.current.isDateInToday(completedAt)
-            }
-            guard let dueAt = task.dueAt else { return true }
-            return Calendar.current.isDateInToday(dueAt) || dueAt < Calendar.current.startOfDay(for: entry.date)
-        }
-    }
-
-    private var completed: [TaskItem] { todayTasks.filter(\.isCompleted) }
-    private var progress: Double {
-        todayTasks.isEmpty ? 0 : Double(completed.count) / Double(todayTasks.count)
     }
 
     private func text(_ chinese: String, _ english: String) -> String {
@@ -189,6 +199,8 @@ private struct TaskListWidgetView: View {
     let showsDirection: Bool
 
     var body: some View {
+        let pending = entry.plan.pending
+        let visibleTasks = Array(pending.prefix(limit))
         VStack(alignment: .leading, spacing: showsDirection ? 8 : 7) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -237,33 +249,6 @@ private struct TaskListWidgetView: View {
                     .font(.system(size: 7, weight: .bold))
                     .foregroundStyle(WidgetPalette.muted)
             }
-        }
-    }
-
-    private var pending: [TaskItem] {
-        entry.tasks
-            .filter { !$0.isCompleted }
-            .sorted(by: taskSort)
-    }
-
-    private var todayPending: [TaskItem] {
-        pending.filter { task in
-            guard let dueAt = task.dueAt else { return true }
-            return Calendar.current.isDateInToday(dueAt) || dueAt < Calendar.current.startOfDay(for: entry.date)
-        }
-    }
-
-    private var visibleTasks: [TaskItem] {
-        Array((todayPending.isEmpty ? pending : todayPending).prefix(limit))
-    }
-
-    private func taskSort(_ lhs: TaskItem, _ rhs: TaskItem) -> Bool {
-        if lhs.priority != rhs.priority { return lhs.priority.sortOrder > rhs.priority.sortOrder }
-        switch (lhs.dueAt, rhs.dueAt) {
-        case let (left?, right?) where left != right: return left < right
-        case (_?, nil): return true
-        case (nil, _?): return false
-        default: return lhs.createdAt > rhs.createdAt
         }
     }
 

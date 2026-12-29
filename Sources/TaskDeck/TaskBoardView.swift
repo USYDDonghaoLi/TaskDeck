@@ -22,7 +22,15 @@ struct TaskBoardView: View {
     }
 
     private var groupedTasks: [(String, [TaskItem])] {
-        Dictionary(grouping: tasks, by: \.normalizedDirection)
+        if filter == .nextSevenDays && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let calendar = Calendar.current
+            let days = Dictionary(grouping: tasks) { calendar.startOfDay(for: $0.dueAt ?? .distantFuture) }
+            return days.sorted { $0.key < $1.key }.map { date, items in
+                let title = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().locale(language.current.locale))
+                return (title, items.sorted { ($0.dueAt ?? .distantFuture) < ($1.dueAt ?? .distantFuture) })
+            }
+        }
+        return Dictionary(grouping: tasks, by: \.normalizedDirection)
             .map { ($0.key, $0.value) }
             .sorted { $0.0.localizedCompare($1.0) == .orderedAscending }
     }
@@ -30,15 +38,18 @@ struct TaskBoardView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                let groups = groupedTasks
                 LazyVStack(alignment: .leading, spacing: 22) {
-                    TodayPulse()
+                    if filter == .today || filter == .inbox || filter == .overdue {
+                        TodayPulse(compact: filter != .today)
+                    }
 
-                    if groupedTasks.isEmpty {
+                    if groups.isEmpty {
                         EmptyTasksView(filter: filter)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 54)
                     } else {
-                        ForEach(groupedTasks, id: \.0) { group in
+                        ForEach(groups, id: \.0) { group in
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Text("// \((group.0 == "未分类" ? language.text("未分类", "Uncategorized") : group.0).uppercased())")
@@ -82,52 +93,165 @@ private struct TodayPulse: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var language: LanguageStore
 
-    var body: some View {
-        HStack(spacing: 18) {
-            ProgressRing(progress: store.todayProgress)
-                .frame(width: 58, height: 58)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(language.text("今日完成率", "Today's completion rate"))
-                .accessibilityValue("\(Int(store.todayProgress * 100))%")
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var notifications: NotificationManager
+    @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
+    @State private var editingBudget = false
+    let compact: Bool
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text("TODAY'S SIGNAL")
-                    .font(.system(size: 8, weight: .black))
-                    .foregroundStyle(DeckTheme.muted)
-                    .tracking(1.5)
-                Text(store.todayTotalCount == 0
-                    ? language.text("等待任务注入", "Waiting for a task")
-                    : language.format("已清除 %d / %d 个节点", "%d / %d nodes cleared", store.todayCompleted.count, store.todayTotalCount))
-                    .font(.system(size: 13, weight: .bold))
-                Text(store.todayTotalCount == 0
-                    ? language.text("添加一个可执行、可计时的精准任务", "Add a precise, actionable task with a timer")
-                    : statusLine)
-                    .font(.system(size: 9))
-                    .foregroundStyle(DeckTheme.muted)
+    var body: some View {
+        let plan = store.dailyPlan(budgetMinutes: budget)
+        let overloaded = plan.excessMinutes > 0
+        let accent = overloaded ? DeckTheme.warning : DeckTheme.cyan
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                if !compact {
+                    ProgressRing(progress: plan.progress)
+                        .frame(width: 40, height: 40)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("TODAY'S PLAN")
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(DeckTheme.muted)
+                        .tracking(1.2)
+                    Text(language.format("已清除 %d / %d 个节点", "%d / %d nodes cleared", plan.completedCount, plan.tasks.count))
+                        .font(.system(size: 12, weight: .bold))
+                        .accessibilityLabel(language.text("今日完成率", "Today's completion rate"))
+                        .accessibilityValue("\(plan.completedCount) / \(plan.tasks.count)")
+                }
+                if !plan.tasks.isEmpty {
+                    Text("\(plan.completionPercent)%")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(DeckTheme.cyan)
+                }
+                Spacer(minLength: 4)
+                Button { editingBudget.toggle() } label: {
+                    Label("Budget  \(DailyPlan.duration(plan.budgetMinutes))", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(DeckTheme.text)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("Adjust your daily time budget")
+                .popover(isPresented: $editingBudget) {
+                    DailyBudgetEditor()
+                        .padding(16)
+                        .frame(width: 300)
+                        .background(DeckTheme.panel)
+                        .foregroundStyle(DeckTheme.text)
+                        .fontDesign(.monospaced)
+                }
+            }
+            if !compact {
+                HStack(spacing: 4) {
+                    metric("PLANNED", DailyPlan.duration(plan.plannedMinutes), DeckTheme.text)
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        metric("FOCUSED", DailyPlan.duration(focus.focusedToday(at: context.date) / 60), DeckTheme.lime)
+                    }
+                    .help("Time focused today across all tasks, including the running timer.")
+                    metric(overloaded ? "OVER BUDGET" : "UNALLOCATED",
+                           DailyPlan.duration(overloaded ? plan.excessMinutes : plan.availableMinutes), accent)
+                }
             }
 
-            Spacer()
+            GeometryReader { proxy in
+                Capsule().fill(DeckTheme.panelRaised)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(accent)
+                            .frame(width: proxy.size.width * min(1, plan.load))
+                    }
+            }
+            .frame(height: 5)
+            .accessibilityHidden(true)
 
-            VStack(alignment: .trailing, spacing: 3) {
-                Text("\(Int(store.todayProgress * 100))%")
-                    .font(.system(size: 23, weight: .black))
-                    .foregroundStyle(DeckTheme.cyan)
-                Text("COMPLETE")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(DeckTheme.muted)
-                    .tracking(1.2)
+            HStack(spacing: 6) {
+                let percent = Int((100 * plan.load).rounded(overloaded ? .up : .down))
+                let status = overloaded ? "Over by \(DailyPlan.duration(plan.excessMinutes))" :
+                    plan.availableMinutes == 0 ? "Fully planned" : "\(DailyPlan.duration(plan.availableMinutes)) available"
+                Label("\(percent)%  ·  \(status)", systemImage: overloaded ? "exclamationmark.triangle.fill" : "clock")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(accent)
+                    .accessibilityLabel("Planned \(DailyPlan.duration(plan.plannedMinutes)). \(status)")
+                Spacer(minLength: 3)
+                if overloaded && plan.completedCount < plan.tasks.count {
+                    Menu {
+                        ForEach(plan.pending) { task in
+                            Button("\(DailyPlan.duration(task.estimatedMinutes))  ·  \(task.title)") {
+                                if let moved = store.reschedule(task, to: TaskSchedule.tomorrowMorning()) {
+                                    notifications.cancel(for: task)
+                                    notifications.schedule(for: moved)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Move to tomorrow", systemImage: "calendar.badge.clock")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(DeckTheme.text)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .frame(height: 24)
+                    .background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 6))
+                    .help("Choose a task to move to tomorrow at 09:00")
+                }
             }
         }
         .deckPanel()
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(overloaded ? accent.opacity(0.6) : .clear))
+        .environment(\.colorScheme, .dark)
     }
 
-    private var statusLine: String {
-        switch store.todayProgress {
-        case 0..<0.34: return language.text("系统已就绪，先拿下最小的一件事", "System ready. Start with the smallest action.")
-        case 0..<0.75: return language.text("节奏建立中，保持当前推进速度", "Momentum established. Keep the current pace.")
-        case 0..<1: return language.text("即将清空今日任务队列", "The queue is almost clear.")
-        default: return language.text("今日任务队列已全部清空", "Today's queue is fully cleared.")
+    private func metric(_ label: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(DeckTheme.muted)
+            Text(value)
+                .font(.system(size: 15, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(color)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct DailyBudgetEditor: View {
+    @AppStorage(DailyPlan.budgetKey) private var minutes = DailyPlan.defaultBudget
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Stepper(value: $minutes, in: DailyPlan.budgetRange, step: 15) {
+                Text("Daily budget  ·  \(DailyPlan.duration(minutes))")
+                    .font(.system(size: 11, weight: .bold))
+            }
+            .accessibilityValue(DailyPlan.duration(minutes))
+            HStack(spacing: 6) {
+                ForEach([2, 4, 6, 8], id: \.self) { hours in
+                    let selected = minutes == hours * 60
+                    Button { minutes = hours * 60 } label: {
+                        Text("\(hours)h")
+                            .font(.system(size: 10, weight: .bold))
+                            .frame(width: 46, height: 26)
+                            .foregroundStyle(selected ? DeckTheme.void : DeckTheme.text)
+                            .background(selected ? DeckTheme.cyan : DeckTheme.panelRaised,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            Text("Applies every day on this Mac. Completed tasks keep their planned time. Focus time is tracked separately.")
+                .font(.system(size: 10))
+                .foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -270,6 +394,22 @@ private struct TaskCard: View {
 
             Spacer(minLength: 10)
 
+            if !task.isCompleted && (task.dueAt ?? .distantPast) < Calendar.current.startOfDay(for: Date()) {
+                Button {
+                    reschedule(to: TaskSchedule.today())
+                } label: {
+                    Label(TaskFilter.today.title(in: language.current), systemImage: "calendar.badge.plus")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(DeckTheme.cyan)
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(DeckTheme.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("Add to today's plan")
+                .accessibilityLabel("Add \(task.title) to today's plan")
+            }
+
             Button {
                 onEdit(task)
             } label: {
@@ -316,10 +456,13 @@ private struct TaskCard: View {
                     }
                 }
                 if !task.isCompleted {
+                    if task.dueAt != nil && task.recurrence == .none && !task.reminderEnabled {
+                        Button("Move to Inbox") { _ = store.reschedule(task, to: nil) }
+                    }
                     Menu(language.text("推迟任务", "Postpone Task")) {
                         Button(language.text("一小时后", "In One Hour")) { reschedule(to: Date().addingTimeInterval(3_600)) }
-                        Button(language.text("明天 09:00", "Tomorrow 09:00")) { reschedule(to: tomorrowMorning) }
-                        Button(language.text("下周一 09:00", "Next Monday 09:00")) { reschedule(to: nextMondayMorning) }
+                        Button(language.text("明天 09:00", "Tomorrow 09:00")) { reschedule(to: TaskSchedule.tomorrowMorning()) }
+                        Button(language.text("下周一 09:00", "Next Monday 09:00")) { reschedule(to: TaskSchedule.nextMondayMorning(after: Date())) }
                     }
                 }
                 Divider()
@@ -415,37 +558,24 @@ private struct TaskCard: View {
         }
     }
 
-    private var tomorrowMorning: Date {
-        let calendar = Calendar.current
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date().addingTimeInterval(86_400)
-        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
-    }
-
-    private var nextMondayMorning: Date {
-        let calendar = Calendar.current
-        let now = Date()
-        let weekday = calendar.component(.weekday, from: now)
-        let daysUntilNextMonday = (9 - weekday) % 7
-        let monday = calendar.date(byAdding: .day, value: daysUntilNextMonday, to: now) ?? now.addingTimeInterval(7 * 86_400)
-        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: monday) ?? monday
-    }
-
     private func toggle() {
         let wasCompleted = task.isCompleted
-        if !wasCompleted && isFocused { _ = focus.finish() }
         var generatedTask: TaskItem?
         withAnimation(.easeInOut(duration: 0.2)) { generatedTask = store.toggle(task) }
+        guard let saved = store.activeTasks.first(where: { $0.id == task.id }),
+              saved.isCompleted != wasCompleted else { return }
         if wasCompleted {
-            notifications.schedule(for: task)
+            notifications.schedule(for: saved)
         } else {
-            notifications.cancel(for: task)
+            if isFocused { focus.refreshFromDatabase() }
+            notifications.cancel(for: saved)
         }
         if let generatedTask { notifications.schedule(for: generatedTask) }
     }
 
     private func reschedule(to date: Date) {
-        notifications.cancel(for: task)
         if let updated = store.reschedule(task, to: date) {
+            notifications.cancel(for: task)
             notifications.schedule(for: updated)
         }
     }

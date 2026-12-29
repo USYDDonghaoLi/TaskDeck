@@ -48,6 +48,7 @@ struct SettingsView: View {
         .frame(width: 700, height: 700)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
         .onAppear(perform: refreshBackups)
     }
 
@@ -94,6 +95,8 @@ struct SettingsView: View {
                 editBadge("timer", language.text("时长", "DURATION"))
                 editBadge("bolt.fill", language.text("优先级", "PRIORITY"))
             }
+            Divider()
+            DailyBudgetEditor()
         }
     }
 

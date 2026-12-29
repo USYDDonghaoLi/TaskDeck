@@ -94,6 +94,39 @@ struct ActiveFocus: Codable, Equatable, Sendable {
     var accumulatedSeconds: TimeInterval
 
     var isPaused: Bool { runningSince == nil }
+
+    func session(startedAt: Date, endedAt: Date, seconds: TimeInterval) -> FocusSession? {
+        guard endedAt > startedAt, seconds >= 0.5 else { return nil }
+        return FocusSession(
+            taskID: taskID,
+            taskTitle: taskTitle,
+            direction: direction,
+            startedAt: startedAt,
+            endedAt: endedAt,
+            durationSeconds: Int(seconds.rounded())
+        )
+    }
+
+    /// Pauses already write their own segments. Legacy timers may also carry
+    /// time accumulated before segmented recording was introduced.
+    func finalSessions(at now: Date, alreadyRecordedSeconds: Int) -> [FocusSession] {
+        var result: [FocusSession] = []
+        if let legacy = session(
+            startedAt: initiatedAt,
+            endedAt: runningSince ?? now,
+            seconds: accumulatedSeconds - Double(alreadyRecordedSeconds)
+        ) {
+            result.append(legacy)
+        }
+        if let runningSince, let running = session(
+            startedAt: runningSince,
+            endedAt: now,
+            seconds: now.timeIntervalSince(runningSince)
+        ) {
+            result.append(running)
+        }
+        return result
+    }
 }
 
 struct FocusRuntimeState: Codable {

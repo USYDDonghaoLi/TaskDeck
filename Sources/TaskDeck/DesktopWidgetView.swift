@@ -10,6 +10,8 @@ struct DesktopWidgetView: View {
     @State private var editingTask: TaskItem?
 
     var body: some View {
+        let plan = store.dailyPlan()
+        let pending = plan.pending
         ZStack {
             DeckTheme.void.ignoresSafeArea()
             GridBackground().ignoresSafeArea()
@@ -56,13 +58,13 @@ struct DesktopWidgetView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(language.text("今日推进", "Today's Progress"))
                             .font(.system(size: 11, weight: .black))
-                        Text("\(store.todayCompleted.count) DONE / \(store.todayPending.count) PENDING")
+                        Text("\(plan.completedCount) DONE / \(pending.count) PENDING")
                             .font(.system(size: 7, weight: .bold))
                             .foregroundStyle(DeckTheme.muted)
                             .tracking(0.6)
                     }
                     Spacer()
-                    Text("\(Int(store.todayProgress * 100))%")
+                    Text("\(plan.completionPercent)%")
                         .font(.system(size: 20, weight: .black))
                         .foregroundStyle(DeckTheme.cyan)
                 }
@@ -72,7 +74,7 @@ struct DesktopWidgetView: View {
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
                         Capsule().fill(DeckTheme.panelRaised)
-                        Capsule().fill(DeckTheme.cyan).frame(width: geometry.size.width * store.todayProgress)
+                        Capsule().fill(DeckTheme.cyan).frame(width: geometry.size.width * plan.progress)
                     }
                 }
                 .frame(height: 4)
@@ -80,7 +82,7 @@ struct DesktopWidgetView: View {
 
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        if store.todayPending.isEmpty {
+                        if pending.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: "checkmark.seal.fill")
                                     .font(.system(size: 27, weight: .light))
@@ -93,7 +95,7 @@ struct DesktopWidgetView: View {
                             }
                             .padding(.top, 55)
                         } else {
-                            ForEach(store.todayPending) { task in
+                            ForEach(pending) { task in
                                 DesktopTaskRow(task: task) {
                                     editingTask = task
                                     showingComposer = true
@@ -108,6 +110,7 @@ struct DesktopWidgetView: View {
         }
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
         .sheet(isPresented: $showingComposer, onDismiss: { editingTask = nil }) {
             TaskComposerView(editingTask: editingTask)
                 .environmentObject(store)
@@ -138,10 +141,11 @@ private struct DesktopTaskRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 11) {
             Button {
-                notifications.cancel(for: task)
-                if focus.active?.taskID == task.id { _ = focus.finish() }
                 var generatedTask: TaskItem?
                 withAnimation(.easeInOut(duration: 0.2)) { generatedTask = store.toggle(task) }
+                guard store.activeTasks.contains(where: { $0.id == task.id && $0.isCompleted }) else { return }
+                if focus.active?.taskID == task.id { focus.refreshFromDatabase() }
+                notifications.cancel(for: task)
                 if let generatedTask { notifications.schedule(for: generatedTask) }
             } label: {
                 RoundedRectangle(cornerRadius: 5)

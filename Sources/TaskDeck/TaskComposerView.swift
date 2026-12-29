@@ -21,16 +21,20 @@ struct TaskComposerView: View {
     @State private var recurrence: TaskRecurrence
     @State private var subtasks: [Subtask]
     @State private var newSubtaskTitle = ""
+    @State private var saveFailed = false
 
-    init(editingTask: TaskItem? = nil) {
+    init(editingTask: TaskItem? = nil, filter: TaskFilter = .today, selectedDirection: String? = nil) {
         self.editingTask = editingTask
-        _direction = State(initialValue: editingTask?.direction ?? "")
+        let defaultDirection = selectedDirection == "未分类" ? "" : (selectedDirection ?? "")
+        _direction = State(initialValue: editingTask?.direction ?? defaultDirection)
         _title = State(initialValue: editingTask?.title ?? "")
         _notes = State(initialValue: editingTask?.notes ?? "")
         _estimatedMinutes = State(initialValue: editingTask?.estimatedMinutes ?? 25)
         _priority = State(initialValue: editingTask?.priority ?? .normal)
-        _hasDueDate = State(initialValue: editingTask?.dueAt != nil || editingTask == nil)
-        _dueAt = State(initialValue: editingTask?.dueAt ?? Date().addingTimeInterval(3_600))
+        let isScheduled = editingTask.map { $0.dueAt != nil } ?? (filter != .inbox)
+        let defaultTime = filter == .tomorrow ? TaskSchedule.tomorrowMorning() : TaskSchedule.today()
+        _hasDueDate = State(initialValue: isScheduled)
+        _dueAt = State(initialValue: editingTask?.dueAt ?? defaultTime)
         _reminderEnabled = State(initialValue: editingTask?.reminderEnabled ?? false)
         _recurrence = State(initialValue: editingTask?.recurrence ?? .none)
         _subtasks = State(initialValue: editingTask?.subtasks ?? [])
@@ -62,6 +66,11 @@ struct TaskComposerView: View {
                 }
                 .scrollIndicators(.never)
 
+                if saveFailed {
+                    TaskSaveFailureNotice()
+                        .padding(.top, 12)
+                }
+
                 actionBar
                     .padding(.top, 18)
             }
@@ -70,6 +79,7 @@ struct TaskComposerView: View {
         .frame(width: 560, height: 780)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
         .onChange(of: recurrence) { value in
             if value != .none { hasDueDate = true }
         }
@@ -352,13 +362,9 @@ struct TaskComposerView: View {
 
     private func saveTask() {
         guard canSave else { return }
-        if reminderEnabled && hasDueDate && notifications.authorizationStatus == .notDetermined {
-            notifications.requestAuthorization()
-        }
 
         let savedTask: TaskItem?
         if var task = editingTask {
-            notifications.cancel(for: task)
             task.direction = direction
             task.title = title
             task.notes = notes
@@ -383,10 +389,16 @@ struct TaskComposerView: View {
             )
         }
 
-        if let savedTask {
-            notifications.schedule(for: savedTask)
-            focus.updateActiveTaskDetails(from: savedTask)
+        guard let savedTask else {
+            saveFailed = true
+            return
         }
+        if let editingTask { notifications.cancel(for: editingTask) }
+        if savedTask.reminderEnabled && notifications.authorizationStatus == .notDetermined {
+            notifications.requestAuthorization()
+        }
+        notifications.schedule(for: savedTask)
+        focus.updateActiveTaskDetails(from: savedTask)
         dismiss()
     }
 
@@ -403,6 +415,19 @@ struct TaskComposerView: View {
             subtask.position = position
             return subtask
         }
+    }
+}
+
+struct TaskSaveFailureNotice: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var language: LanguageStore
+
+    var body: some View {
+        let message = "Task not saved. Your input is still here. Please try again."
+        Label(language.text(store.persistenceError ?? message, message), systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(DeckTheme.warning)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -557,6 +582,7 @@ struct DirectionInputField: View {
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
     }
 
     private func directionButton(_ item: String) -> some View {

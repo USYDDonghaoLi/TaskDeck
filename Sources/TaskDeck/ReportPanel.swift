@@ -11,34 +11,48 @@ struct ReportPanel: View {
     @State private var pdfExported = false
     @State private var exportError: String?
 
-    private var report: ReportSnapshot { store.report(for: period) }
-    private var focusSessions: [FocusSession] { focus.sessions(in: report.interval) }
-    private var focusSeconds: Int { focusSessions.reduce(0) { $0 + $1.durationSeconds } }
+    private var snapshot: (ReportSnapshot, [FocusSession], ReportActivity, Date) {
+        let reference = Date()
+        let report = store.report(for: period, reference: reference)
+        let activity = ReportActivity(tasks: store.activeTasks, sessions: focus.sessions, reference: reference)
+        return (report, focus.sessions(in: report.interval), activity, reference)
+    }
 
     var body: some View {
+        let (report, focusSessions, activity, reference) = snapshot
+        let streak = store.completionStreak(reference: reference)
+        let focusSeconds = focusSessions.reduce(0) { $0 + $1.durationSeconds }
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header(report: report)
             Rectangle().fill(DeckTheme.border).frame(height: 1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                         MetricCard(value: "\(report.completedCount)", label: language.text("已完成", "DONE"), color: DeckTheme.lime)
-                        MetricCard(value: durationText(seconds: focusSeconds), label: language.text("实际专注", "ACTUAL FOCUS"), color: DeckTheme.cyan)
+                        MetricCard(value: durationText(seconds: focusSeconds), label: language.text("本期专注", "PERIOD FOCUS"), color: DeckTheme.cyan)
                         MetricCard(
-                            value: language.format("%d 天", "%d DAYS", store.completionStreak()),
+                            value: language.format("%d 天", streak == 1 ? "%d DAY" : "%d DAYS", streak),
                             label: language.text("连续完成", "STREAK"),
                             color: DeckTheme.warning
                         )
-                        MetricCard(value: durationText(minutes: report.estimatedMinutes), label: language.text("预计投入", "ESTIMATE"), color: DeckTheme.violet)
+                        MetricCard(value: durationText(minutes: report.estimatedMinutes), label: language.text("已完成任务预计", "EST. FOR COMPLETED"), color: DeckTheme.violet)
                     }
 
-                    ActivityHeatmap()
+                    Text(language.text(
+                        "本期专注包含未完成任务。已完成任务的累计专注包含此前投入。",
+                        "Period focus includes unfinished work. Completed task totals include time from earlier periods."
+                    ))
+                    .font(.system(size: 9))
+                    .foregroundStyle(DeckTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    ActivityHeatmap(activity: activity, reference: reference)
                     DirectionDistribution(tasks: report.completed)
 
                     if !focusSessions.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader(title: language.text("专注记录", "Focus Sessions"), count: focusSessions.count, suffix: language.text("次", "SESSIONS"))
+                            sectionHeader(title: language.text("专注记录", "Focus Sessions"), count: focusSessions.count, suffix: language.text("次", focusSessions.count == 1 ? "SESSION" : "SESSIONS"))
                             ForEach(focusSessions.prefix(6)) { session in
                                 FocusLogRow(session: session)
                             }
@@ -46,7 +60,7 @@ struct ReportPanel: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        sectionHeader(title: language.text("已完成记录", "Completed Tasks"), count: report.completedCount, suffix: language.text("项", "ITEMS"))
+                        sectionHeader(title: language.text("已完成记录", "Completed Tasks"), count: report.completedCount, suffix: language.text("项", report.completedCount == 1 ? "ITEM" : "ITEMS"))
 
                         if report.completed.isEmpty {
                             VStack(spacing: 8) {
@@ -63,7 +77,7 @@ struct ReportPanel: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         } else {
                             ForEach(report.completed.prefix(20)) { task in
-                                CompletedLogRow(task: task, actualSeconds: focus.seconds(for: task.id, in: report.interval))
+                                CompletedLogRow(task: task, actualSeconds: activity.secondsByTask[task.id, default: 0])
                             }
                         }
                     }
@@ -83,7 +97,7 @@ struct ReportPanel: View {
         }
     }
 
-    private var header: some View {
+    private func header(report: ReportSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
@@ -133,7 +147,7 @@ struct ReportPanel: View {
                 }
             }
 
-            Text(intervalText)
+            Text(intervalText(for: report))
                 .font(.system(size: 8, weight: .medium))
                 .foregroundStyle(DeckTheme.muted)
         }
@@ -150,7 +164,7 @@ struct ReportPanel: View {
         }
     }
 
-    private var intervalText: String {
+    private func intervalText(for report: ReportSnapshot) -> String {
         let start = report.interval.start.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits))
         let inclusiveEnd = report.interval.end.addingTimeInterval(-1)
         if period == .day { return start }
@@ -163,29 +177,26 @@ struct ReportPanel: View {
     }
 
     private func durationText(seconds: Int) -> String {
-        let minutes = seconds / 60
-        if minutes >= 60 {
-            let hours = Double(minutes) / 60
-            return hours.formatted(.number.precision(.fractionLength(hours.rounded() == hours ? 0 : 1))) + "H"
-        }
-        return "\(minutes)M"
+        ReportActivity.duration(seconds)
     }
 
     private func copyReport() {
+        let (report, focusSessions, activity, reference) = snapshot
+        let focusSeconds = focusSessions.reduce(0) { $0 + $1.durationSeconds }
         let formatter = DateFormatter()
         formatter.locale = language.current.locale
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         let lines = report.completed.map { task in
-            let actual = focus.seconds(for: task.id, in: report.interval) / 60
+            let actual = activity.secondsByTask[task.id, default: 0] / 60
             if language.current == .simplifiedChinese {
-                return "- [x] [\(task.displayDirection(in: language.current))] \(task.title)（预计 \(task.estimatedMinutes) 分钟，实际专注 \(actual) 分钟，完成于 \(formatter.string(from: task.completedAt ?? Date()))）"
+                return "- [x] [\(task.displayDirection(in: language.current))] \(task.title)（预计 \(task.estimatedMinutes) 分钟，累计专注 \(actual) 分钟，完成于 \(formatter.string(from: task.completedAt ?? reference))）"
             }
-            return "- [x] [\(task.displayDirection(in: language.current))] \(task.title) (estimated \(task.estimatedMinutes) min, focused \(actual) min, completed \(formatter.string(from: task.completedAt ?? Date())))"
+            return "- [x] [\(task.displayDirection(in: language.current))] \(task.title) (estimated \(task.estimatedMinutes) min, total focus \(actual) min, completed \(formatter.string(from: task.completedAt ?? reference)))"
         }
-        let title = "# TaskDeck \(period.reportTitle(in: language.current)) | \(intervalText)"
+        let title = "# TaskDeck \(period.reportTitle(in: language.current)) | \(intervalText(for: report))"
         let summary = language.current == .simplifiedChinese
-            ? "完成 \(report.completedCount) 项｜实际专注 \(durationText(seconds: focusSeconds))｜连续 \(store.completionStreak()) 天｜覆盖 \(report.directionCount) 个方向"
-            : "\(report.completedCount) completed | \(durationText(seconds: focusSeconds)) focused | \(store.completionStreak())-day streak | \(report.directionCount) directions"
+            ? "完成 \(report.completedCount) 项｜已完成任务预计 \(durationText(minutes: report.estimatedMinutes))｜本期专注（含未完成任务）\(durationText(seconds: focusSeconds))｜连续 \(store.completionStreak(reference: reference)) 天｜覆盖 \(report.directionCount) 个方向"
+            : "\(report.completedCount) completed | \(durationText(minutes: report.estimatedMinutes)) estimated for completed tasks | \(durationText(seconds: focusSeconds)) period focus including unfinished work | \(store.completionStreak(reference: reference))-day streak | \(report.directionCount) directions"
         let empty = language.text("本周期暂无完成记录。", "No completed tasks in this period.")
         let noteLines = focusSessions.compactMap { session -> String? in
             guard let note = session.note else { return nil }
@@ -211,15 +222,17 @@ struct ReportPanel: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
+            let (report, focusSessions, activity, reference) = snapshot
             try PDFReportExporter.write(
                 PDFReportPayload(
                     periodTitle: period.reportTitle(in: language.current),
                     interval: report.interval,
                     completedTasks: report.completed,
                     focusSessions: focusSessions,
-                    streak: store.completionStreak(),
-                    generatedAt: Date(),
-                    language: language.current
+                    streak: store.completionStreak(reference: reference),
+                    generatedAt: reference,
+                    language: language.current,
+                    activity: activity
                 ),
                 to: url
             )
@@ -257,17 +270,15 @@ private struct MetricCard: View {
 }
 
 private struct ActivityHeatmap: View {
-    @EnvironmentObject private var store: TaskStore
-    @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var language: LanguageStore
 
-    private let weeks = 12
-    private let calendar = Calendar.current
+    let activity: ReportActivity
+    let reference: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(language.text("近 12 周活跃度", "Activity · Last 12 Weeks"))
+                Text(language.text("近 12 周活跃度", "Activity · 12 Weeks"))
                     .font(.system(size: 10, weight: .black))
                 Spacer()
                 Text(language.text("少", "Less"))
@@ -283,35 +294,20 @@ private struct ActivityHeatmap: View {
             .font(.system(size: 7, weight: .bold))
 
             HStack(alignment: .top, spacing: 4) {
-                ForEach(0..<weeks, id: \.self) { week in
+                ForEach(0..<ReportActivity.weeks, id: \.self) { week in
                     VStack(spacing: 4) {
                         ForEach(0..<7, id: \.self) { day in
-                            let date = date(forWeek: week, day: day)
+                            let item = activity.days[week * 7 + day]
                             RoundedRectangle(cornerRadius: 2.5)
-                                .fill(date > Date() ? DeckTheme.panelRaised.opacity(0.35) : color(level: level(for: date)))
+                                .fill(item.date > reference ? DeckTheme.panelRaised.opacity(0.35) : color(level: item.level))
                                 .aspectRatio(1, contentMode: .fit)
-                                .help(helpText(for: date))
+                                .help(helpText(for: item))
                         }
                     }
                 }
             }
         }
         .deckPanel(radius: 11, padding: 13)
-    }
-
-    private var startDate: Date {
-        let startOfThisWeek = calendar.dateInterval(of: .weekOfYear, for: Date())?.start ?? calendar.startOfDay(for: Date())
-        return calendar.date(byAdding: .weekOfYear, value: -(weeks - 1), to: startOfThisWeek) ?? startOfThisWeek
-    }
-
-    private func date(forWeek week: Int, day: Int) -> Date {
-        calendar.date(byAdding: .day, value: week * 7 + day, to: startDate) ?? startDate
-    }
-
-    private func level(for date: Date) -> Int {
-        let completed = store.completionCount(on: date)
-        let focusBlocks = focus.seconds(on: date) / 1_500
-        return min(4, completed + focusBlocks)
     }
 
     private func color(level: Int) -> Color {
@@ -324,12 +320,12 @@ private struct ActivityHeatmap: View {
         }
     }
 
-    private func helpText(for date: Date) -> String {
-        let completed = store.completionCount(on: date)
-        let minutes = focus.seconds(on: date) / 60
+    private func helpText(for item: ReportActivity.Day) -> String {
+        let date = item.date.formatted(.dateTime.year().month().day())
+        let minutes = item.focusSeconds / 60
         return language.current == .simplifiedChinese
-            ? "\(date.formatted(.dateTime.year().month().day()))：完成 \(completed) 项，专注 \(minutes) 分钟"
-            : "\(date.formatted(.dateTime.year().month().day())): \(completed) completed, \(minutes) focus minutes"
+            ? "\(date)：完成 \(item.completed) 项，专注 \(minutes) 分钟"
+            : "\(date): \(item.completed) completed, \(minutes) focus minutes"
     }
 }
 
@@ -432,8 +428,12 @@ private struct CompletedLogRow: View {
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(2)
                 HStack {
-                    Text(task.displayDirection(in: language.current).uppercased())
-                    if actualSeconds > 0 { Text("FOCUS \(max(1, actualSeconds / 60))M") }
+                    Text(task.displayDirection(in: language.current).uppercased()).lineLimit(1)
+                    Text(language.text(
+                        "预计 \(task.estimatedMinutes)M · 累计 \(actualSeconds / 60)M",
+                        "EST \(task.estimatedMinutes)M · TOTAL \(actualSeconds / 60)M"
+                    ))
+                    .layoutPriority(1)
                     Spacer()
                     Text(task.completedAt?.formatted(date: .omitted, time: .shortened) ?? "")
                 }

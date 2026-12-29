@@ -2,6 +2,22 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.5.0 (Build 20) - Daily Planning
+
+- Added a separate Inbox for unscheduled tasks, a one-click Today action and an Inbox shortcut (`⌘4`). The previous three shortcuts stay unchanged.
+- Added Overdue, Tomorrow and a seven-day agenda. New tasks follow the selected Inbox, Today or Tomorrow view. Search still spans all tasks.
+- Shared the same daily plan and pending order across the main window, desktop board and Widget. Unscheduled tasks, earlier backlog and future dates no longer change today's completion percentage.
+- Added a daily budget stored in local preferences, adjustable from the plan or Settings. The default is eight hours. Finished work keeps its estimate. Actual focus is shown separately.
+- Added overload warnings and an explicit action to move a selected task to tomorrow. No task moves automatically.
+- Added coverage for time zones, daylight saving, midnight, stale writes, capacity, unplanned work and active focus. The database and archive formats are unchanged.
+
+## 2.4.1 (Build 19) - Reliability
+
+- Kept drafts and existing reminders when a create or edit fails, including menu bar captures.
+- Made Widget completion idempotent. Task completion, closing the matching timer and generating a recurring task now share one transaction. Paused work is not counted twice.
+- Reconciled reminder requests after Widget completion and app launch. Late completions skip missed recurrence dates, and postponing to next Monday always advances the date.
+- Fixed the 12-week PDF heatmap and distinguished period focus from the lifetime focus of completed tasks in the app, Markdown and PDF. Adjacent periods no longer double-count completions at midnight.
+
 ## 2.4.0 (Build 18) - Focus Steps & Direction Suggestions
 
 - Added a subtask progress control to the top focus HUD for checking or restoring steps without interrupting the timer.

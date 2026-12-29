@@ -13,11 +13,29 @@ struct PDFReportCheck {
             : .simplifiedChinese
 
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
+        calendar.timeZone = .current
 
         func date(_ day: Int, hour: Int = 18) -> Date {
             calendar.date(from: DateComponents(year: 2026, month: 8, day: day, hour: hour))!
         }
+
+        let completed = TaskItem(direction: "Test", title: "Overnight", estimatedMinutes: 60, completedAt: date(31))
+        let pending = TaskItem(direction: "Test", title: "Pending", estimatedMinutes: 90)
+        let midnight = date(31, hour: 0)
+        func session(_ task: TaskItem, offset: Int, minutes: Int) -> FocusSession {
+            let start = midnight.addingTimeInterval(Double(offset * 60))
+            return FocusSession(taskID: task.id, taskTitle: task.title, direction: task.direction,
+                                startedAt: start, endedAt: start.addingTimeInterval(Double(minutes * 60)),
+                                durationSeconds: minutes * 60)
+        }
+        let history = [session(completed, offset: -40, minutes: 60), session(pending, offset: 60, minutes: 90)]
+        let activity = ReportActivity(tasks: [completed, pending], sessions: history, reference: date(31), calendar: calendar)
+        precondition(activity.days.count == 84 && ReportActivity.duration(6_600) == "1H 50M")
+        precondition(activity.secondsByTask[completed.id] == 60 * 60)
+        let yesterday = activity.days.first { calendar.isDate($0.date, inSameDayAs: date(30)) }
+        let today = activity.days.first { calendar.isDate($0.date, inSameDayAs: date(31)) }
+        precondition(yesterday?.focusSeconds == 40 * 60 && yesterday?.level == 1)
+        precondition(today?.focusSeconds == 110 * 60 && today?.completed == 1)
 
         let directions = ["产品迭代", "深度学习", "力量训练", "内容创作"]
         var tasks: [TaskItem] = []
@@ -55,7 +73,8 @@ struct PDFReportCheck {
             focusSessions: sessions,
             streak: 7,
             generatedAt: date(31, hour: 20),
-            language: language
+            language: language,
+            activity: ReportActivity(tasks: tasks, sessions: sessions, reference: date(31, hour: 20), calendar: calendar)
         )
 
         try PDFReportExporter.write(payload, to: URL(fileURLWithPath: CommandLine.arguments[1]))

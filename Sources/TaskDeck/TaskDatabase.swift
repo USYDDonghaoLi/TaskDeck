@@ -171,6 +171,7 @@ final class TaskDatabase {
     @discardableResult
     func mutateTasks(
         reason: String,
+        finishingFocus: (taskID: UUID, at: Date)? = nil,
         _ mutation: (inout [TaskItem]) throws -> Bool
     ) throws -> Bool {
         try requireWritable()
@@ -183,6 +184,11 @@ final class TaskDatabase {
                 let changed = try mutation(&tasks)
                 if changed {
                     try syncTasks(tasks, in: database, replacingAll: false)
+                    if let finishingFocus,
+                       let active = try readActiveFocus(database),
+                       active.taskID == finishingFocus.taskID {
+                        try finishActiveFocus(active, at: finishingFocus.at, in: database)
+                    }
                 }
                 try execute(database, sql: "COMMIT")
                 return changed
@@ -191,6 +197,26 @@ final class TaskDatabase {
                 throw error
             }
         }
+    }
+
+    /// Finish the matching timer under the task write lock. A concurrent
+    /// pause, switch or finish must never be overwritten by a stale widget.
+    private func finishActiveFocus(_ active: ActiveFocus, at now: Date, in database: OpaquePointer) throws {
+        let statement = try prepare(database, sql: """
+        SELECT COALESCE(SUM(duration_seconds), 0) FROM focus_sessions
+        WHERE task_id = ? AND started_at >= ?
+        """)
+        defer { sqlite3_finalize(statement) }
+        try bind(active.taskID.uuidString, to: statement, at: 1, database: database)
+        sqlite3_bind_double(statement, 2, active.initiatedAt.timeIntervalSince1970)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw TaskDatabaseError(operation: "Read focus duration", message: String(cString: sqlite3_errmsg(database)))
+        }
+        let recorded = Int(sqlite3_column_int64(statement, 0))
+        for session in active.finalSessions(at: now, alreadyRecordedSeconds: recorded) {
+            try insertFocusSession(session, in: database)
+        }
+        try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1")
     }
 
     func loadFocusSessions() throws -> [FocusSession] {

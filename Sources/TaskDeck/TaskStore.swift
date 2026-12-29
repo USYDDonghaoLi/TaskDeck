@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import WidgetKit
 
@@ -11,12 +12,13 @@ final class TaskStore: ObservableObject {
     private let calendar: Calendar
     private var database: TaskDatabase?
     private var loadFailed = false
+    private var calendarObserver: AnyCancellable?
     private var sharedChangeObserver: NSObjectProtocol?
 
     init(
         databaseURL: URL? = nil,
         legacyTaskURL: URL? = nil,
-        calendar: Calendar = .current
+        calendar: Calendar = .autoupdatingCurrent
     ) {
         self.calendar = calendar
         self.databaseURL = databaseURL ?? TaskDeckShared.databaseURL()
@@ -32,6 +34,10 @@ final class TaskStore: ObservableObject {
             persistenceError = "任务数据库读取失败，旧 JSON 与数据库文件均已保留。"
             NSLog("TaskDeck could not initialize task database: %@", error.localizedDescription)
         }
+        calendarObserver = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
         sharedChangeObserver = DistributedNotificationCenter.default().addObserver(
             forName: TaskDeckShared.changeNotification,
             object: nil,
@@ -52,28 +58,40 @@ final class TaskStore: ObservableObject {
     }
 
     var pendingTasks: [TaskItem] {
-        activeTasks.filter { !$0.isCompleted }.sorted(by: Self.taskSort)
+        activeTasks.filter { !$0.isCompleted }.sorted(by: TaskItem.displayOrder)
     }
 
-    var todayPending: [TaskItem] {
-        pendingTasks.filter { task in
-            guard let dueAt = task.dueAt else { return true }
-            return calendar.isDateInToday(dueAt) || dueAt < calendar.startOfDay(for: Date())
+    func dailyPlan(on date: Date = Date(), budgetMinutes: Int = DailyPlan.defaultBudget) -> DailyPlan {
+        DailyPlan(tasks: tasks, on: date, calendar: calendar, budgetMinutes: budgetMinutes)
+    }
+
+    private func items(in filter: TaskFilter, reference: Date) -> [TaskItem] {
+        switch filter {
+        case .today:
+            return dailyPlan(on: reference).tasks
+        case .inbox:
+            return activeTasks.filter { !$0.isCompleted && $0.dueAt == nil }
+        case .overdue:
+            let start = calendar.startOfDay(for: reference)
+            return activeTasks.filter { !$0.isCompleted && ($0.dueAt ?? .distantFuture) < start }
+        case .tomorrow, .nextSevenDays:
+            let start = calendar.startOfDay(for: reference)
+            let from = filter == .tomorrow ? calendar.date(byAdding: .day, value: 1, to: start) ?? start : start
+            let end = calendar.date(byAdding: .day, value: filter == .tomorrow ? 1 : 7, to: from) ?? from
+            return activeTasks.filter { task in
+                guard !task.isCompleted, let date = task.dueAt else { return false }
+                return date >= from && date < end
+            }
+        case .allTasks:
+            return activeTasks.filter { !$0.isCompleted }
+        case .completed:
+            return activeTasks.filter(\.isCompleted)
         }
     }
 
-    var todayCompleted: [TaskItem] {
-        activeTasks.filter { task in
-            guard let completedAt = task.completedAt else { return false }
-            return calendar.isDateInToday(completedAt)
-        }.sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
-    }
-
-    var todayTotalCount: Int { todayPending.count + todayCompleted.count }
-
-    var todayProgress: Double {
-        guard todayTotalCount > 0 else { return 0 }
-        return Double(todayCompleted.count) / Double(todayTotalCount)
+    func count(for filter: TaskFilter) -> Int {
+        let items = items(in: filter, reference: Date())
+        return filter == .completed ? items.count : items.lazy.filter { !$0.isCompleted }.count
     }
 
     func tasks(
@@ -81,27 +99,11 @@ final class TaskStore: ObservableObject {
         direction: String? = nil,
         searchText: String = "",
         priorityFilter: TaskPriorityFilter = .all,
-        dateFilter: TaskDateFilter = .all
+        dateFilter: TaskDateFilter = .all,
+        reference: Date = Date()
     ) -> [TaskItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base: [TaskItem]
-        if !query.isEmpty {
-            base = activeTasks
-        } else { switch filter {
-        case .today:
-            base = activeTasks.filter { task in
-                if let completedAt = task.completedAt {
-                    return calendar.isDateInToday(completedAt)
-                }
-                guard let dueAt = task.dueAt else { return true }
-                return calendar.isDateInToday(dueAt) || dueAt < calendar.startOfDay(for: Date())
-            }
-        case .inbox:
-            base = activeTasks.filter { !$0.isCompleted }
-        case .completed:
-            base = activeTasks.filter(\.isCompleted)
-        } }
-
+        let base = query.isEmpty ? items(in: filter, reference: reference) : activeTasks
         return base
             .filter { !query.isEmpty || direction == nil || $0.normalizedDirection == direction }
             .filter { task in
@@ -112,8 +114,8 @@ final class TaskStore: ObservableObject {
                     || task.subtasks.contains { $0.title.localizedCaseInsensitiveContains(query) }
             }
             .filter { priorityFilter.priority == nil || $0.priority == priorityFilter.priority }
-            .filter { matchesDateFilter($0, filter: dateFilter) }
-            .sorted(by: Self.taskSort)
+            .filter { matchesDateFilter($0, filter: dateFilter, reference: reference) }
+            .sorted(by: TaskItem.displayOrder)
     }
 
     func add(
@@ -126,7 +128,7 @@ final class TaskStore: ObservableObject {
         reminderEnabled: Bool,
         recurrence: TaskRecurrence = .none,
         subtasks: [Subtask] = []
-    ) -> TaskItem {
+    ) -> TaskItem? {
         let task = TaskItem(
             direction: direction,
             title: title,
@@ -138,11 +140,11 @@ final class TaskStore: ObservableObject {
             recurrence: recurrence,
             subtasks: normalizedSubtasks(subtasks)
         )
-        _ = mutateTasks(reason: "task-add") { persistedTasks in
+        let saved = mutateTasks(reason: "task-add") { persistedTasks in
             persistedTasks.append(task)
             return true
         }
-        return task
+        return saved ? task : nil
     }
 
     @discardableResult
@@ -156,7 +158,9 @@ final class TaskStore: ObservableObject {
         normalized.recurrence = task.dueAt == nil ? .none : task.recurrence
         normalized.subtasks = normalizedSubtasks(task.subtasks)
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
-            guard let index = persistedTasks.firstIndex(where: { $0.id == normalized.id && !$0.isDeleted }) else {
+            guard let index = persistedTasks.firstIndex(where: {
+                $0.id == normalized.id && !$0.isDeleted && $0.matchesCompletion(of: normalized)
+            }) else {
                 return false
             }
             persistedTasks[index] = normalized
@@ -166,56 +170,43 @@ final class TaskStore: ObservableObject {
     }
 
     @discardableResult
-    func toggle(_ task: TaskItem) -> TaskItem? {
+    func toggle(_ task: TaskItem, now: Date = Date()) -> TaskItem? {
         var generatedTask: TaskItem?
-        _ = mutateTasks(reason: "task-toggle") { persistedTasks in
-            guard let index = persistedTasks.firstIndex(where: { $0.id == task.id && !$0.isDeleted }) else {
-                return false
-            }
-
-            if persistedTasks[index].completedAt == nil {
-                persistedTasks[index].completedAt = Date()
-                let completedTask = persistedTasks[index]
-                if completedTask.recurrence != .none,
-                   completedTask.generatedNextTaskID == nil,
-                   let nextDueAt = nextOccurrence(after: completedTask.dueAt, recurrence: completedTask.recurrence) {
-                    let nextTask = TaskItem(
-                        direction: completedTask.direction,
-                        title: completedTask.title,
-                        notes: completedTask.notes,
-                        estimatedMinutes: completedTask.estimatedMinutes,
-                        priority: completedTask.priority,
-                        dueAt: nextDueAt,
-                        reminderEnabled: completedTask.reminderEnabled,
-                        recurrence: completedTask.recurrence,
-                        subtasks: completedTask.subtasks.enumerated().map { position, subtask in
-                            Subtask(title: subtask.title, position: position)
-                        }
-                    )
-                    persistedTasks[index].generatedNextTaskID = nextTask.id
-                    persistedTasks.append(nextTask)
-                    generatedTask = nextTask
-                }
-            } else {
+        let saved = mutateTasks(
+            reason: "task-toggle",
+            finishingFocus: task.isCompleted ? nil : (task.id, now)
+        ) { persistedTasks in
+            if task.isCompleted {
+                guard let index = persistedTasks.firstIndex(where: {
+                    $0.id == task.id && !$0.isDeleted && $0.matchesCompletion(of: task)
+                }) else { return false }
                 persistedTasks[index].completedAt = nil
+                return true
             }
+            guard let result = TaskDeckShared.markComplete(
+                id: task.id, in: &persistedTasks, now: now, calendar: calendar
+            ) else { return false }
+            generatedTask = result.nextTask
             return true
         }
-        return generatedTask
+        return saved ? generatedTask : nil
     }
 
     @discardableResult
-    func reschedule(_ task: TaskItem, to date: Date) -> TaskItem? {
+    func reschedule(_ task: TaskItem, to date: Date?) -> TaskItem? {
         var updatedTask: TaskItem?
-        _ = mutateTasks(reason: "task-reschedule") { persistedTasks in
+        let saved = mutateTasks(reason: "task-reschedule") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: { $0.id == task.id && !$0.isDeleted }) else {
                 return false
             }
+            let current = persistedTasks[index]
+            guard !current.isCompleted,
+                  date != nil || (!current.reminderEnabled && current.recurrence == .none) else { return false }
             persistedTasks[index].dueAt = date
             updatedTask = persistedTasks[index]
             return true
         }
-        return updatedTask
+        return saved ? updatedTask : nil
     }
 
     func delete(_ task: TaskItem) {
@@ -315,10 +306,10 @@ final class TaskStore: ObservableObject {
         let completed = activeTasks
             .filter { task in
                 guard let date = task.completedAt else { return false }
-                return interval.contains(date)
+                return date >= interval.start && date < interval.end
             }
             .sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
-        let created = activeTasks.filter { interval.contains($0.createdAt) }
+        let created = activeTasks.filter { $0.createdAt >= interval.start && $0.createdAt < interval.end }
         let directionCount = Set(completed.map(\.normalizedDirection)).count
         return ReportSnapshot(
             interval: interval,
@@ -329,7 +320,7 @@ final class TaskStore: ObservableObject {
     }
 
     func count(for direction: String) -> Int {
-        pendingTasks.filter { $0.normalizedDirection == direction }.count
+        tasks.lazy.filter { !$0.isDeleted && !$0.isCompleted && $0.normalizedDirection == direction }.count
     }
 
     func completionCount(on date: Date) -> Int {
@@ -419,12 +410,13 @@ final class TaskStore: ObservableObject {
     @discardableResult
     private func mutateTasks(
         reason: String,
+        finishingFocus: (taskID: UUID, at: Date)? = nil,
         _ mutation: (inout [TaskItem]) -> Bool
     ) -> Bool {
         guard !loadFailed, let database else { return false }
         do {
             var latestTasks = tasks
-            let changed = try database.mutateTasks(reason: reason) { persistedTasks in
+            let changed = try database.mutateTasks(reason: reason, finishingFocus: finishingFocus) { persistedTasks in
                 let changed = mutation(&persistedTasks)
                 latestTasks = persistedTasks
                 return changed
@@ -443,30 +435,19 @@ final class TaskStore: ObservableObject {
         }
     }
 
-    private static func taskSort(_ lhs: TaskItem, _ rhs: TaskItem) -> Bool {
-        if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
-        if lhs.priority != rhs.priority { return lhs.priority.sortOrder > rhs.priority.sortOrder }
-        switch (lhs.dueAt, rhs.dueAt) {
-        case let (left?, right?) where left != right: return left < right
-        case (_?, nil): return true
-        case (nil, _?): return false
-        default: return lhs.createdAt > rhs.createdAt
-        }
-    }
-
-    private func matchesDateFilter(_ task: TaskItem, filter: TaskDateFilter) -> Bool {
+    private func matchesDateFilter(_ task: TaskItem, filter: TaskDateFilter, reference: Date) -> Bool {
         switch filter {
         case .all:
             return true
         case .overdue:
             guard let dueAt = task.dueAt else { return false }
-            return !task.isCompleted && dueAt < Date()
+            return !task.isCompleted && dueAt < reference
         case .today:
             guard let dueAt = task.dueAt else { return false }
-            return calendar.isDateInToday(dueAt)
+            return calendar.isDate(dueAt, inSameDayAs: reference)
         case .upcoming:
             guard let dueAt = task.dueAt else { return false }
-            let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date())) ?? Date()
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: reference)) ?? reference
             return !task.isCompleted && dueAt >= tomorrow
         case .unscheduled:
             return task.dueAt == nil
@@ -498,27 +479,4 @@ final class TaskStore: ObservableObject {
                 ?? DateInterval(start: reference, duration: 30 * 86_400)
         }
     }
-
-    private func nextOccurrence(after date: Date?, recurrence: TaskRecurrence) -> Date? {
-        guard let date else { return nil }
-        switch recurrence {
-        case .none:
-            return nil
-        case .daily:
-            return calendar.date(byAdding: .day, value: 1, to: date)
-        case .weekdays:
-            var candidate = calendar.date(byAdding: .day, value: 1, to: date)
-            while let value = candidate {
-                let weekday = calendar.component(.weekday, from: value)
-                if weekday != 1 && weekday != 7 { return value }
-                candidate = calendar.date(byAdding: .day, value: 1, to: value)
-            }
-            return nil
-        case .weekly:
-            return calendar.date(byAdding: .weekOfYear, value: 1, to: date)
-        case .monthly:
-            return calendar.date(byAdding: .month, value: 1, to: date)
-        }
-    }
-
 }

@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 enum TaskDeckShared {
     static let developmentAppGroupIdentifier = "group.local.taskdeck.shared"
@@ -12,6 +13,7 @@ enum TaskDeckShared {
     }
     static let widgetKind = "local.taskdeck.macos.widget.today"
     static let changeNotification = Notification.Name("local.taskdeck.tasks.changed")
+    static let widgetCompletionNotification = Notification.Name("local.taskdeck.widget.completed")
     static let relativeDatabasePath = "TaskDeck/taskdeck.sqlite3"
     static let legacyRelativeTaskPath = "TaskDeck/tasks.json"
     private static let taskMigrationKey = "legacy_tasks_to_sqlite_v1"
@@ -100,6 +102,11 @@ enum TaskDeckShared {
         )
     }
 
+    struct Completion: Sendable {
+        let task: TaskItem
+        let nextTask: TaskItem?
+    }
+
     @discardableResult
     static func toggleTask(
         id: UUID,
@@ -107,46 +114,87 @@ enum TaskDeckShared {
         now: Date = Date(),
         calendar: Calendar = .current
     ) throws -> Bool {
+        try completeTask(id: id, at: databaseURL, now: now, calendar: calendar) != nil
+    }
+
+    /// A widget may deliver a stale action twice. Only a pending task can
+    /// transition here. Restoration is an explicit action in the app.
+    static func completeTask(
+        id: UUID,
+        at databaseURL: URL? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) throws -> Completion? {
         let database = try TaskDatabase(url: databaseURL ?? self.databaseURL())
-        let changed = try database.mutateTasks(reason: "widget-toggle") { tasks in
-            guard let index = tasks.firstIndex(where: { $0.id == id && !$0.isDeleted }) else { return false }
-
-            if tasks[index].completedAt == nil {
-                tasks[index].completedAt = now
-                let completed = tasks[index]
-                if completed.recurrence != .none,
-                   completed.generatedNextTaskID == nil,
-                   let nextDueAt = nextOccurrence(
-                       after: completed.dueAt,
-                       recurrence: completed.recurrence,
-                       calendar: calendar
-                   ) {
-                    let nextTask = TaskItem(
-                        direction: completed.direction,
-                        title: completed.title,
-                        notes: completed.notes,
-                        estimatedMinutes: completed.estimatedMinutes,
-                        priority: completed.priority,
-                        dueAt: nextDueAt,
-                        reminderEnabled: completed.reminderEnabled,
-                        recurrence: completed.recurrence,
-                        subtasks: completed.subtasks.enumerated().map { position, subtask in
-                            Subtask(title: subtask.title, position: position)
-                        }
-                    )
-                    tasks[index].generatedNextTaskID = nextTask.id
-                    tasks.append(nextTask)
-                }
-            } else {
-                tasks[index].completedAt = nil
-            }
-            return true
+        var completion: Completion?
+        try database.mutateTasks(reason: "widget-complete", finishingFocus: (id, now)) { tasks in
+            completion = markComplete(id: id, in: &tasks, now: now, calendar: calendar)
+            return completion != nil
         }
-
-        if changed {
+        if completion != nil {
             notifyDataChanged()
+            if databaseURL == nil {
+                DistributedNotificationCenter.default().postNotificationName(widgetCompletionNotification, object: nil)
+            }
         }
-        return changed
+        return completion
+    }
+
+    static func markComplete(
+        id: UUID,
+        in tasks: inout [TaskItem],
+        now: Date,
+        calendar: Calendar
+    ) -> Completion? {
+        guard let index = tasks.firstIndex(where: { $0.id == id && !$0.isDeleted && !$0.isCompleted }) else {
+            return nil
+        }
+        tasks[index].completedAt = now
+        let completed = tasks[index]
+        var nextTask: TaskItem?
+        if completed.generatedNextTaskID == nil,
+           let nextDueAt = completed.recurrence.nextDate(
+               after: completed.dueAt, completedAt: now, calendar: calendar
+           ) {
+            let next = TaskItem(
+                direction: completed.direction,
+                title: completed.title,
+                notes: completed.notes,
+                estimatedMinutes: completed.estimatedMinutes,
+                priority: completed.priority,
+                dueAt: nextDueAt,
+                reminderEnabled: completed.reminderEnabled,
+                recurrence: completed.recurrence,
+                subtasks: completed.subtasks.enumerated().map { position, subtask in
+                    Subtask(title: subtask.title, position: position)
+                }
+            )
+            tasks[index].generatedNextTaskID = next.id
+            tasks.append(next)
+            nextTask = next
+        }
+        return Completion(task: tasks[index], nextTask: nextTask)
+    }
+
+    static func reminderRequest(
+        for task: TaskItem,
+        language: AppLanguage,
+        now: Date = Date()
+    ) -> UNNotificationRequest? {
+        guard task.reminderEnabled, !task.isDeleted, !task.isCompleted,
+              let date = task.dueAt, date > now else { return nil }
+        let content = UNMutableNotificationContent()
+        content.title = "TASKDECK // \(task.displayDirection(in: language).uppercased())"
+        content.body = task.title
+        content.sound = .default
+        let components = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: date
+        )
+        return UNNotificationRequest(
+            identifier: task.id.uuidString,
+            content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        )
     }
 
     static func migrateLegacyFocusIfNeeded(
@@ -309,31 +357,5 @@ enum TaskDeckShared {
         guard !fileManager.fileExists(atPath: destination.path) else { return }
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         try fileManager.copyItem(at: source, to: destination)
-    }
-
-    private static func nextOccurrence(
-        after date: Date?,
-        recurrence: TaskRecurrence,
-        calendar: Calendar
-    ) -> Date? {
-        guard let date else { return nil }
-        switch recurrence {
-        case .none:
-            return nil
-        case .daily:
-            return calendar.date(byAdding: .day, value: 1, to: date)
-        case .weekdays:
-            var candidate = calendar.date(byAdding: .day, value: 1, to: date)
-            while let value = candidate {
-                let weekday = calendar.component(.weekday, from: value)
-                if weekday != 1 && weekday != 7 { return value }
-                candidate = calendar.date(byAdding: .day, value: 1, to: value)
-            }
-            return nil
-        case .weekly:
-            return calendar.date(byAdding: .weekOfYear, value: 1, to: date)
-        case .monthly:
-            return calendar.date(byAdding: .month, value: 1, to: date)
-        }
     }
 }

@@ -84,6 +84,45 @@ enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     var symbol: String { self == .none ? "arrow.right" : "repeat" }
+
+    /// Advance from the original local time, skipping missed occurrences.
+    func nextDate(after date: Date?, completedAt: Date, calendar: Calendar) -> Date? {
+        guard let date, self != .none else { return nil }
+        let unit: Calendar.Component
+        switch self {
+        case .none: return nil
+        case .daily, .weekdays: unit = .day
+        case .weekly: unit = .weekOfYear
+        case .monthly: unit = .month
+        }
+        let elapsed = calendar.dateComponents([unit], from: date, to: completedAt).value(for: unit) ?? 0
+        var step = max(1, elapsed)
+        while let next = calendar.date(byAdding: unit, value: step, to: date) {
+            let weekday = calendar.component(.weekday, from: next)
+            if next > completedAt && (self != .weekdays || (2...6).contains(weekday)) { return next }
+            step += 1
+        }
+        return nil
+    }
+}
+
+enum TaskSchedule {
+    static func today(after now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let proposed = now.addingTimeInterval(3_600)
+        guard let day = calendar.dateInterval(of: .day, for: now) else { return now }
+        return max(now, min(proposed, day.end.addingTimeInterval(-1)))
+    }
+
+    static func tomorrowMorning(after now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
+        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+    }
+
+    static func nextMondayMorning(after now: Date, calendar: Calendar = .current) -> Date {
+        let days = (8 - calendar.component(.weekday, from: now)) % 7 + 1
+        let monday = calendar.date(byAdding: .day, value: days, to: now) ?? now.addingTimeInterval(604_800)
+        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: monday) ?? monday
+    }
 }
 
 struct TaskItem: Identifiable, Codable, Equatable, Sendable {
@@ -139,6 +178,22 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     var isCompleted: Bool { completedAt != nil }
     var isDeleted: Bool { deletedAt != nil }
+
+    /// A day's plan counts only work scheduled for that day. Completing a
+    /// different day's task still contributes to reports on the day it was done.
+    func isPlanned(on day: Date, calendar: Calendar = .current) -> Bool {
+        guard !isDeleted, let dueAt, calendar.isDate(dueAt, inSameDayAs: day) else { return false }
+        return completedAt.map { calendar.isDate($0, inSameDayAs: day) } ?? true
+    }
+
+    func matchesCompletion(of other: TaskItem) -> Bool {
+        // SQLite stores seconds since 1970, while Date uses a different epoch.
+        switch (completedAt, other.completedAt) {
+        case (nil, nil): return true
+        case let (a?, b?): return abs(a.timeIntervalSince(b)) < 0.000_001
+        default: return false
+        }
+    }
     var completedSubtaskCount: Int { subtasks.filter(\.isCompleted).count }
 
     var normalizedDirection: String {
@@ -192,6 +247,17 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
             .sorted { $0.position < $1.position }
     }
 
+    static func displayOrder(_ lhs: TaskItem, _ rhs: TaskItem) -> Bool {
+        if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
+        if lhs.priority != rhs.priority { return lhs.priority.sortOrder > rhs.priority.sortOrder }
+        switch (lhs.dueAt, rhs.dueAt) {
+        case let (left?, right?) where left != right: return left < right
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: return lhs.createdAt > rhs.createdAt
+        }
+    }
+
     static func normalizedEstimatedMinutes(_ value: Int) -> Int {
         min(maximumEstimatedMinutes, max(minimumEstimatedMinutes, value))
     }
@@ -238,8 +304,12 @@ enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum TaskFilter: String, CaseIterable, Identifiable {
-    case today
     case inbox
+    case today
+    case overdue
+    case tomorrow
+    case nextSevenDays
+    case allTasks
     case completed
 
     var id: String { rawValue }
@@ -247,7 +317,11 @@ enum TaskFilter: String, CaseIterable, Identifiable {
     func title(in language: AppLanguage) -> String {
         switch self {
         case .today: return language == .simplifiedChinese ? "今日任务" : "Today"
-        case .inbox: return language == .simplifiedChinese ? "全部任务" : "All Tasks"
+        case .inbox: return "Inbox"
+        case .overdue: return TaskDateFilter.overdue.title(in: language)
+        case .tomorrow: return "Tomorrow"
+        case .nextSevenDays: return "Next 7 Days"
+        case .allTasks: return language == .simplifiedChinese ? "全部任务" : "All Tasks"
         case .completed: return language == .simplifiedChinese ? "已完成" : "Completed"
         }
     }
@@ -255,10 +329,44 @@ enum TaskFilter: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .today: return "scope"
-        case .inbox: return "tray.full"
+        case .inbox: return "tray"
+        case .overdue: return "exclamationmark.circle"
+        case .tomorrow: return "sunrise"
+        case .nextSevenDays: return "calendar"
+        case .allTasks: return "tray.full"
         case .completed: return "checkmark.seal"
         }
     }
+}
+
+struct DailyPlan: Sendable {
+    static let budgetKey = "TaskDeck.dailyBudgetMinutes"
+    static let defaultBudget = 8 * 60
+    static let budgetRange = 15...(24 * 60)
+
+    let tasks: [TaskItem]
+    let budgetMinutes: Int
+    let completedCount: Int
+    let plannedMinutes: Int
+
+    init(tasks: [TaskItem], on day: Date, calendar: Calendar = .current, budgetMinutes: Int = defaultBudget) {
+        self.tasks = tasks.filter { $0.isPlanned(on: day, calendar: calendar) }
+        self.completedCount = self.tasks.lazy.filter(\.isCompleted).count
+        self.plannedMinutes = self.tasks.reduce(0) { $0 + $1.estimatedMinutes }
+        self.budgetMinutes = min(Self.budgetRange.upperBound, max(Self.budgetRange.lowerBound, budgetMinutes))
+    }
+
+    static func duration(_ minutes: Int) -> String {
+        if minutes < 60 { return "\(minutes)m" }
+        return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+
+    var pending: [TaskItem] { tasks.filter { !$0.isCompleted }.sorted(by: TaskItem.displayOrder) }
+    var progress: Double { tasks.isEmpty ? 0 : Double(completedCount) / Double(tasks.count) }
+    var completionPercent: Int { tasks.isEmpty ? 0 : 100 * completedCount / tasks.count }
+    var availableMinutes: Int { max(0, budgetMinutes - plannedMinutes) }
+    var excessMinutes: Int { max(0, plannedMinutes - budgetMinutes) }
+    var load: Double { Double(plannedMinutes) / Double(budgetMinutes) }
 }
 
 enum ReportPeriod: String, CaseIterable, Identifiable {

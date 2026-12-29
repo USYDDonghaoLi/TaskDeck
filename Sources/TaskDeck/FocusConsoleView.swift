@@ -279,8 +279,10 @@ struct FocusFinishButton: View {
         guard focus.active == nil else { return }
 
         if action == .complete, let currentTask, !currentTask.isCompleted {
+            let generatedTask = store.toggle(currentTask)
+            guard store.activeTasks.contains(where: { $0.id == currentTask.id && $0.isCompleted }) else { return }
             notifications.cancel(for: currentTask)
-            if let generatedTask = store.toggle(currentTask) {
+            if let generatedTask {
                 notifications.schedule(for: generatedTask)
             }
         } else if action == .next, let followingTask,

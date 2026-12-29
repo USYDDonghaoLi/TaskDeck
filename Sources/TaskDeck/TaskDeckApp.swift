@@ -71,20 +71,25 @@ struct TaskDeckApp: App {
 
                 Divider()
 
-                Button(language.text("今日任务", "Today")) {
+                Button(TaskFilter.today.title(in: language.current)) {
                     selectFilter(.today)
                 }
                 .keyboardShortcut("1", modifiers: .command)
 
-                Button(language.text("全部任务", "All Tasks")) {
-                    selectFilter(.inbox)
+                Button(TaskFilter.allTasks.title(in: language.current)) {
+                    selectFilter(.allTasks)
                 }
                 .keyboardShortcut("2", modifiers: .command)
 
-                Button(language.text("已完成", "Completed")) {
+                Button(TaskFilter.completed.title(in: language.current)) {
                     selectFilter(.completed)
                 }
                 .keyboardShortcut("3", modifiers: .command)
+
+                Button(TaskFilter.inbox.title(in: language.current)) {
+                    selectFilter(.inbox)
+                }
+                .keyboardShortcut("4", modifiers: .command)
 
                 Divider()
 
@@ -160,6 +165,7 @@ private struct MenuBarQuickAddView: View {
     @State private var estimatedMinutes = 25
     @State private var priority: TaskPriority = .normal
     @State private var didSave = false
+    @State private var saveFailed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -223,15 +229,23 @@ private struct MenuBarQuickAddView: View {
             .disabled(!canSave)
             .keyboardShortcut(.defaultAction)
 
-            Text(language.text("不必打开主窗口；任务会立即同步到桌面板和 Widget。", "No main window required; the task syncs to the desktop board and Widget immediately."))
-                .font(.system(size: 7))
-                .foregroundStyle(DeckTheme.muted)
+            if saveFailed {
+                TaskSaveFailureNotice()
+            } else {
+                Label(
+                    "\(TaskFilter.inbox.title(in: language.current)) · \(TaskDateFilter.unscheduled.title(in: language.current)) · ⌘4",
+                    systemImage: TaskFilter.inbox.symbol
+                )
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(DeckTheme.muted)
+            }
         }
         .padding(16)
         .frame(width: 320)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
     }
 
     private var canSave: Bool {
@@ -240,14 +254,19 @@ private struct MenuBarQuickAddView: View {
 
     private func save() {
         guard canSave else { return }
-        _ = store.add(
+        guard store.add(
             direction: direction,
             title: title,
             estimatedMinutes: estimatedMinutes,
             priority: priority,
             dueAt: nil,
             reminderEnabled: false
-        )
+        ) != nil else {
+            didSave = false
+            saveFailed = true
+            return
+        }
+        saveFailed = false
         title = ""
         didSave = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { didSave = false }
@@ -899,6 +918,7 @@ private struct FocusSubtaskPopover: View {
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
     }
 
     private var task: TaskItem? {
@@ -996,6 +1016,7 @@ private struct FocusTaskSwitcherPopover: View {
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
+        .environment(\.colorScheme, .dark)
         .onAppear { searchIsFocused = true }
     }
 
