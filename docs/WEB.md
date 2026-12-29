@@ -40,16 +40,12 @@ Run the TaskDeck scheme tests on macOS with full Xcode. For the optional desktop
 
 The builder takes its version from native packaging and checks the Xcode targets and example release settings. The archive test compiles the actual Swift codec, exercises paused and running timers, and verifies Mac → web → Mac round trips including edits. Extend both clients and the corresponding fixtures whenever shared behavior changes.
 
-## Stage a trial for FrostBlast
+## Serve TaskDeck on its own subdomain
 
-The web ZIP contains only `taskdeck/app/index.html`. It is a component of the site. Uploading it as the entire home project would omit the homepage and product page.
+The web build creates `outputs/TaskDeck-Web.zip` with exactly one file, `index.html`, at the archive root. It matches `outputs/web/index.html`. Deploy this ZIP only to the dedicated static hosting project for [taskdeck.frostblast.cn](https://taskdeck.frostblast.cn/). If the host expects an unpacked directory, use a clean directory containing only that file.
 
-To stage the new version locally, use the public folder containing both `index.html` and `taskdeck/index.html`.
+Keep the FrostBlast homepage and product page in their own project. Both should link to [https://taskdeck.frostblast.cn/](https://taskdeck.frostblast.cn/). Keep a single hosted copy of the app so that both links open the same workspace.
 
-```sh
-node scripts/build_web.mjs --site-root "$PUBLIC_HOME"
-```
+Before switching from an older address, export a JSON backup there. Open the new address, back up any existing workspace, then import the old backup. Browser storage stays with the original origin, and importing replaces the destination workspace.
 
-The command writes just the app within that site. Keep the home card linked to `./taskdeck/app/`, the product page linked to `./app/` and the file in the host project's packaging list. Verify both entry points and the retained GitHub and product links before release. For a dedicated subdomain, the same standalone HTML can be served at its root. Moving between origins does not migrate stored data.
-
-Website rollout uses the host project's own validation and release process. GitHub CI builds the web archive without deploying to the site.
+After an authorized release, verify the root URL and both entry links on desktop and mobile. Add a task and reload the page to check persistence. GitHub CI builds and checks the archive. Publishing the site and changing DNS are separate operations.

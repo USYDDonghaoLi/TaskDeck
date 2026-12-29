@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const { values } = parseArgs({ options: { 'site-root': { type: 'string' } } });
+if (process.argv.length > 2) throw new Error('The web builder accepts no arguments.');
 
 const root = join(import.meta.dirname, '..');
 const read = path => readFileSync(join(root, path), 'utf8');
@@ -63,12 +62,11 @@ for (const [tag, content] of [
 
 // Build a fresh archive with just the public file, regardless of older output contents.
 const output = process.env.TASKDECK_OUTPUT_DIR || join(root, 'outputs');
-const entry = 'taskdeck/app/index.html';
+const entry = 'index.html';
 const archive = 'TaskDeck-Web.zip';
 mkdirSync(join(output, 'web'), { recursive: true });
 const stage = mkdtempSync(join(output, '.web-build-'));
 try {
-  mkdirSync(join(stage, dirname(entry)), { recursive: true });
   writeFileSync(join(stage, entry), html);
   execFileSync('zip', ['-Xq', archive, entry], { cwd: stage });
   renameSync(join(stage, entry), join(output, 'web/index.html'));
@@ -77,28 +75,3 @@ try {
   rmSync(stage, { recursive: true, force: true });
 }
 console.log(`Built TaskDeck Web ${version} (${build}): web/index.html and ${archive}`);
-
-// Only an explicit local handoff may change an existing site's public tree.
-if (values['site-root']) {
-  const site = realpathSync(resolve(values['site-root']));
-  const folder = join(site, dirname(entry));
-  const target = join(site, entry);
-  const marker = '<meta name="application-name" content="TaskDeck">';
-  if (!existsSync(join(site,'index.html')) || !existsSync(join(site,'taskdeck/index.html'))
-      || realpathSync(join(site,'taskdeck')) !== join(site,'taskdeck')) {
-    throw new Error('Choose the public site folder containing the TaskDeck product page.');
-  }
-  if (!existsSync(folder)) mkdirSync(folder);
-  if (realpathSync(folder) !== folder || !html.includes(marker)
-      || (existsSync(target) && (!lstatSync(target).isFile() || !readFileSync(target,'utf8').includes(marker)))) {
-    throw new Error('Refusing to replace an unrelated file or follow a symbolic link.');
-  }
-  const handoff = mkdtempSync(join(folder,'.handoff-'));
-  try {
-    writeFileSync(join(handoff,'index.html'),html);
-    renameSync(join(handoff,'index.html'),target);
-  } finally {
-    rmSync(handoff,{recursive:true,force:true});
-  }
-  console.log('Staged taskdeck/app/index.html in the local site.');
-}
