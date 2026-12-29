@@ -1,0 +1,81 @@
+import Foundation
+
+@main
+struct WebArchiveCheck {
+    static func main() throws {
+        let arguments = CommandLine.arguments
+        precondition(arguments.count == 3)
+        switch arguments[1] {
+        case "export":
+            let archive = fixture(paused: arguments[2] == "paused")
+            FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(archive))
+        case "verify":
+            let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
+            let original = try load(directory.appendingPathComponent("native.json"))
+            let copy = try load(directory.appendingPathComponent("copy.json"))
+            let edited = try load(directory.appendingPathComponent("edited.json"))
+            precondition(copy.tasks == original.tasks, "Tasks changed during web import/export")
+            precondition(copy.activeFocus == original.activeFocus, "Timer changed during web import/export")
+            precondition(copy.focusSessions == original.focusSessions, "Focus history changed during web import/export")
+            verifyEdits(edited, original: original)
+        default:
+            preconditionFailure("Expected export or verify")
+        }
+    }
+
+    private static func fixture(paused: Bool) -> TaskDeckArchive {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let scheduled = TaskItem(
+            direction: "Design", title: "Check colors", notes: "Light & dark\nReview contrast",
+            estimatedMinutes: 25, priority: .important, dueAt: start.addingTimeInterval(3600),
+            reminderEnabled: true, recurrence: .weekdays, createdAt: start,
+            subtasks: [
+                Subtask(title: "Light", createdAt: start, completedAt: start.addingTimeInterval(90)),
+                Subtask(title: "Dark", position: 1, createdAt: start)
+            ]
+        )
+        let inbox = TaskItem(direction: "", title: "Collect ideas", estimatedMinutes: 10, createdAt: start)
+        let session = FocusSession(
+            taskID: scheduled.id, taskTitle: scheduled.title, direction: scheduled.direction,
+            startedAt: start, endedAt: start.addingTimeInterval(120), durationSeconds: 120,
+            note: "Light theme checked"
+        )
+        let timer = ActiveFocus(
+            taskID: scheduled.id, taskTitle: scheduled.title, direction: scheduled.direction,
+            initiatedAt: start, estimatedMinutes: scheduled.estimatedMinutes,
+            runningSince: paused ? nil : start.addingTimeInterval(150), accumulatedSeconds: 120.25
+        )
+        return TaskDeckArchive(
+            exportedAt: start.addingTimeInterval(180), tasks: [scheduled, inbox],
+            focusSessions: [session], activeFocus: timer
+        )
+    }
+
+    private static func load(_ file: URL) throws -> TaskDeckArchive {
+        guard case .archive(let archive) = try TaskDeckArchiveCodec.decode(Data(contentsOf: file)) else {
+            preconditionFailure("Expected a full archive")
+        }
+        precondition(archive.schemaVersion == 5, "Unexpected archive schema")
+        return archive
+    }
+
+    private static func verifyEdits(_ edited: TaskDeckArchive, original: TaskDeckArchive) {
+        var expected = original.tasks
+        expected[0].title = "Check contrast"
+        expected[0].estimatedMinutes = 45
+        var timer = original.activeFocus
+        timer?.taskTitle = expected[0].title
+        timer?.estimatedMinutes = expected[0].estimatedMinutes
+        precondition(edited.activeFocus == timer, "Timer did not follow the edited task")
+        precondition(edited.focusSessions == original.focusSessions, "Edits changed historical records")
+        precondition(edited.tasks.count == expected.count + 1, "Expected one new task")
+        precondition(expected.allSatisfy(edited.tasks.contains), "Unexpected changes to existing tasks")
+        guard let added = edited.tasks.first(where: { $0.title == "Review notes" }) else {
+            preconditionFailure("Web-created task missing")
+        }
+        precondition(added == TaskItem(
+            id: added.id, direction: "Planning", title: "Review notes",
+            estimatedMinutes: 15, priority: .urgent, createdAt: original.exportedAt
+        ), "Web-created task did not import as expected")
+    }
+}

@@ -5,6 +5,9 @@ work/
 outputs/.DS_Store
 outputs/TaskDeck.app/
 outputs/TaskDeck-macOS.zip
+outputs/TaskDeck-Web.zip
+outputs/web/
+outputs/.web-build-*/
 .release/
 outputs/releases/
 scripts/release.env

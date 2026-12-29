@@ -4,6 +4,8 @@ All notable TaskDeck changes are recorded here. Version numbers follow semantic 
 
 ## 2.5.0 (Build 20) - Daily Planning
 
+- Added a standalone browser trial with sample tasks, daily planning, recurring work, focus tracking, activity, reports, and local JSON transfer. The web build follows the native version and tests backup compatibility with the Swift codec.
+
 - Added a separate Inbox for unscheduled tasks, a one-click Today action and an Inbox shortcut (`⌘4`). The previous three shortcuts stay unchanged.
 - Added Overdue, Tomorrow and a seven-day agenda. New tasks follow the selected Inbox, Today or Tomorrow view. Search still spans all tasks.
 - Shared the same daily plan and pending order across the main window, desktop board and Widget. Unscheduled tasks, earlier backlog and future dates no longer change today's completion percentage.

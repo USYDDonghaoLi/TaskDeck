@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="application-name" content="TaskDeck">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#10151c">
+<meta name="referrer" content="no-referrer">
+<title>TaskDeck · Daily planner</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2359e5c3' d='M16 1 31 9 16 17 1 9ZM1 16l4-2 11 6 11-6 4 2-15 8ZM1 23l4-2 11 6 11-6 4 2-15 8Z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<noscript>Enable JavaScript to use TaskDeck. Tasks stay in this browser.</noscript>
+<div class="shell">
+  <div id="shade" hidden></div>
+  <aside id="sidebar" aria-label="Workspace">
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#59e5c3" d="M16 1 31 9 16 17 1 9Z"/><path fill="#32bbab" d="M1 16l4-2 11 6 11-6 4 2-15 8Z"/><path fill="#288286" d="M1 23l4-2 11 6 11-6 4 2-15 8Z"/></svg>TaskDeck <span class="version" title="Build {{BUILD}}">v{{VERSION}}</span><button class="icon mobile" data-action="menu" aria-label="Close menu" data-icon="close"></button></div>
+    <button data-action="new" class="primary create"><span data-icon="plus"></span>New task<kbd>N</kbd></button>
+    <nav id="views" aria-label="Task lists"></nav>
+    <div id="directions"></div>
+    <div class="base">
+      <div id="example"></div>
+      <button class="navitem" data-action="report"><span data-icon="bars"></span>Reports</button>
+      <button class="navitem" data-action="data"><span data-icon="data"></span>Import &amp; export</button>
+      <div id="trash"></div>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header>
+      <button data-action="menu" data-icon="menu" class="icon mobile" aria-label="Open menu"></button>
+      <div class="heading"><h1 id="title"></h1><span id="date"></span></div>
+      <button id="trial" class="mobile" data-action="clear" aria-label="Remove sample data" hidden>Sample data <span data-icon="close"></span></button>
+      <label class="search"><span data-icon="search"></span><input id="query" type="search" placeholder="Search tasks" aria-label="Search tasks"><kbd>/</kbd></label>
+      <button class="icon" data-action="data" data-icon="settings" aria-label="Workspace settings" title="Workspace settings"></button>
+      <button class="icon mobile primary" data-action="new" data-icon="plus" aria-label="New task"></button>
+    </header>
+    <div id="warning" role="alert" hidden></div>
+    <main>
+      <section class="tasks" aria-label="Tasks">
+        <div id="plan" class="panel">
+          <svg class="landscape" viewBox="0 0 640 202" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#143449"/><stop offset=".54" stop-color="#207776"/><stop offset="1" stop-color="#83dbbe"/></linearGradient>
+              <radialGradient id="glow"><stop stop-color="#b3ffe1" stop-opacity=".66"/><stop offset="1" stop-color="#4bdec2" stop-opacity="0"/></radialGradient>
+              <linearGradient id="aurora" x1=".4" y1=".85" x2=".35" y2=".1"><stop stop-color="#5ef3bd" stop-opacity=".64"/><stop offset="1" stop-color="#4aeabe" stop-opacity="0"/></linearGradient>
+              <linearGradient id="rock" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#1e5362"/><stop offset="1" stop-color="#0c2538"/></linearGradient>
+              <linearGradient id="mist"><stop stop-color="#15272f"/><stop offset=".38" stop-color="#142830" stop-opacity=".98"/><stop offset=".78" stop-color="#112132" stop-opacity=".08"/></linearGradient>
+              <path id="fir" d="M0 0l-3 11h1l-3 7h2l-4 8h3l-5 8h18l-5-8h3l-4-8h2l-3-7h1z"/>
+            </defs>
+            <path fill="url(#sky)" d="M0 0h640v202H0z"/>
+            <ellipse cx="480" cy="97" rx="180" ry="140" fill="url(#glow)"/>
+            <path d="M275 116Q361 76 393 74T525 29T648 12V-55H263Z" fill="url(#aurora)"/>
+            <path d="M360 76Q412 53 455 52T640 -3V-50H400Z" fill="url(#aurora)" opacity=".62"/>
+            <g id="stars" fill="#eefff4"></g>
+            <circle cx="508" cy="57" r="42" fill="url(#glow)"/>
+            <circle cx="508" cy="57" r="13" fill="#e1fff2"/>
+            <path fill="#499592" d="M230 105l76-48 58 39 45-19 49 30 11-10 9 2 16-15 19 11 34-26 48 39 56-3v100H230z"/>
+            <path fill="#286977" d="M245 120l110-52 40 36 21 4 16 13 36-16 38 10 32-23 30 7 68-56 22 160H234Z"/>
+            <path fill="url(#rock)" d="M380 162l52-36 24-3 35-19 16 2 39-25 10 1 30-31 18 18 12 3 35 37v101H380z"/>
+            <path fill="#87c8c1" d="M586 51l-30 31-10-1-39 25 19-5 17-10 10 4 14-9-2 8 12-13 3-9 7-5 10 7z"/>
+            <path fill="#438b91" d="M586 51l6 21 12 12 9 1 12 10-9-23-12-3zM556 82l-22 26-41 16 33-23z"/>
+            <path fill="#194655" d="M180 100l85-42 94 55 33-13 35 21 57 19 48 62H180z"/>
+            <path fill="#123443" d="M420 190l60-43 39-6 29-17 52-11 40-27v119H395Z"/>
+            <path fill="#102837" d="M192 108l146 10 66 25 29 5 71 55H192Z"/>
+            <g id="forest"></g>
+            <path fill="#0c1d29" d="M315 146l66 9 61 35 49-13 39-13 23 3 87-41v80H312Z"/>
+            <path fill="url(#mist)" d="M0 0h640v202H0z"/>
+          </svg>
+          <div id="planBody"></div>
+        </div>
+        <div id="listHead"></div>
+        <div id="list"></div>
+        <form id="quick"><span data-icon="plus"></span><input autocomplete="off" aria-label="Quick add task" placeholder="Add a task" required><button type="submit" aria-label="Save task" data-icon="enter"></button></form>
+      </section>
+      <aside class="insights" aria-label="Focus and activity">
+        <section id="focus" class="panel"></section>
+        <section id="activity" class="panel"></section>
+      </aside>
+    </main>
+    <button id="jump" hidden data-action="jump"></button>
+  </div>
+</div>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="./app.mjs"></script>
+</body>
+</html>

@@ -1,8 +1,14 @@
 # TaskDeck Privacy Policy / 隐私政策
 
-Last updated / 最后更新：2026-09-09
+Last updated / 最后更新：2026-12-29
 
 ## 简体中文
+
+### 网页试用版
+
+网页版将任务、专注历史和设置保存在当前浏览器的站点存储中。同一站点来源下运行的脚本能够访问这份存储。清除站点数据或结束隐私浏览可能丢失记录。请在切换设备前导出备份，避免在共享浏览器中录入个人任务。网页端提醒仅在页面打开时显示。
+
+网页加载时托管服务会收到常规页面请求。TaskDeck 网页代码不上传任务或备份，不使用第三方统计服务。导入、导出和报告生成均由浏览器在本机完成。与 Mac 版之间通过用户选择的文件传递数据。
 
 TaskDeck 是一款本地优先的 macOS 任务与专注管理应用。
 
@@ -31,6 +37,12 @@ TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数�
 公开 GitHub 仓库只包含源码、测试、文档和不含个人信息的演示材料，不包含任何用户数据库、专注记录、备份或 JSON 导出。GitHub Issue 和 Pull Request 是公开内容；提交问题时请勿上传任务导出、数据库、包含私人任务的截图、证书或凭据。敏感问题请按照仓库中的 `SECURITY.md` 私下报告。
 
 ## English
+
+### Browser trial
+
+Web tasks, focus history and settings use browser storage accessible to scripts on the same origin. Clearing site data or ending a private session can delete these records. Use a private profile and export a backup before changing devices. In-page reminders require an open page.
+
+The hosting service receives ordinary page requests. The web app does not upload tasks or backups and uses no third-party analytics. Imports, downloads and report generation run in the browser. Transfer between clients happens through user-selected files.
 
 TaskDeck is a local-first macOS task and focus manager.
 

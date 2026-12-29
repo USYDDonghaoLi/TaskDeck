@@ -2,6 +2,14 @@
 
 [English](README.en.md) | 简体中文
 
+## 网页试用版
+
+TaskDeck 同时维护 macOS 版和网页版。使用 Node.js 22.13 以上版本和系统自带的 zip，在仓库根目录运行 `node scripts/build_web.mjs`，打开生成的 `outputs/web/index.html` 即可试用。首次打开有示例任务，可以直接编辑、计时、复盘，也可以选择 **Remove sample data** 清除示例，保留自己新建的任务。
+
+网页版的数据保存在当前浏览器中。通过 **Import & export** 手动导入或导出 Mac 版兼容的 JSON 备份。导入会替换现有工作区，两个版本之间没有自动同步个人数据。网页提醒需要保持页面打开。
+
+查看[网页版使用、双端测试和站点接入说明](docs/WEB.md)。
+
 ## Fork 后在自己的 Mac 上安装
 
 需要 Apple Silicon Mac 和安装了 Swift 6 的完整版 Xcode；主应用支持 macOS 13+，桌面 Widget 需要 macOS 14+。当前本机打包脚本仅生成 Apple Silicon 版本。首次使用 Xcode 时，请先完成其许可协议和组件安装。

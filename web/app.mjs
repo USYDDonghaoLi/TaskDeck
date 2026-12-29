@@ -1,0 +1,678 @@
+import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, trashTask, restoreTask,
+  focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget} from './model.mjs';
+
+const $ = selector => document.querySelector(selector);
+const modal = $('#modal');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const fmt = (value, options) => new Date(value).toLocaleDateString('en-US', options);
+const time = value => new Date(value).toLocaleTimeString('en-US', {hour:'numeric',minute:'2-digit'});
+const minutes = n => n >= 60 ? Math.floor(n / 60) + 'h' + (n % 60 ? ' ' + n % 60 + 'm' : '') : n + 'm';
+const duration = sec => sec && sec < 60 ? sec + 's' : minutes(Math.floor(sec / 60));
+function dateAt(offset, hours = 9, min = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  date.setHours(hours, min, 0, 0);
+  return date;
+}
+
+const paths = {
+  plus:'M12 4v16M4 12h16', close:'M5 5l14 14M5 19 19 5', menu:'M3 5h18M3 12h18M3 19h18',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
+  settings:'M10 2h4l.8 2.6 2 .9 2.5-1.1 2.1 3.5-2 2.2v3.7l2 2.2-2.1 3.5-2.5-1.1-2 .9L14 22h-4l-.8-2.7-2-.9-2.5 1.1L2.6 16l2-2.2v-3.7l-2-2.2 2.1-3.5 2.5 1.1 2-.9ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Z',
+  today:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0Z',
+  inbox:'M3 13l3-9h12l3 9v7H3zM3 13h5l1 3h6l1-3h5',
+  overdue:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v6m0 3v.3',
+  tomorrow:'M3 18h18M6 21h12M6 15a6 6 0 1 1 12 0M2 14h1m18 0h1M4 6l1.5 1.5M20 6l-1.5 1.5M12 2v4',
+  week:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM3 10h18M7 3v4m10-4v4M7 14h3m4 0h3m-10 3h3',
+  all:'M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5',
+  completed:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+  trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+  data:'M3 14v6h18v-6M12 3v12m-5-5 5 5 5-5', bars:'M4 20v-6m7 6V4m7 16V9',
+  play:'M6 4.5q0-2 2-1L20 11q1.5 1 0 2L8 20.5q-2 1-2-1Z', pause:'M8 5v14m8-14v14', stop:'M5 5h14v14H5Z',
+  edit:'M4 16 17 3l4 4L8 20l-5 1ZM14 6l4 4', check:'M5 12l5 5L20 7', enter:'M20 5v10H4m6-6-6 6 6 6',
+  repeat:'M3 11V8q0-2 2-2h15l-3-3m0 6 3-3M21 13v3q0 2-2 2H4l3 3m0-6-3 3',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+  arrow:'M4 12h16m-6-6 6 6-6 6', down:'M6 9l6 6 6-6', sort:'M7 20V4L3 8m14-4v16l4-4',
+  steps:'M9 6h12M9 17h12M2 6l2 2 3-4m-5 13 2 2 3-4', timer:'M20.5 13.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0ZM10 2h4M12 5V2m6 5 2-2m-8 8 3-3',
+  flag:'M5 21V4q4-3 8 0t7 0v10q-3 3-7 0t-8 0', more:'M5 12h.1M12 12h.1M19 12h.1',
+  bell:'M3 17h18c-5-6 0-13-9-13S8 11 3 17ZM10 21h4'
+};
+const icon = key => `<svg aria-hidden="true" viewBox="0 0 24 24" class="i ${key==='search'?'magnifier':key}"><path d="${paths[key]}"/></svg>`;
+const button = (action, symbol, label, css='icon') => `<button type="button" class="${css}" title="${label}" aria-label="${label}" data-action="${action}">${icon(symbol)}</button>`;
+const option = (value, label, current) => `<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`;
+document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon));
+for (let i = 1; i <= 62; i++) {
+  $('#stars').insertAdjacentHTML('beforeend', `<circle cx="${295+i*61%345}" cy="${i*23%87}" r="${i%7===0?1.1:.55}" opacity=".72"/>`);
+  const x = 300+i*5.6;
+  const height = (i*13%28+8)*(1+Math.abs(x-460)/330);
+  $('#forest').insertAdjacentHTML('beforeend', `<use href="#fir" fill="#0c1d29" transform="translate(${x} ${192-Math.abs(x-455)*.32-height*.8}) scale(${height/34})"/>`);
+}
+
+const labels = {today:'Today',inbox:'Inbox',overdue:'Overdue',tomorrow:'Tomorrow',week:'Next 7 days',all:'All tasks',completed:'Completed',trash:'Trash'};
+const palette = ['#56dfc3','#b29aff','#f7b272','#75baff','#f38da9','#d5d978'];
+const presets = ['Design','Development','Personal','Learning'];
+const color = name => palette[presets.includes(name) ? presets.indexOf(name) : [...name].reduce((n,c)=>n+c.codePointAt(0),0)%palette.length];
+function demo() {
+  const deck = newDeck();
+  const add = (title,direction,estimatedMinutes,day,hour,extra={}) =>
+    saveTask(deck, {title,direction,estimatedMinutes,dueAt: day==null?null:dateAt(day,hour),...extra},dateAt(-7));
+  const first = add('Design the new dashboard','Design',90,0,10,{priority:'urgent',
+    subtasks:[{title:'Map the main sections',completedAt:dateAt(0,0)},'Sketch the layout','Review spacing']});
+  add('Review pull requests','Development',45,0,12,{priority:'important'});
+  add('Read a chapter of Design Systems','Learning',30,0,14);
+  add('Plan the weekend hike','Personal',30,0,17,{subtasks:['Choose a trail','Check the weather']});
+  const done = add('Refine the color palette','Design',60,0,9);
+  add('Fix the mobile navigation','Development',75,0,9,{completedAt:dateAt(0,0)});
+  add('Explore icon ideas','Design',25,null);
+  add('Book a climbing class','Personal',15,null);
+  add('Organize project notes','Learning',20,-1,17);
+  add('Prototype the task editor','Development',90,1,9);
+  add('Schedule a design review','Design',30,1,12);
+  add('Set up a reading list','Learning',20,3,16);
+  [95,155,60,115,185,80].forEach((length,i)=>{
+    focusStart(deck,first.id,dateAt(i-6,10));
+    focusStop(deck,dateAt(i-6,10,length));
+  });
+  const now = new Date();
+  const start = new Date(Math.max(+dateAt(0,0),+now-75*60000));
+  focusStart(deck,done.id,start);
+  focusStop(deck,now);
+  toggleTask(deck,done.id,now);
+  return {deck, samples:deck.tasks.map(t=>t.id)};
+}
+
+// Store the deck and sample ownership together. Never overwrite a corrupt or newer workspace.
+const storageKey = 'taskdeck.web.v1';
+let saved = null, state, locked = false;
+const encode = data => JSON.stringify({deck:JSON.parse(serializeDeck(data.deck)),samples:data.samples});
+function decode(raw) {
+  const data = JSON.parse(raw);
+  return {deck:parseDeck(JSON.stringify(data.deck)), samples:Array.isArray(data.samples)?data.samples:[]};
+}
+function warn(message) {
+  $('#warning').textContent = message;
+  $('#warning').hidden = false;
+}
+try {
+  saved = localStorage.getItem(storageKey);
+  state = saved ? decode(saved) : demo();
+  if (!saved) {
+    const raw = encode(state);
+    localStorage.setItem(storageKey,raw);
+    saved = raw;
+  }
+} catch {
+  if (saved) {
+    locked = true;
+    state = {deck:newDeck(),samples:[]};
+    warn('This workspace could not be read. Editing is disabled. Download the original data in Settings.');
+  } else {
+    state ??= demo();
+    warn('Browser storage is unavailable. Changes only last until this page closes. Export a backup.');
+  }
+}
+let view = 'today', direction = '', sort = 'default', selected = '', today = dayKey();
+let toastTimeout;
+function toast(message) {
+  clearTimeout(toastTimeout);
+  $('#toast').textContent = message;
+  $('#toast').hidden = false;
+  toastTimeout = setTimeout(()=>$('#toast').hidden=true,3600);
+}
+function error(message) {
+  if (modal.open) $('#formError').textContent = message;
+  else toast(message);
+}
+function change(mutate) {
+  try {
+    if (locked) throw new Error('Workspace unavailable. Check Settings.');
+    const copy = structuredClone(state);
+    mutate(copy.deck,copy);
+    if (saved !== null) {
+      const raw = encode(copy);
+      if (localStorage.getItem(storageKey)!==saved) throw new Error('This workspace changed in another tab. Reload before editing.');
+      try { localStorage.setItem(storageKey,raw); }
+      catch { throw new Error('Could not save. Check browser storage and export a backup.'); }
+      saved = raw;
+    }
+    state = copy;
+    render();
+    return true;
+  } catch (e) { error(e.message); return false; }
+}
+window.addEventListener('storage', e => {
+  if (e.key!==storageKey || e.newValue===saved) return;
+  if (modal.open || !e.newValue) return warn('The workspace changed in another tab. Reload before saving.');
+  try { state = decode(e.newValue); saved = e.newValue; render(); }
+  catch { warn('Could not load changes from another tab.'); }
+});
+function complete(deck,copy,id) {
+  const next = toggleTask(deck,id).generatedNextTaskID;
+  if (next && copy.samples.includes(id) && !copy.samples.includes(next)) copy.samples.push(next);
+}
+function withoutSamples(data) {
+  const copy = structuredClone(data.deck);
+  const ids = new Set(data.samples);
+  copy.tasks = copy.tasks.filter(t=>!ids.has(t.id));
+  copy.focusSessions = copy.focusSessions.filter(s=>!ids.has(s.taskID));
+  if (ids.has(copy.activeFocus?.taskID)) copy.activeFocus = null;
+  return copy;
+}
+const taskByID = id => state.deck.tasks.find(t=>t.id===id);
+const directions = () => [...new Set(state.deck.tasks.filter(t=>!t.deletedAt).map(t=>t.direction).filter(Boolean))];
+const query = () => $('#query').value.trim().toLowerCase();
+function navigate(list, filter='') {
+  view=list;
+  direction=filter;
+  $('#query').value='';
+  render();
+  window.scrollTo(0,0);
+}
+function renderNav() {
+  const nav = Object.entries(labels).map(([key,label])=>{
+    const count = tasksFor(state.deck,key).filter(t=>key==='trash'||key==='completed'||!t.completedAt).length;
+    return `<button class="navitem ${view===key&&!direction&&!query()?'active':''}" data-action="nav" data-view="${key}">${icon(key)}${label}<small>${count||''}</small></button>`;
+  });
+  $('#trash').innerHTML = nav.pop();
+  $('#views').innerHTML = nav.join('');
+  const groups = directions();
+  $('#directions').innerHTML = !groups.length?'':`<h3>Directions</h3>`+groups.map(name=>
+    `<button class="navitem ${direction===name&&!query()?'active':''}" data-action="direction" data-name="${esc(name)}"><i style="--dot:${color(name)}"></i><span>${esc(name)}</span></button>`).join('');
+  $('#example').innerHTML = state.samples.length?`<button class="demo" data-action="clear">Remove sample data ${icon('close')}</button>`:'';
+  $('#trial').hidden = !state.samples.length;
+}
+function renderPlan() {
+  const {planned,available,excess,completed,total} = budget(state.deck);
+  const pct = Math.min(100, planned/state.deck.budgetMinutes*100);
+  $('#planBody').innerHTML = `<div class="eyebrow">${icon('clock')} Daily budget ${button('budget','edit','Edit daily budget')}</div>
+    <div class="estimate">${minutes(planned)} <span>/ ${minutes(state.deck.budgetMinutes)}</span></div>
+    <div class="progress"><b style="width:${pct}%" class="${excess?'over':''}"></b></div>
+    <div class="caption">${excess?`<button class="excess" data-action="budget">${minutes(excess)} over · Replan ${icon('arrow')}</button>`:`${minutes(available)} left`}
+      <em></em>${completed} of ${total} done</div>`;
+}
+
+function row(t) {
+  const done = !!t.completedAt, active = t.id===state.deck.activeFocus?.taskID;
+  const group = t.direction || 'Uncategorized';
+  const due = t.dueAt ? (dayKey(t.dueAt)===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : 'Inbox';
+  const steps = t.subtasks.length ? `<span>${icon('steps')}${t.subtasks.filter(s=>s.completedAt).length}/${t.subtasks.length}</span>` : '';
+  const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" title="${t.priority}">${icon('flag')}</span>`;
+  const playing=active&&state.deck.activeFocus.runningSince;
+  return `<article class="task ${done?'done':''} ${active?'current':''}" data-id="${t.id}">
+    ${!t.deletedAt?button('toggle','check',done?'Reopen task':'Complete task','toggle'):''}
+    <button type="button" data-action="${t.deletedAt?'restore':'edit'}" class="taskName" title="${esc(t.title)}">
+      <strong>${priority}<span>${esc(t.title)}</span></strong>
+      <span class="meta"><span class="group"><i style="--dot:${color(group)}"></i>${esc(group)}</span>
+      <span>${due}</span>${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled?icon('bell'):''}</span>
+    </button>
+    ${t.deletedAt?'<button data-action="restore" class="small">Restore</button>':`
+    ${!done&&!t.dueAt?'<button data-action="schedule" class="small">Today</button>':''}
+    <span class="length">${icon('clock')}${minutes(t.estimatedMinutes)}</span>
+    ${done?button('reopenEdit','edit','Edit completed task'):button(playing?'pause':'play',playing?'pause':'play',playing?'Pause focus':'Start focus','playTask')}`}
+    </article>`;
+}
+function renderList() {
+  const q = query();
+  $('#title').textContent = q?'Search results':direction||labels[view];
+  $('#date').textContent = fmt(new Date(),{weekday:'long',month:'long',day:'numeric'});
+  $('#plan').hidden = !!q || !!direction || view!=='today';
+  const tasks = q ? state.deck.tasks.filter(t=>!t.deletedAt &&
+    [t.title,t.notes,t.direction,...t.subtasks.map(s=>s.title)].some(s=>s.toLowerCase().includes(q))) :
+    tasksFor(state.deck,view).filter(t=>!direction||t.direction===direction);
+  if (sort==='estimate') tasks.sort((a,b)=>b.estimatedMinutes-a.estimatedMinutes);
+  if (sort==='due') tasks.sort((a,b)=>(a.dueAt||'z').localeCompare(b.dueAt||'z'));
+  if (sort==='newest') tasks.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  const groupDone = !!q || view==='today';
+  const shown = tasks.filter(t=>!groupDone||!t.completedAt);
+  const finished = groupDone ? tasks.filter(t=>t.completedAt) : [];
+  $('#listHead').innerHTML = `<h2>${q?'Matches':view==='completed'?'Finished':view==='trash'?'Deleted':'Tasks'} <span class="badge">${shown.length}</span></h2>
+    <label class="selectLabel">${icon('sort')}<select aria-label="Sort tasks" id="sort">${[['default','Default order'],['due','Due date'],['estimate','Longest first'],['newest','Newest first']].map(([key,label])=>option(key,label,sort)).join('')}</select>${icon('down')}</label>`;
+  $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} Completed <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
+    (tasks.length?'':`<p class="empty">${q?'No matching tasks.':view==='trash'?'Trash is empty.':view==='completed'?'Completed tasks will appear here.':'No tasks here yet.'}</p>`);
+  $('#quick').hidden = !!q || ['trash','completed','overdue'].includes(view);
+}
+function targetDay() {
+  return view==='inbox'?null:dateAt(view==='tomorrow'?1:0);
+}
+const openTasks = () => tasksFor(state.deck,'all');
+const taskOptions = (tasks,id) => tasks.map(t=>option(t.id,t.title,id)).join('');
+function renderFocus() {
+  const active=state.deck.activeFocus;
+  const choices=openTasks();
+  selected=active?.taskID || choices.find(t=>t.id===selected)?.id || tasksFor(state.deck,'today').find(t=>!t.completedAt)?.id || choices[0]?.id || '';
+  const task=taskByID(selected);
+  const marks = Array.from({length:60},(_,i)=>`<path transform="rotate(${i*6} 100 100)" d="M100 12v${i%5===0?8:4}"/>`).join('');
+  $('#focus').innerHTML=`<div class="sectionTitle"><h2>${icon('timer')} Focus timer</h2>${button('timer','settings','Timer settings')}</div>
+    <div class="dial">
+      <svg viewBox="0 0 200 200" aria-hidden="true">
+        <circle cx="100" cy="100" r="96" stroke="#29383f" stroke-width="4" fill="none"/>
+        <g stroke="#456067" stroke-width="1.5">${marks}</g>
+        <circle transform="rotate(-90 100 100)" id="arc" cx="100" cy="100" r="96" stroke="currentColor" stroke-width="4" fill="none" stroke-linecap="round" pathLength="100" stroke-dasharray="100"/>
+      </svg>
+      <div class="digits"><b id="clock"></b><span id="clockLabel"></span></div>
+    </div>
+    ${task?`<label class="picker"><i style="--dot:${color(task.direction)}"></i><span>${esc(task.title)}</span>${icon('down')}
+      <select id="choose" aria-label="Choose focus task">${taskOptions(choices,selected)}</select></label>`:''}
+    <div class="actions">${!task?'<button data-action="new" class="primary">New task</button>':
+    `<button class="primary" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?'Start focus':active.runningSince?'Pause':'Resume'}</button>
+    ${active?button('stop','stop','Finish focus','secondary'):''}`}</div>
+    ${active&&task.subtasks.length?`<div class="liveSteps">${task.subtasks.map((s,i)=>`<label><input type="checkbox" data-step="${i}" ${s.completedAt?'checked':''}>${esc(s.title)}</label>`).join('')}</div>`:''}`;
+  $('#jump').hidden = !active;
+  tick();
+}
+let goal = 25, clockMode = 'countdown', announced = '';
+function tick() {
+  const sec = elapsed(state.deck);
+  const active = state.deck.activeFocus;
+  const limit = (clockMode==='task' ? taskByID(selected)?.estimatedMinutes || goal : goal)*60;
+  const countdown = clockMode!=='stopwatch';
+  const left = countdown ? Math.abs(limit-sec) : sec;
+  const over = countdown && sec>limit;
+  const display = (over?'+':'')+pad(Math.floor(left/60))+':'+pad(left%60);
+  $('#clock').textContent = display;
+  $('#clock').classList.toggle('long',display.length>5);
+  $('#clockLabel').textContent = !active?(countdown?'Focus':'Stopwatch'):!active.runningSince?'Paused':over?'Overtime':'Focusing';
+  $('#arc').style.strokeDashoffset=String(100*Math.min(1,sec/limit));
+  $('#jump').textContent=display+' · Focus';
+  if (active && countdown && sec>=limit && announced!==active.initiatedAt) {
+    announced = active.initiatedAt;
+    toast('Focus goal reached. Finish your session or keep going.');
+  }
+}
+function renderActivity() {
+  const week=Array.from({length:7},(_,i)=>dateAt(i-6));
+  const data=week.map(d=>focusedSeconds(state.deck,dayKey(d)));
+  const max=Math.max(1,...data);
+  $('#activity').innerHTML=`<div class="sectionTitle"><h2>${icon('bars')} Activity</h2>${button('report','arrow','Open reports')}</div>
+    <div class="stats"><strong>${duration(data[6])}</strong><span>focused today</span></div>
+    <div class="chart">${week.map((d,i)=>`<div class="bar" title="${fmt(d,{weekday:'short',day:'numeric',month:'short'})} · ${duration(data[i])}">
+      <div><b style="height:${data[i]/max*100}%"></b></div>${fmt(d,{weekday:'short'})}</div>`).join('')}</div>`;
+}
+function render() {
+  renderNav();
+  renderPlan();
+  renderList();
+  renderFocus();
+  renderActivity();
+}
+function dialog(title,body,save,onSubmit,extra='') {
+  modal.innerHTML=`<form><div class="sectionTitle"><h2 id="modalTitle">${title}</h2>${button('close','close','Close')}</div>
+    ${body}<p role="alert" id="formError"></p>
+    ${save?`<footer>${extra}<button type="button" data-action="close" class="secondary">Cancel</button><button type="submit" class="primary">${save}</button></footer>`:''}</form>`;
+  const form=$('#modal form');
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if (onSubmit?.(new FormData(form))===true) modal.close();
+  };
+  if(!modal.open) modal.showModal();
+  modal.scrollTop=0;
+  $('#modal [autofocus]')?.focus();
+  return form;
+}
+
+function finish(next='') {
+  const active=state.deck.activeFocus;
+  if(!active) return;
+  const others=openTasks().filter(t=>t.id!==active.taskID);
+  dialog('Finish focus',`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
+    <label>Outcome<textarea name="note" placeholder="What did you get done?" rows="3"></textarea></label>
+    <label class="inline"><input type="checkbox" name="complete">Complete this task</label>
+    <label>Up next<select name="next">${option('','Stop focusing',next)}${taskOptions(others,next)}</select></label>`,'Finish',data=>change((deck,copy)=>{
+    const now=new Date();
+    focusStop(deck,now,data.get('note'));
+    if(data.has('complete')) complete(deck,copy,active.taskID);
+    if(data.get('next')) focusStart(deck,data.get('next'),now);
+  }));
+}
+function timerSettings() {
+  const form=dialog('Timer settings',`<label>Timer mode<select name="mode">
+    ${option('countdown','Fixed focus goal',clockMode)}${option('task','Use task estimate',clockMode)}${option('stopwatch','Stopwatch',clockMode)}
+    </select></label><label>Focus goal (minutes)<input type="number" min="1" max="3600" name="goal" value="${goal}" required></label>
+    <p>The timer keeps recording after your goal until you pause or finish.</p>`,'Save',data=>{
+      goal=Number(data.get('goal')||goal);
+      clockMode=data.get('mode');
+      try {localStorage.setItem('taskdeck.timer.v1',JSON.stringify({goal,clockMode}));} catch {toast('Timer settings only apply to this tab.');}
+      tick();
+      return true;
+    });
+  form.elements.mode.onchange=()=>form.elements.goal.disabled = form.elements.mode.value!=='countdown';
+  form.elements.mode.onchange();
+}
+try {
+  const prefs=JSON.parse(localStorage.getItem('taskdeck.timer.v1'));
+  if(prefs && ['stopwatch','task','countdown'].includes(prefs.clockMode) && Number.isInteger(prefs.goal) && prefs.goal>0 && prefs.goal<=3600) {
+    goal=prefs.goal;
+    clockMode=prefs.clockMode;
+  }
+} catch { /* Timer preferences are optional. */ }
+function download(filename,text,type='text/plain') {
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([text],{type}));
+  link.download=filename;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+function dataDialog() {
+  if(locked) {
+    dialog('Recover workspace','<p>The saved data could not be read. Download a copy before clearing your browser storage.</p><button type="button" class="secondary" data-action="backup">Download original data</button>');
+    return;
+  }
+  const form=dialog('Workspace settings',`<p>Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data. Import replaces this workspace.</p>
+    <div class="shortcuts"><button type="button" class="secondary" data-action="budget">Daily budget</button>
+    <button type="button" class="secondary" data-action="timer">Timer settings</button></div>
+    ${state.samples.length?`<p>Sample tasks and their focus history are excluded from backups.</p><button class="small" type="button" data-action="clear">Remove sample data</button>`:''}
+    <button type="button" class="primary" data-action="backup">${icon('data')} Export JSON</button>
+    <label>Import a TaskDeck JSON backup<input type="file" id="upload" accept=".json,application/json"></label>`);
+  $('#upload').onchange=async e=>{
+    const file=e.target.files[0];
+    if(!file) return;
+    try {
+      if(file.size>50*1024*1024) throw new Error('File exceeds 50 MB.');
+      const incoming=parseDeck(await file.text());
+      if(!modal.open || !form.isConnected) return;
+      dialog('Replace workspace?',`<p>Import ${incoming.tasks.length} tasks and ${incoming.focusSessions.length} focus records? This replaces all tasks, history and the running timer in this browser.</p>
+        <button type="button" class="secondary" data-action="backup">Back up current data</button>`,'Replace workspace',()=>{
+        const ok=change((deck,copy)=>{copy.deck=incoming;copy.samples=[];});
+        if(ok) {navigate('today');toast('Backup imported.');}
+        return ok;
+      });
+    } catch {
+      if(form.isConnected) {
+        error('Could not read this TaskDeck backup. Check the format and size (up to 50 MB).');
+        e.target.value='';
+      }
+    }
+  };
+}
+function confirmClear() {
+  dialog('Remove sample data?',`<p>This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.</p>`,'Remove samples',()=>{
+    const ok=change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
+    if(ok) navigate('today');
+    return ok;
+  });
+}
+function drawer(open) {
+  $('#shade').hidden=!open;
+  $('#sidebar').classList.toggle('show',open);
+  if(open) $('#sidebar button').focus();
+}
+$('#shade').onclick=()=>drawer(false);
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-action]');
+  if(!el) return;
+  const id=el.closest('[data-id]')?.dataset.id;
+  const action=el.dataset.action;
+  if(action!=='menu') drawer(false);
+  switch(action) {
+    case 'menu': drawer($('#shade').hidden);break;
+    case 'nav': navigate(el.dataset.view);break;
+    case 'direction': navigate('all',el.dataset.name);break;
+    case 'new': editor();break;
+    case 'edit': case 'reopenEdit': editor(taskByID(id));break;
+    case 'restore': if(change(deck=>restoreTask(deck,id))) toast('Task restored.');break;
+    case 'toggle': change((deck,copy)=>complete(deck,copy,id));break;
+    case 'schedule': change(deck=>saveTask(deck,{id,dueAt:dateAt(0)}));break;
+    case 'budget': budgetEditor();break;
+    case 'play':
+      if(id && state.deck.activeFocus && state.deck.activeFocus.taskID!==id) finish(id);
+      else change(deck=>focusStart(deck,id||selected));
+      break;
+    case 'pause': change(deck=>focusPause(deck));break;
+    case 'stop': finish();break;
+    case 'jump': $('#focus').scrollIntoView({block:'center'});break;
+    case 'timer': timerSettings();break;
+    case 'report': report();break;
+    case 'data': dataDialog();break;
+    case 'backup': download(locked?'workspace-recovery.json':`TaskDeck-${today}.taskdeck.json`,locked?saved:serializeDeck(withoutSamples(state)),'application/json');break;
+    case 'clear': confirmClear();break;
+    case 'close': modal.close();break;
+  }
+});
+$('#query').oninput=()=>{renderNav();renderList();};
+$('#listHead').onchange=e=>{sort=e.target.value;renderList();};
+$('#focus').onchange=e=>{
+  const input=e.target;
+  if(input.id==='choose') {
+    if(state.deck.activeFocus) {
+      const next=input.value;
+      input.value=selected;
+      finish(next);
+    } else {selected=input.value;renderFocus();}
+  } else if(input.hasAttribute('data-step')) {
+    const subtasks=structuredClone(taskByID(selected).subtasks);
+    subtasks[Number(input.dataset.step)].completedAt=input.checked?new Date():null;
+    if(!change(deck=>saveTask(deck,{id:selected,subtasks}))) input.checked=!input.checked;
+  }
+};
+$('#quick').onsubmit=e=>{
+  e.preventDefault();
+  const field=$('#quick input');
+  if(change(deck=>saveTask(deck,{title:field.value,direction,dueAt:targetDay()}))) field.value='';
+};
+document.addEventListener('keydown',e=>{
+  if(modal.open||e.isComposing||e.ctrlKey||e.altKey||e.metaKey) return;
+  if(e.key==='Escape') drawer(false);
+  if(e.target.matches('input,textarea,select')) return;
+  if(e.key==='/') {e.preventDefault();$('#query').focus();}
+  if(e.key.toLowerCase()==='n') {e.preventDefault();editor();}
+});
+let lastCheck=Date.now();
+function refresh() {
+  const now=Date.now();
+  if(dayKey()!==today) {today=dayKey();render();}
+  if(state.deck.activeFocus?.runningSince) {
+    tick();
+    if(Math.floor(lastCheck/15000)!==Math.floor(now/15000)) renderActivity();
+  }
+  for(const task of state.deck.tasks) {
+    if(!task.reminderEnabled||task.completedAt||task.deletedAt) continue;
+    const due=Date.parse(task.dueAt);
+    if(due>lastCheck&&due<=now) toast('Due now · '+task.title);
+  }
+  lastCheck=now;
+}
+render();
+setInterval(refresh,1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+
+function editor(t) {
+  const initial = t ? t.dueAt && new Date(t.dueAt) : targetDay();
+  const localTime = date => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const choices = (values, current) => values.map(value =>
+    option(value, value[0].toUpperCase() + value.slice(1), current)).join('');
+  const presets = ['Inbox', 'Today', '+1 hour', 'Tomorrow', 'Next Monday'];
+  const originalSteps = new Map(t?.subtasks.map(step => [step.id, step]));
+  const stepRow = (step = {}) => `<div class="step" data-id="${esc(step.id)}">
+    <input type="checkbox" aria-label="Step completed" ${step.completedAt ? 'checked' : ''}>
+    <input type="text" aria-label="Step title" placeholder="Step title" required value="${esc(step.title)}">
+    <button type="button" class="icon danger" data-remove-step aria-label="Remove step">${icon('close')}</button>
+  </div>`;
+  const body = `
+    <label>Title<input name="title" autofocus required autocomplete="off" value="${esc(t?.title)}" placeholder="What needs doing?"></label>
+    <div class="pair">
+      <label>Direction<input name="direction" list="directionOptions" autocomplete="off" value="${esc(t?.direction ?? direction)}" placeholder="Optional"></label>
+      <datalist id="directionOptions">${directions().map(name => `<option value="${esc(name)}"></option>`).join('')}</datalist>
+      <label>Estimate (min)<input name="estimatedMinutes" type="number" min="1" max="3600" required value="${t?.estimatedMinutes ?? 25}"></label>
+    </div>
+    <div class="pair">
+      <label>Due date<input type="date" name="day" max="9999-12-31"></label>
+      <label>Time<input type="time" name="time" required></label>
+    </div>
+    <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${name}</button>`).join('')}</div>
+    <div class="pair">
+      <label>Priority<select name="priority">${choices(['normal','important','urgent'],t?.priority)}</select></label>
+      <label>Repeat<select name="recurrence">${choices(['none','daily','weekdays','weekly','monthly'],t?.recurrence)}</select></label>
+    </div>
+    <label class="inline"><input type="checkbox" name="reminderEnabled" ${t?.reminderEnabled ? 'checked' : ''}>Remind me while this page is open</label>
+    <label>Notes<textarea name="notes" rows="2" placeholder="Optional">${esc(t?.notes)}</textarea></label>
+    <div class="sectionTitle">Steps<button type="button" class="small" data-add-step>${icon('plus')} Add step</button></div>
+    <div data-steps>${(t?.subtasks ?? []).map(stepRow).join('')}</div>`;
+  const trash = t ? `<button type="button" class="icon danger" data-trash title="Move to Trash" aria-label="Move to Trash">${icon('trash')}</button>` : '';
+  const form = dialog(t ? 'Edit task' : 'New task', body, t ? 'Save changes' : 'Create task', data => change(deck => {
+    const now = new Date();
+    const subtasks = [...steps.children].map(row => {
+      const previous = originalSteps.get(row.dataset.id);
+      return {
+        id: previous?.id, title: row.querySelector('[type=text]').value,
+        completedAt: row.querySelector('[type=checkbox]').checked ? previous?.completedAt ?? now : null
+      };
+    });
+    const day = data.get('day');
+    const clock = data.get('time');
+    // Preserve seconds and the original UTC offset when only editing other fields.
+    const unchanged = t && initial && day === dayKey(initial) && clock === localTime(initial);
+    const dueAt = unchanged ? t.dueAt : day ? new Date(`${day}T${clock}`) : null;
+    if (dueAt && !unchanged && (dayKey(dueAt) !== day || localTime(dueAt) !== clock)) {
+      throw new Error('Choose a valid local date and time.');
+    }
+    saveTask(deck, {
+      id: t?.id, title: data.get('title'), direction: data.get('direction'), notes: data.get('notes'),
+      estimatedMinutes: Number(data.get('estimatedMinutes')), priority: data.get('priority'), dueAt,
+      reminderEnabled: data.has('reminderEnabled'), recurrence: data.get('recurrence') ?? 'none', subtasks
+    }, now);
+  }), trash);
+  const fields = form.elements;
+  const steps = form.querySelector('[data-steps]');
+  function syncSchedule() {
+    for (const field of [fields.time, fields.recurrence, fields.reminderEnabled]) field.disabled = !fields.day.value;
+  }
+  function schedule(date) {
+    fields.day.value = date ? dayKey(date) : '';
+    fields.time.value = date ? localTime(date) : '09:00';
+    syncSchedule();
+  }
+  schedule(initial);
+  fields.day.addEventListener('input', syncSchedule);
+  form.addEventListener('click', event => {
+    const control = event.target.closest('[data-schedule], [data-add-step], [data-remove-step]');
+    if (!control) return;
+    event.stopPropagation();
+    if (control.hasAttribute('data-add-step')) {
+      steps.insertAdjacentHTML('beforeend', stepRow());
+      steps.lastElementChild.querySelector('[type=text]').focus();
+    } else if (control.hasAttribute('data-remove-step')) {
+      control.closest('.step').remove();
+    } else {
+      const now = new Date();
+      const hour = new Date(now.getTime() + 3600000);
+      switch (control.dataset.schedule) {
+        case 'Inbox': schedule(null); break;
+        case 'Today': schedule(hour < dateAt(1,0) ? hour : dateAt(0,23,59)); break;
+        case '+1 hour': schedule(hour); break;
+        case 'Tomorrow': schedule(dateAt(1)); break;
+        case 'Next Monday': schedule(dateAt((8 - now.getDay()) % 7 || 7)); break;
+      }
+    }
+  });
+  if (t) form.querySelector('[data-trash]').onclick = event => {
+    event.stopPropagation();
+    if (change(deck => trashTask(deck, t.id))) {
+      modal.close();
+      toast('Moved to Trash');
+    }
+  };
+}
+
+function budgetEditor() {
+  const { planned } = budget(state.deck);
+  const open = tasksFor(state.deck, 'today').filter(t => !t.completedAt);
+  const body = `
+    <label>Daily budget (min)<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
+    <p aria-live="polite" data-summary></p>
+    <div data-replan hidden>
+      <div class="sectionTitle">Move to tomorrow at 9 AM</div>
+      ${open.map(t => `<label class="inline"><input type="checkbox" name="move" value="${esc(t.id)}">${esc(t.title)} · ${minutes(t.estimatedMinutes)}</label>`).join('')}
+    </div>`;
+  const form = dialog('Daily budget', body, 'Save plan', data => change(deck => {
+    deck.budgetMinutes = Number(data.get('budget'));
+    const tomorrow = dateAt(1);
+    for (const id of data.getAll('move')) saveTask(deck, {id, dueAt: tomorrow});
+  }));
+  function preview() {
+    const limit = form.elements.budget.valueAsNumber;
+    const selected = new Set(new FormData(form).getAll('move'));
+    const moved = open.reduce((total, t) => total + (selected.has(t.id) ? t.estimatedMinutes : 0), 0);
+    const remaining = limit - planned + moved;
+    form.querySelector('[data-replan]').hidden = !open.length || (planned <= limit && !selected.size);
+    form.querySelector('[data-summary]').textContent = Number.isFinite(limit)
+      ? `${minutes(planned - moved)} planned today · ${minutes(Math.abs(remaining))} ${remaining < 0 ? 'over budget' : 'left'}`
+      : `${minutes(planned - moved)} planned today`;
+  }
+  form.addEventListener('input', preview);
+  preview();
+}
+
+function report() {
+  const form = dialog('Reports', `
+    <div class="pair noPrint">
+      <label>Period<select name="period"><option>Day</option><option>Week</option><option>Month</option></select></label>
+      <label>Date<input name="reference" type="date" required value="${dayKey()}" max="9999-12-31"></label>
+    </div>
+    <div class="shortcuts noPrint">
+      <button type="button" class="small" id="reportDownload">Download Markdown</button>
+      <button type="button" class="small" id="reportPrint">Print / Save PDF</button>
+    </div>
+    <div id="reportBody" aria-live="polite"></div>`);
+  const body = form.querySelector('#reportBody');
+  const save = form.querySelector('#reportDownload');
+  const print = form.querySelector('#reportPrint');
+  function update() {
+    const {period,reference} = form.elements;
+    const mode = period.value;
+    save.disabled = print.disabled = !reference.validity.valid;
+    if (save.disabled) { body.textContent='Select a valid date.'; return; }
+    const start = new Date(reference.value+'T00:00:00');
+    if (mode==='Week') start.setDate(start.getDate()-(start.getDay()+6)%7);
+    if (mode==='Month') start.setDate(1);
+    const end = new Date(start);
+    if (mode==='Month') end.setMonth(end.getMonth()+1);
+    else end.setDate(end.getDate()+(mode==='Week'?7:1));
+    const days = [];
+    for (const d=new Date(start); d<end; d.setDate(d.getDate()+1)) days.push(dayKey(d));
+
+    const deck = state.deck, now = new Date();
+    const inRange = date => date && Date.parse(date)>=start && Date.parse(date)<end;
+    const created = deck.tasks.filter(t=>!t.deletedAt && inRange(t.createdAt)).length;
+    const done = tasksFor(deck,'completed').filter(t=>inRange(t.completedAt));
+    const estimate = done.reduce((total,t)=>total+t.estimatedMinutes,0);
+    const groups = new Map(), notes = [];
+    function group(s) {
+      if (!groups.has(s.taskID)) groups.set(s.taskID,{title:s.taskTitle,focusSessions:[]});
+      return groups.get(s.taskID);
+    }
+    for (const s of deck.focusSessions) {
+      if (Date.parse(s.startedAt)>=end || (Date.parse(s.endedAt)<=start && !inRange(s.startedAt))) continue;
+      group(s).focusSessions.push(s);
+      if (s.note) notes.push(`${dayKey(s.endedAt)} · ${s.taskTitle} — ${s.note}`);
+    }
+    const active = deck.activeFocus;
+    if (active?.runningSince) group(active).activeFocus = active;
+    // Use the same local-day boundaries and fractional allocation as the activity chart.
+    const focus = [...groups.values()].map(g=>({
+      title:g.title, seconds:days.reduce((n,key)=>n+focusedSeconds(g,key,now),0)
+    })).filter(g=>g.seconds).sort((a,b)=>b.seconds-a.seconds);
+    const total = focus.reduce((n,g)=>n+g.seconds,0);
+    const range = days.length===1 ? days[0] : days[0]+' – '+days.at(-1);
+    const summary = `${created} created · ${done.length} completed · ${duration(total)} focused`;
+    const sections = [
+      ['Focus by task',focus.map(g=>`${duration(g.seconds)} · ${g.title}`),'No focus time recorded.'],
+      ['Completed tasks · '+minutes(estimate)+' estimated',done.map(t=>
+        `${dayKey(t.completedAt)} · ${t.title} — ${minutes(t.estimatedMinutes)}`),'No completed tasks.'],
+      ['Session notes',notes,'No notes recorded.']
+    ];
+    body.innerHTML = `<h2>${esc(range)}</h2><p>${esc(summary)}</p>`+sections.map(([label,lines,empty])=>
+      `<h3>${esc(label)}</h3>`+(lines.length?'<ul>'+lines.map(line=>`<li>${esc(line)}</li>`).join('')+'</ul>':
+        `<p>${esc(empty)}</p>`)).join('');
+    save.onclick = () => {
+      const md = line => line.replace(/\s+/g,' ').replace(/[\\`*_{}\[\]()<>|~&]/g,'\\$&');
+      const text = [`# TaskDeck · ${range}`,summary,...sections.map(([label,lines,empty])=>
+        `## ${label}\n\n`+(lines.length?lines.map(line=>'- '+md(line)).join('\n'):empty))].join('\n\n');
+      download(`TaskDeck-${mode}-${days[0]}.md`,text+'\n','text/markdown;charset=utf-8');
+    };
+  }
+  form.onchange = update;
+  form.onsubmit = e => e.preventDefault();
+  print.onclick = () => window.print();
+  update();
+}

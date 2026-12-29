@@ -2,6 +2,14 @@
 
 English | [简体中文](README.md)
 
+## Try TaskDeck in a browser
+
+TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13+ and the system zip utility, run `node scripts/build_web.mjs` in the repository root and open `outputs/web/index.html`. Try the sample tasks, focus timer and reports. **Remove sample data** keeps the tasks you created.
+
+Web data stays in the current browser. Transfer JSON backups manually through **Import & export**. Imports replace the workspace. Reminders require an open page.
+
+See [web features, cross-platform checks and site integration](docs/WEB.md).
+
 ## Install on your Mac after forking
 
 You need an Apple Silicon Mac and the full Xcode app with Swift 6. The main app supports macOS 13+, while desktop widgets require macOS 14+. The current local packaging script builds for Apple Silicon only. Complete Xcode's license and component setup before your first build.
