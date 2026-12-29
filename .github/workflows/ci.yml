@@ -23,13 +23,28 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
       - name: Inspect toolchain
         run: |
           swift --version
           xcodebuild -version
+          node --version
 
       - name: Check repository privacy
         run: zsh scripts/check_repository_privacy.sh
+
+      - name: Build the standalone web app
+        run: node scripts/build_web.mjs
+
+      - name: Test the web app and deployment archive
+        run: node --test web-tests/*.test.mjs
+
+      - name: Check macOS and web backup compatibility
+        run: zsh scripts/check_web_parity.sh
 
       - name: Run logic checks
         run: zsh scripts/check_logic.sh
@@ -45,3 +60,10 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO \
             test
+
+      - name: Upload web deployment archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: TaskDeck-Web
+          path: outputs/TaskDeck-Web.zip
+          if-no-files-found: error
