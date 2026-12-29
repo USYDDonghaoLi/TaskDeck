@@ -49,3 +49,5 @@ Keep the FrostBlast homepage and product page in their own project. Both should 
 Before switching from an older address, export a JSON backup there. Open the new address, back up any existing workspace, then import the old backup. Browser storage stays with the original origin, and importing replaces the destination workspace.
 
 After an authorized release, verify the root URL and both entry links on desktop and mobile. Add a task and reload the page to check persistence. GitHub CI builds and checks the archive. Publishing the site and changing DNS are separate operations.
+
+**Mac App Store or commercial launch only.** During planning, check whether EdgeOne Makers permits the intended commercial use of TaskDeck Web and review current limits and costs. Any paid upgrade requires the owner’s approval.
