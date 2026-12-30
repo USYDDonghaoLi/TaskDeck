@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { focusPause, focusStart, newDeck, parseQuickEntry, saveTask, serializeDeck, slotSuggestions } from '../web/model.mjs';
+import { focusPause, focusStart, newDeck, parseQuickEntry, saveTask, serializeDeck, skipOccurrence, slotSuggestions, toggleTask } from '../web/model.mjs';
 
 // The native executable receives only synthetic data over stdin. Pin the same local
 // clock in both clients, including a skipped hour and a repeated hour on the US coast.
@@ -48,7 +48,34 @@ const slots = [15, 30, 60].map(minutes => {
 });
 assert.deepEqual(slots[0].ids, [urgent.id, part.id]);
 assert.deepEqual(slots[1].remaining, [900, 1800, 901, 900]);
-const input = JSON.stringify({now: now.toISOString().replace('.000Z', 'Z'), entries,
+const occurrences = [];
+for (const [origin, finished, deadlineDay] of [
+  ['2026-03-07T02:30:00','2026-03-07T10:05:00','2026-03-09'],
+  ['2026-10-31T01:30:00','2026-10-31T13:30:00','2026-10-30'],
+  ['2024-01-31T12:00:00','2024-01-31T12:30:00','2024-01-31'],
+  ['2024-02-29T23:59:00','2026-12-30T21:00:00','2024-03-01'],
+  ['2026-12-31T09:00:00','2026-12-20T12:00:00','2027-01-01']
+]) {
+  const stamp = new Date(finished);
+  for (const recurrence of ['daily','weekly','monthly','weekdays']) {
+    for (const recurrenceInterval of recurrence === 'weekdays' ? [1] : [1,3,99]) {
+      for (const recurrenceFromCompletion of [false,true]) {
+        for (const skipping of [false,true]) {
+          const sample = newDeck();
+          const task = structuredClone(saveTask(sample, {title:'Occurrence', estimatedMinutes:10,
+            dueAt:new Date(origin), deadlineDay, recurrence, recurrenceInterval, recurrenceFromCompletion}, stamp));
+          if (skipping) skipOccurrence(sample, task.id, stamp);
+          else toggleTask(sample, task.id, stamp);
+          const next = sample.tasks.at(-1);
+          assert.equal(sample.tasks.length, skipping ? 1 : 2);
+          occurrences.push({task, now:stamp.toISOString().replace('.000Z','Z'), skipping,
+            plan:next.dueAt, deadline:next.deadlineDay});
+        }
+      }
+    }
+  }
+}
+const input = JSON.stringify({now: now.toISOString().replace('.000Z', 'Z'), entries, occurrences,
   deck: JSON.parse(serializeDeck(deck)), slots});
 execFileSync(process.argv[2], ['planning', zone], {input});
-console.log('Quick entry and time slot parity passed in', zone);
+console.log('Quick entry, time slot and', occurrences.length, 'repeat scenarios passed in', zone);

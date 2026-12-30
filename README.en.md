@@ -12,6 +12,14 @@ Web data stays in the current browser. Transfer JSON backups manually through **
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
+## Plan around a deadline
+
+The plan controls daily capacity and reminders. An independent deadline stays put when you reschedule a task or move it into the Inbox. Cards flag late plans and past deadlines.
+
+Repeat every 1–99 days, weeks or months, or on weekdays. Count from the planned day or from completion. **Skip once** advances the plan and deadline without recording a completion.
+
+Use the bookmark beside Mac search or **Filters** on the web to save your list, direction, search and filters. Relative dates update each day. Views stay on the current device. Keep the latest JSON backup before downgrading.
+
 ## Capture a task and fill a gap
 
 Type `Draft @tomorrow/14:30 30m #Design !1` in the Mac menu bar or below the web task list. Check the preview and press Return to schedule an urgent 30-minute Design task for 2:30 PM tomorrow. Turn off parsing to keep the whole line. On Mac, you can enable the global shortcut `⌃⌥⌘N` in Settings.
@@ -189,6 +197,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.7.0 (Build 22).
+Current version: TaskDeck 2.8.0 (Build 23).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

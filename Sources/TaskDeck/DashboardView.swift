@@ -59,7 +59,15 @@ struct DashboardView: View {
                         searchText: $searchText,
                         priorityFilter: $priorityFilter,
                         dateFilter: $dateFilter,
-                        searchFocus: $searchFocused
+                        searchFocus: $searchFocused,
+                        list: filter,
+                        direction: selectedDirection,
+                        onRecall: { saved in
+                            selectFilter(saved.list, direction: saved.direction)
+                            searchText = saved.query
+                            priorityFilter = saved.priority
+                            dateFilter = saved.date
+                        }
                     )
 
                     Rectangle()
@@ -331,6 +339,9 @@ private struct SearchFilterBar: View {
     @Binding var priorityFilter: TaskPriorityFilter
     @Binding var dateFilter: TaskDateFilter
     let searchFocus: FocusState<Bool>.Binding
+    let list: TaskFilter
+    let direction: String?
+    let onRecall: (SavedTaskView) -> Void
 
     private var isFiltering: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -378,6 +389,9 @@ private struct SearchFilterBar: View {
             .frame(width: 130)
             .accessibilityLabel(language.text("日期筛选", "Date filter"))
 
+            SavedViewsButton(list: list, direction: direction, query: searchText,
+                             priority: priorityFilter, date: dateFilter, onRecall: onRecall)
+
             if isFiltering {
                 Button {
                     searchText = ""
@@ -404,6 +418,116 @@ private struct SearchFilterBar: View {
                 dateFilter = .all
             }
         }
+    }
+}
+
+private struct SavedViewsButton: View {
+    @EnvironmentObject private var language: LanguageStore
+    let list: TaskFilter
+    let direction: String?
+    let query: String
+    let priority: TaskPriorityFilter
+    let date: TaskDateFilter
+    let onRecall: (SavedTaskView) -> Void
+
+    @AppStorage(SavedTaskView.key) private var data = Data("[]".utf8)
+    @State private var name = ""
+    @State private var showing = false
+    @State private var removing: UUID?
+    @State private var writeFailed = false
+
+    private var current: SavedTaskView {
+        SavedTaskView(name: name, list: list, direction: direction, query: query,
+                      priority: priority, date: date)
+    }
+
+    private func summary(_ view: SavedTaskView) -> String {
+        let scope = view.query.isEmpty ? (view.direction ?? view.list.title(in: language.current)) : "Search “\(view.query)”"
+        return [scope, view.priority.title(in: language.current), view.date.title(in: language.current)]
+            .joined(separator: " · ")
+    }
+
+    private func update(_ views: [SavedTaskView]) {
+        guard let encoded = try? JSONEncoder().encode(views) else { writeFailed = true; return }
+        data = encoded
+        writeFailed = false
+        removing = nil
+    }
+
+    var body: some View {
+        Button {
+            name = ""
+            removing = nil
+            showing = true
+        } label: {
+            Label("Saved views", systemImage: "bookmark")
+                .labelStyle(.iconOnly)
+        }
+        .help("Save filters or open a saved view")
+        .popover(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Saved views").font(.headline)
+                Text(summary(current)).lineLimit(3).font(.caption)
+                if let views = SavedTaskView.read(data) {
+                    HStack {
+                        TextField("View name", text: $name)
+                        Button("Save") {
+                            guard let latest = SavedTaskView.read(data), current.canSave(in: latest) else { return }
+                            update(latest + [current])
+                            if !writeFailed { name = "" }
+                        }.disabled(!current.canSave(in: views))
+                    }
+                    if writeFailed {
+                        Text("Could not save these views.").font(.caption)
+                    } else if !name.isEmpty && !current.canSave(in: views) {
+                        Text("Choose a unique name of 1–48 visible characters.").font(.caption)
+                    } else {
+                        Text("Saved on this Mac. Relative dates update each day.").font(.caption)
+                    }
+                    if !views.isEmpty {
+                        Divider()
+                        ScrollView {
+                            VStack(spacing: 12) {
+                                ForEach(views) { view in
+                                    savedRow(view)
+                                }
+                            }
+                        }.frame(height: min(240, CGFloat(views.count) * 56))
+                    }
+                } else {
+                    Text("Saved views could not be read. The original data is unchanged.")
+                }
+            }.padding(16).frame(width: 350)
+        }
+    }
+
+    private func savedRow(_ view: SavedTaskView) -> some View {
+        HStack {
+            if removing == view.id {
+                Text("Remove “\(view.name)”?").lineLimit(1)
+                Spacer()
+                Button("Cancel") { removing = nil }
+                Button("Remove", role: .destructive) {
+                    guard let latest = SavedTaskView.read(data) else { return }
+                    update(latest.filter { $0.id != view.id })
+                }
+            } else {
+                Button {
+                    showing = false
+                    onRecall(view)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(view.name).font(.headline).lineLimit(1)
+                        Text(summary(view)).font(.caption).lineLimit(1)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(summary(view))
+                Button {
+                    removing = view.id
+                } label: {
+                    Label("Remove \(view.name)", systemImage: "trash").labelStyle(.iconOnly)
+                }
+            }
+        }.frame(minHeight: 40)
     }
 }
 

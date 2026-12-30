@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
-  parseQuickEntry, restoreTask, saveTask, serializeDeck, slotSuggestions, tasksFor, toggleTask, trashTask
+  parseQuickEntry, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
 const day = '2026-03-06';
@@ -281,6 +281,149 @@ test('local dates, inbox and the seven-day window stay aligned across daylight s
   assert.equal(budget(deck, '2026-03-08').total, 0);
   saveTask(deck, {id: inbox.id, dueAt: day}, now);
   assert.equal(budget(deck, now).total, 2);
+});
+
+test('a deadline survives manual replanning and can stand alone in the inbox', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Book', deadlineDay: day});
+  assert.deepEqual(tasksFor(deck, 'inbox', at('08:00')), [task]);
+  assert.equal(budget(deck, at('08:00')).planned, 0);
+  saveTask(deck, {id: task.id, dueAt: at('09:00'), reminderEnabled: true,
+    recurrence: 'weekly', recurrenceInterval: 2, recurrenceFromCompletion: true});
+  saveTask(deck, {id: task.id, dueAt: '2026-03-09T12:00'});
+  assert.equal(task.deadlineDay, day);
+  assert.equal(task.reminderEnabled, true);
+  assert.deepEqual(parseDeck(serializeDeck(deck)), deck);
+  saveTask(deck, {id: task.id, dueAt: null});
+  assert.equal(task.deadlineDay, day);
+  assert.equal(task.reminderEnabled, false);
+  assert.deepEqual([task.recurrence, task.recurrenceInterval, task.recurrenceFromCompletion], ['none', 1, false]);
+  saveTask(deck, {id: task.id, deadlineDay: null});
+  assert.equal(task.deadlineDay, null);
+});
+
+test('legacy repeat settings default to fixed cadence and malformed scheduling fields fail safely', () => {
+  const deck = parseDeck(JSON.stringify([{title: 'Old task', dueAt: day, recurrence: 'weekly'}]));
+  const [task] = deck.tasks;
+  assert.equal(deck.schemaVersion, 5);
+  assert.deepEqual([task.deadlineDay, task.recurrenceInterval, task.recurrenceFromCompletion], [null, 1, false]);
+  const before = structuredClone(deck);
+  for (const [field, values] of [
+    ['deadlineDay', ['', 1, true, '1582-12-31', '10000-01-01', '2026-2-01', '2026-02-29',
+      '2024-04-31', '2026-01-00', '2026-03-06T00:00:00Z']],
+    ['recurrenceInterval', [-1, 0, 1.5, 100, '2', true]],
+    ['recurrenceFromCompletion', [0, 'true', []]]
+  ]) {
+    for (const value of values) {
+      assert.throws(() => saveTask(deck, {id: task.id, [field]: value}));
+      assert.throws(() => parseDeck(JSON.stringify([{title: 'Invalid', [field]: value}])));
+    }
+  }
+  assert.deepEqual(deck, before);
+  saveTask(deck, {id: task.id, deadlineDay: '2028-02-29', recurrenceInterval: 99});
+  assert.equal(parseDeck(serializeDeck(deck)).tasks[0].recurrenceInterval, 99);
+  saveTask(deck, {id: task.id, recurrence: 'weekdays', recurrenceFromCompletion: true});
+  assert.equal(task.recurrenceInterval, 1);
+  assert.equal(task.recurrenceFromCompletion, true);
+});
+
+test('fixed and completion repeats preserve planned time and follow local calendar intervals', () => {
+  for (const [kind, interval, fromCompletion, plan, done, next] of [
+    ['daily', 3, false, '2026-03-01', '2026-03-07T08:59', '2026-03-07'],
+    ['daily', 3, false, '2026-03-01', '2026-03-07T09:00', '2026-03-10'],
+    ['weekly', 2, false, '2026-03-06', '2026-03-27T10:00', '2026-04-03'],
+    ['monthly', 2, false, '2026-01-31', '2026-03-31T09:00', '2026-05-31'],
+    ['monthly', 2, false, '2026-12-31', '2027-02-25T08:00', '2027-02-28'],
+    ['daily', 3, true, '2026-03-01', '2026-03-07T08:59', '2026-03-10'],
+    ['weekly', 2, true, '2026-05-10', '2026-03-06T17:05', '2026-03-20'],
+    ['monthly', 1, true, '2028-01-20', '2028-01-31T19:05', '2028-02-29'],
+    ['weekdays', 1, true, '2026-03-12', '2026-03-06T08:00', '2026-03-09']
+  ]) {
+    const deck = newDeck();
+    const task = saveTask(deck, {title: 'Plan', dueAt: plan + 'T09:00', recurrence: kind,
+      recurrenceInterval: interval, recurrenceFromCompletion: fromCompletion, deadlineDay: plan});
+    toggleTask(deck, task.id, done);
+    const successor = deck.tasks[1];
+    assert.equal(successor.dueAt, iso(next + 'T09:00'));
+    assert.equal(successor.deadlineDay, next);
+    assert.equal(task.deadlineDay, plan);
+    assert.equal(successor.recurrenceInterval, interval);
+    assert.equal(successor.recurrenceFromCompletion, fromCompletion);
+    assert.equal(successor.completedAt, null);
+    assert.equal(task.generatedNextTaskID, successor.id);
+  }
+});
+
+test('skipping advances the schedule in place without progress loss or a duplicate successor', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Practice', dueAt: '2026-03-01T09:00', deadlineDay: '2026-03-03',
+    recurrence: 'daily', recurrenceInterval: 3, recurrenceFromCompletion: true, reminderEnabled: true,
+    subtasks: [{title: 'Prepare', completedAt: at('08:00')}]});
+  const other = saveTask(deck, {title: 'Other'});
+  const reject = id => {
+    const before = structuredClone(deck);
+    assert.throws(() => skipOccurrence(deck, id, at('11:00')));
+    assert.deepEqual(deck, before);
+  };
+  reject(other.id);
+  trashTask(deck, task.id, at('08:15'));
+  reject(task.id);
+  restoreTask(deck, task.id);
+  focusStart(deck, task.id, at('08:30'));
+  reject(task.id);
+  focusPause(deck, at('08:45'));
+  reject(task.id);
+  focusStart(deck, other.id, at('09:00'));
+  const before = structuredClone(deck);
+  assert.equal(skipOccurrence(deck, task.id, at('11:00')), task);
+  before.tasks[0].dueAt = iso('2026-03-07T09:00');
+  before.tasks[0].deadlineDay = '2026-03-09';
+  assert.deepEqual(deck, before);
+  toggleTask(deck, task.id, at('12:00'));
+  reject(task.id);
+  toggleTask(deck, task.id, at('12:30'));
+  reject(task.id);
+  toggleTask(deck, task.id, at('13:00'));
+  assert.equal(deck.tasks.length, 3);
+});
+
+test('deadline shifts use local days across daylight saving changes and do not move between zones', t => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = 'America/New_York';
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Spring', recurrence: 'daily',
+    dueAt: '2026-03-07T02:30', deadlineDay: '2026-03-09'});
+  skipOccurrence(deck, task.id, at('12:00'));
+  assert.equal(task.dueAt, '2026-03-08T07:30:00Z');
+  assert.equal(task.deadlineDay, '2026-03-10');
+  const fall = saveTask(deck, {title: 'Fall', recurrence: 'daily',
+    dueAt: '2026-10-31T01:30', deadlineDay: '2026-10-30'});
+  skipOccurrence(deck, fall.id, '2026-10-31T18:00');
+  assert.equal(fall.dueAt, '2026-11-01T05:30:00Z');
+  assert.equal(fall.deadlineDay, '2026-10-31');
+  const archive = serializeDeck(deck);
+  process.env.TZ = 'Asia/Shanghai';
+  assert.deepEqual(parseDeck(archive), deck);
+});
+
+test('an unsupported repeat or shifted deadline leaves the prior task and timer intact', () => {
+  for (const fields of [
+    {dueAt: '9999-12-31T09:00'},
+    {dueAt: at('09:00'), deadlineDay: '9999-12-31'},
+    {dueAt: '9999-01-01T09:00', deadlineDay: '1583-01-01', recurrenceFromCompletion: true},
+    {dueAt: '2026-05-15T09:00', deadlineDay: '1583-01-01', recurrenceFromCompletion: true}
+  ]) {
+    const deck = newDeck();
+    const task = saveTask(deck, {title: 'Boundary', recurrence: 'daily', ...fields});
+    focusStart(deck, task.id, at('08:00'));
+    const before = structuredClone(deck);
+    assert.throws(() => toggleTask(deck, task.id, at('09:00')), /supported range/);
+    assert.deepEqual(deck, before);
+  }
 });
 
 test('editing steps preserves their IDs, completion and order, while recurrence starts fresh', () => {

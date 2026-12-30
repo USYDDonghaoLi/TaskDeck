@@ -128,7 +128,7 @@ enum TaskDeckShared {
         let database = try TaskDatabase(url: databaseURL ?? self.databaseURL())
         var completion: Completion?
         try database.mutateTasks(reason: "widget-complete", finishingFocus: (id, now)) { tasks in
-            completion = markComplete(id: id, in: &tasks, now: now, calendar: calendar)
+            completion = try markComplete(id: id, in: &tasks, now: now, calendar: calendar)
             return completion != nil
         }
         if completion != nil {
@@ -145,34 +145,38 @@ enum TaskDeckShared {
         in tasks: inout [TaskItem],
         now: Date,
         calendar: Calendar
-    ) -> Completion? {
+    ) throws -> Completion? {
         guard let index = tasks.firstIndex(where: { $0.id == id && !$0.isDeleted && !$0.isCompleted }) else {
             return nil
         }
-        tasks[index].completedAt = now
         let completed = tasks[index]
         var nextTask: TaskItem?
-        if completed.generatedNextTaskID == nil,
-           let nextDueAt = completed.recurrence.nextDate(
-               after: completed.dueAt, completedAt: now, calendar: calendar
-           ) {
+        if completed.generatedNextTaskID == nil, completed.recurrence != .none {
+            guard let schedule = completed.nextOccurrence(after: now, calendar: calendar) else {
+                throw TaskDatabaseError(operation: "Repeat task", message: "The next date or deadline is out of range")
+            }
             let next = TaskItem(
                 direction: completed.direction,
                 title: completed.title,
                 notes: completed.notes,
                 estimatedMinutes: completed.estimatedMinutes,
                 priority: completed.priority,
-                dueAt: nextDueAt,
+                dueAt: schedule.dueAt,
                 reminderEnabled: completed.reminderEnabled,
                 recurrence: completed.recurrence,
+                createdAt: now,
                 subtasks: completed.subtasks.enumerated().map { position, subtask in
-                    Subtask(title: subtask.title, position: position)
-                }
+                    Subtask(title: subtask.title, position: position, createdAt: now)
+                },
+                deadlineDay: schedule.deadlineDay,
+                recurrenceInterval: completed.recurrenceInterval,
+                recurrenceFromCompletion: completed.recurrenceFromCompletion
             )
             tasks[index].generatedNextTaskID = next.id
             tasks.append(next)
             nextTask = next
         }
+        tasks[index].completedAt = now
         return Completion(task: tasks[index], nextTask: nextTask)
     }
 

@@ -1,6 +1,6 @@
-import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, trashTask, restoreTask,
+import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
-  parseQuickEntry, slotSuggestions} from './model.mjs';
+  parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
 const modal = $('#modal');
@@ -60,7 +60,7 @@ function demo() {
     saveTask(deck, {title,direction,estimatedMinutes,dueAt: day==null?null:dateAt(day,hour),...extra},dateAt(-7));
   const first = add('Design the new dashboard','Design',90,0,10,{priority:'urgent',
     subtasks:[{title:'Map the main sections',completedAt:dateAt(0,0)},'Sketch the layout','Review spacing']});
-  add('Review pull requests','Development',45,0,12,{priority:'important'});
+  add('Review pull requests','Development',45,0,12,{priority:'important',deadlineDay:dayKey(dateAt(1))});
   add('Read a chapter of Design Systems','Learning',30,0,14);
   add('Plan the weekend hike','Personal',30,0,17,{subtasks:['Choose a trail','Check the weather']});
   const done = add('Refine the color palette','Design',60,0,9);
@@ -114,6 +114,8 @@ try {
   }
 }
 let view = 'today', direction = '', sort = 'default', selected = '', today = dayKey();
+const viewsKey = 'taskdeck.savedViews.v1';
+let priorityFilter = 'all', dateFilter = 'all';
 let slotMinutes = null;
 let toastTimeout;
 function toast(message) {
@@ -165,6 +167,7 @@ const taskByID = id => state.deck.tasks.find(t=>t.id===id);
 const directions = () => [...new Set(state.deck.tasks.filter(t=>!t.deletedAt).map(t=>t.direction).filter(Boolean))];
 const query = () => $('#query').value.trim().toLowerCase();
 function navigate(list, filter='') {
+  priorityFilter = dateFilter = 'all';
   view=list;
   direction=filter;
   $('#query').value='';
@@ -194,10 +197,24 @@ function renderPlan() {
       <em></em>${completed} of ${total} done</div>`;
 }
 
+function deadlineWarning(deadline, plan) {
+  if (!deadline) return '';
+  const warnings = [];
+  if (deadline < today) warnings.push('Overdue');
+  if (plan && plan > deadline) warnings.push('Planned after deadline');
+  return warnings.join(' · ');
+}
+
 function row(t) {
   const done = !!t.completedAt, active = t.id===state.deck.activeFocus?.taskID;
   const group = t.direction || 'Uncategorized';
-  const due = t.dueAt ? (dayKey(t.dueAt)===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : 'Inbox';
+  const planDay = t.dueAt && dayKey(t.dueAt);
+  const plan = t.dueAt ? 'Plan ' + (planDay===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : 'Inbox';
+  const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, planDay);
+  const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">Deadline ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
+  const skip = !done && t.recurrence !== 'none' && !t.generatedNextTaskID
+    ? `<button type="button" class="small" data-action="skip" ${active ? 'disabled' : ''}
+        title="${active ? 'Finish focus before skipping' : 'Move the plan and deadline to the next occurrence'}">Skip once</button>` : '';
   const steps = t.subtasks.length ? `<span>${icon('steps')}${t.subtasks.filter(s=>s.completedAt).length}/${t.subtasks.length}</span>` : '';
   const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" title="${t.priority}">${icon('flag')}</span>`;
   const playing=active&&state.deck.activeFocus.runningSince;
@@ -206,10 +223,11 @@ function row(t) {
     <button type="button" data-action="${t.deletedAt?'restore':'edit'}" class="taskName" title="${esc(t.title)}">
       <strong>${priority}<span>${esc(t.title)}</span></strong>
       <span class="meta"><span class="group"><i style="--dot:${color(group)}"></i>${esc(group)}</span>
-      <span>${due}</span>${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled?icon('bell'):''}</span>
+      <span>${plan}</span>${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled?icon('bell'):''}</span>
+      ${deadline}
     </button>
     ${t.deletedAt?'<button data-action="restore" class="small">Restore</button>':`
-    ${!done&&!t.dueAt?'<button data-action="schedule" class="small">Today</button>':''}
+    ${!done&&!t.dueAt?'<button data-action="schedule" class="small">Today</button>':skip}
     <span class="length">${icon('clock')}${minutes(t.estimatedMinutes)}</span>
     ${done?button('reopenEdit','edit','Edit completed task'):button(playing?'pause':'play',playing?'pause':'play',playing?'Pause focus':'Start focus','playTask')}`}
     </article>`;
@@ -219,9 +237,14 @@ function renderList() {
   $('#title').textContent = q?'Search results':direction||labels[view];
   $('#date').textContent = fmt(new Date(),{weekday:'long',month:'long',day:'numeric'});
   $('#plan').hidden = !!q || !!direction || view!=='today';
-  const tasks = q ? state.deck.tasks.filter(t=>!t.deletedAt &&
+  const matches = q ? state.deck.tasks.filter(t=>!t.deletedAt &&
     [t.title,t.notes,t.direction,...t.subtasks.map(s=>s.title)].some(s=>s.toLowerCase().includes(q))) :
     tasksFor(state.deck,view).filter(t=>!direction||t.direction===direction);
+  const now = new Date();
+  const tasks = matches.filter(t=>matchesTaskFilters(t, priorityFilter, dateFilter, now));
+  const applied = [priorityFilter !== 'all' && priorityFilters[priorityFilter], dateFilter !== 'all' && dateFilters[dateFilter]].filter(Boolean);
+  $('#activeFilters').hidden = !applied.length;
+  $('#activeFilters span').textContent = applied.join(' · ');
   if (sort==='estimate') tasks.sort((a,b)=>b.estimatedMinutes-a.estimatedMinutes);
   if (sort==='due') tasks.sort((a,b)=>(a.dueAt||'z').localeCompare(b.dueAt||'z'));
   if (sort==='newest') tasks.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
@@ -232,7 +255,7 @@ function renderList() {
   $('#sort').value = sort;
   renderSlots();
   $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} Completed <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
-    (tasks.length?'':`<p class="empty">${q?'No matching tasks.':view==='trash'?'Trash is empty.':view==='completed'?'Completed tasks will appear here.':'No tasks here yet.'}</p>`);
+    (tasks.length?'':`<p class="empty">${q||applied.length?'No matching tasks.':view==='trash'?'Trash is empty.':view==='completed'?'Completed tasks will appear here.':'No tasks here yet.'}</p>`);
   $('#quick').hidden = !!q || ['trash','completed','overdue'].includes(view);
   renderQuickPreview();
 }
@@ -249,7 +272,7 @@ function renderSlots() {
     return;
   }
   const suggestions = slotSuggestions(state.deck, slotMinutes)
-    .filter(({task}) => !direction || task.direction === direction).slice(0, 3);
+    .filter(({task}) => (!direction || task.direction === direction) && matchesTaskFilters(task, priorityFilter, dateFilter)).slice(0, 3);
   const action = state.deck.activeFocus ? 'Switch focus to' : 'Start focus on';
   const hadFocus = results.contains(document.activeElement);
   results.innerHTML = suggestions.length ? suggestions.map(({task, remainingSeconds}) => {
@@ -425,6 +448,77 @@ function confirmClear() {
     return ok;
   });
 }
+function filterEditor() {
+  let views, original;
+  try {
+    original = localStorage.getItem(viewsKey);
+    views = parseSavedViews(original);
+  } catch {
+    views = null;
+  }
+  const storeViews = next => {
+    const raw = JSON.stringify(next);
+    parseSavedViews(raw);
+    if (localStorage.getItem(viewsKey) !== original) throw new Error('Views changed elsewhere. Close and reopen Filters.');
+    localStorage.setItem(viewsKey, raw);
+  };
+  const scope = saved => saved.query ? `Search “${saved.query}”` : saved.direction || labels[saved.view];
+  const options = (items, value) => Object.entries(items)
+    .map(([key, title]) => `<option value="${key}"${key === value ? ' selected' : ''}>${title}</option>`).join('');
+  const current = {view, direction, query:$('#query').value.trim(), sort};
+  const form = dialog('Filters and saved views', `
+    <p class="viewScope">${esc(scope(current))}</p>
+    <div class="pair viewControls">
+      <label>Priority<select name="priority" autofocus>${options(priorityFilters, priorityFilter)}</select></label>
+      <label>Date<select name="date">${options(dateFilters, dateFilter)}</select></label>
+    </div>
+    ${views ? `<label>Save as a view (optional)<input name="viewName" placeholder="View name" autocomplete="off"></label>
+      <p class="viewScope">Saved in this browser. Relative dates update each day.</p>`
+      : '<p>Saved views unavailable. You can still apply filters.</p>'}
+    ${views?.length ? '<strong>Saved views</strong>' : ''}
+    ${(views ?? []).map((item, i) => `<div class="savedView">
+      <button type="button" data-recall="${i}">${esc(item.name)}<small>${esc(scope(item))} · ${priorityFilters[item.priority]} · ${dateFilters[item.date]}</small></button>
+      <button type="button" class="small" data-remove="${i}" aria-label="Remove ${esc(item.name)}">Remove</button>
+    </div>`).join('')}`, 'Apply', fd => {
+    const next = {...current, priority:fd.get('priority'), date:fd.get('date'), name:(fd.get('viewName') || '').trim()};
+    if (next.name) {
+      try { storeViews([...views, next]); }
+      catch (err) { error(err.message); return false; }
+    }
+    priorityFilter = next.priority;
+    dateFilter = next.date;
+    renderList();
+    if (next.name) toast('View saved.');
+    return true;
+  });
+  form.elements.viewName?.addEventListener('input', e => {
+    form.querySelector('[type=submit]').textContent = e.target.value.trim() ? 'Save & apply' : 'Apply';
+  });
+  for (const control of form.querySelectorAll('[data-recall]')) {
+    control.onclick = () => {
+      const item = views[Number(control.dataset.recall)];
+      ({view, direction, sort, priority:priorityFilter, date:dateFilter} = item);
+      $('#query').value = item.query;
+      modal.close();
+      render();
+      window.scrollTo(0,0);
+    };
+  }
+  for (const control of form.querySelectorAll('[data-remove]')) {
+    control.onclick = () => {
+      const index = Number(control.dataset.remove);
+      const item = views[index];
+      dialog('Remove saved view?',`<p class="viewScope">Remove “${esc(item.name)}”? All tasks will stay.</p>`,
+        'Remove', () => {
+          try { storeViews(views.filter(entry => entry !== item)); }
+          catch (err) { error(err.message); return false; }
+          filterEditor();
+          return false;
+        });
+    };
+  }
+}
+
 function drawer(open) {
   $('#shade').hidden=!open;
   $('#sidebar').classList.toggle('show',open);
@@ -439,6 +533,8 @@ document.addEventListener('click',e=>{
   if(action!=='menu') drawer(false);
   switch(action) {
     case 'menu': drawer($('#shade').hidden);break;
+    case 'filters': filterEditor();break;
+    case 'clearFilters': priorityFilter = dateFilter = 'all';renderList();break;
     case 'nav': navigate(el.dataset.view);break;
     case 'direction': navigate('all',el.dataset.name);break;
     case 'new': editor();break;
@@ -446,6 +542,12 @@ document.addEventListener('click',e=>{
     case 'restore': if(change(deck=>restoreTask(deck,id))) toast('Task restored.');break;
     case 'toggle': change((deck,copy)=>complete(deck,copy,id));break;
     case 'schedule': change(deck=>saveTask(deck,{id,dueAt:dateAt(0)}));break;
+    case 'skip':
+      if (change(deck => skipOccurrence(deck, id))) {
+        const next = taskByID(id);
+        toast(`Skipped once · Next plan ${dayKey(next.dueAt)} ${time(next.dueAt)}`);
+      }
+      break;
     case 'budget': budgetEditor();break;
     case 'play':
       if(id && state.deck.activeFocus && state.deck.activeFocus.taskID!==id) finish(id);
@@ -563,7 +665,7 @@ function refresh() {
   for(const task of state.deck.tasks) {
     if(!task.reminderEnabled||task.completedAt||task.deletedAt) continue;
     const due=Date.parse(task.dueAt);
-    if(due>lastCheck&&due<=now) toast('Due now · '+task.title);
+    if(due>lastCheck&&due<=now) toast('Planned now · '+task.title);
   }
   lastCheck=now;
 }
@@ -590,16 +692,27 @@ function editor(t) {
       <datalist id="directionOptions">${directions().map(name => `<option value="${esc(name)}"></option>`).join('')}</datalist>
       <label>Estimate (min)<input name="estimatedMinutes" type="number" min="1" max="3600" required value="${t?.estimatedMinutes ?? 25}"></label>
     </div>
-    <div class="pair">
-      <label>Due date<input type="date" name="day" max="9999-12-31"></label>
-      <label>Time<input type="time" name="time" required></label>
+    <div class="planFields">
+      <label>Plan date<input type="date" name="day" max="9999-12-31"></label>
+      <label>Plan time<input type="time" name="time" required></label>
+      <label>Deadline<input type="date" name="deadlineDay" min="1583-01-01" max="9999-12-31" value="${esc(t?.deadlineDay)}"></label>
     </div>
+    <p class="deadline late" data-deadline-warning role="status"></p>
     <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${name}</button>`).join('')}</div>
     <div class="pair">
       <label>Priority<select name="priority">${choices(['normal','important','urgent'],t?.priority)}</select></label>
       <label>Repeat<select name="recurrence">${choices(['none','daily','weekdays','weekly','monthly'],t?.recurrence)}</select></label>
     </div>
-    <label class="inline"><input type="checkbox" name="reminderEnabled" ${t?.reminderEnabled ? 'checked' : ''}>Remind me while this page is open</label>
+    <div class="pair" data-repeat-options hidden>
+      <label><span data-interval-label>Interval</span>
+        <input type="number" name="recurrenceInterval" min="1" max="99" required value="${t?.recurrenceInterval ?? 1}">
+      </label>
+      <label>Repeat from<select name="recurrenceFromCompletion">
+        <option value="plan">Plan date</option>
+        <option value="completion" ${t?.recurrenceFromCompletion ? 'selected' : ''}>Completion date</option>
+      </select></label>
+    </div>
+    <label class="inline"><input type="checkbox" name="reminderEnabled" ${t?.reminderEnabled ? 'checked' : ''}>Remind me at plan time while this page is open</label>
     <label>Notes<textarea name="notes" rows="2" placeholder="Optional">${esc(t?.notes)}</textarea></label>
     <div class="sectionTitle">Steps<button type="button" class="small" data-add-step>${icon('plus')} Add step</button></div>
     <div data-steps>${(t?.subtasks ?? []).map(stepRow).join('')}</div>`;
@@ -624,13 +737,24 @@ function editor(t) {
     saveTask(deck, {
       id: t?.id, title: data.get('title'), direction: data.get('direction'), notes: data.get('notes'),
       estimatedMinutes: Number(data.get('estimatedMinutes')), priority: data.get('priority'), dueAt,
-      reminderEnabled: data.has('reminderEnabled'), recurrence: data.get('recurrence') ?? 'none', subtasks
+      deadlineDay: data.get('deadlineDay') || null, reminderEnabled: data.has('reminderEnabled'),
+      recurrence: data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
+      recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks
     }, now);
   }), trash);
   const fields = form.elements;
   const steps = form.querySelector('[data-steps]');
   function syncSchedule() {
     for (const field of [fields.time, fields.recurrence, fields.reminderEnabled]) field.disabled = !fields.day.value;
+    const repeat = fields.day.value ? fields.recurrence.value : 'none';
+    const unit = {daily: 'days', weekly: 'weeks', monthly: 'months'}[repeat];
+    form.querySelector('[data-repeat-options]').hidden = repeat === 'none';
+    fields.recurrenceFromCompletion.disabled = repeat === 'none';
+    fields.recurrenceInterval.disabled = !unit;
+    fields.recurrenceInterval.closest('label').hidden = !unit;
+    if (unit) form.querySelector('[data-interval-label]').textContent = `Interval (${unit})`;
+    form.querySelector('[data-deadline-warning]').textContent = t?.completedAt ? ''
+      : deadlineWarning(fields.deadlineDay.value, fields.day.value);
   }
   function schedule(date) {
     fields.day.value = date ? dayKey(date) : '';
@@ -639,6 +763,8 @@ function editor(t) {
   }
   schedule(initial);
   fields.day.addEventListener('input', syncSchedule);
+  fields.deadlineDay.addEventListener('input', syncSchedule);
+  fields.recurrence.addEventListener('change', syncSchedule);
   form.addEventListener('click', event => {
     const control = event.target.closest('[data-schedule], [data-add-step], [data-remove-step]');
     if (!control) return;
@@ -675,6 +801,7 @@ function budgetEditor() {
   const body = `
     <label>Daily budget (min)<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
     <p aria-live="polite" data-summary></p>
+    <p class="deadline late" data-move-warning role="status"></p>
     <div data-replan hidden>
       <div class="sectionTitle">Move to tomorrow at 9 AM</div>
       ${open.map(t => `<label class="inline"><input type="checkbox" name="move" value="${esc(t.id)}">${esc(t.title)} · ${minutes(t.estimatedMinutes)}</label>`).join('')}
@@ -689,6 +816,10 @@ function budgetEditor() {
     const selected = new Set(new FormData(form).getAll('move'));
     const moved = open.reduce((total, t) => total + (selected.has(t.id) ? t.estimatedMinutes : 0), 0);
     const remaining = limit - planned + moved;
+    const tomorrow = dayKey(dateAt(1));
+    const late = open.filter(t => selected.has(t.id) && t.deadlineDay && t.deadlineDay < tomorrow);
+    form.querySelector('[data-move-warning]').textContent = late.length
+      ? 'Planned after deadline · ' + late.map(t => t.title).join(', ') : '';
     form.querySelector('[data-replan]').hidden = !open.length || (planned <= limit && !selected.size);
     form.querySelector('[data-summary]').textContent = Number.isFinite(limit)
       ? `${minutes(planned - moved)} planned today · ${minutes(Math.abs(remaining))} ${remaining < 0 ? 'over budget' : 'left'}`

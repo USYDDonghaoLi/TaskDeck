@@ -76,6 +76,15 @@ main{display:grid;grid-template-columns:minmax(0,1fr) clamp(286px,24vw,365px);ga
 #listHead,.sectionTitle,footer{display:flex;justify-content:space-between;align-items:center;gap:10px}
 #listHead{margin:25px 0 15px;flex-wrap:wrap;gap:12px 18px}
 #listHeading{margin-right:auto}
+#activeFilters,.savedView{display:flex;align-items:center;gap:10px;justify-content:space-between}
+#activeFilters{flex-basis:100%;font-size:13px;color:var(--accent)}
+#activeFilters[hidden]{display:none}
+.viewScope,.savedView small{color:#acbdcd;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.savedView small{display:block;font-size:12px}
+.savedView button:first-child{text-align:left;min-width:0;flex:1;overflow-wrap:anywhere;font-size:15px;line-height:1.5}
+.savedView button:hover{color:var(--accent)}
+#modal .viewControls label{grid-template-columns:minmax(0,1fr)}
+@media(max-width:420px){#modal .viewControls,#modal [data-repeat-options]{grid-template-columns:minmax(0,1fr)}}
 #plan[hidden]+#listHead{margin-top:0}
 h2{font-size:18px;line-height:1.4;gap:10px;letter-spacing:-.35px;font-weight:610}
 .badge{background:#212b36;min-width:23px;justify-content:center;border:0;line-height:1.75;color:#acbbc9}
@@ -122,11 +131,16 @@ select option{background:var(--panel);color:var(--text)}
 .taskName strong .i{width:14px;display:block}
 .urgent{color:#fa8885}
 .important{color:#ffc083}
-.meta{display:flex;gap:14px;margin-top:5px;font-size:12px}
+.meta{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:5px;font-size:12px}
 .meta span,.length{gap:6px;white-space:nowrap}
 .meta .group{display:block}
 .meta i{margin-right:6px;width:7px;height:7px}
 .meta .i,.length .i{width:15px;height:15px}
+.deadline{display:block;margin-top:4px;color:#acc7e5;font-size:12px;overflow-wrap:anywhere}
+.deadline.late,#modal .deadline.late{color:#ffb783}
+#modal .deadline{margin-top:0}
+#modal .deadline:empty{display:none}
+.task [data-action=skip]{min-height:36px}
 .length{font-size:12px;font-variant-numeric:tabular-nums}
 .playTask{border-radius:50%;width:34px;height:34px;color:var(--accent);background:#203739}
 .playTask:hover{background:var(--accent);color:var(--nav)}
@@ -193,6 +207,9 @@ dialog[open]{animation:appear .17s ease-out}
 #modal input:not([type=checkbox]),#modal textarea,#modal select{background:#0f1620;border-radius:8px;padding:9px 10px;display:block;border:1px solid #303c49;color:var(--text);width:100%;font-size:14px;min-height:39px;resize:vertical}
 #modal input,#modal select{appearance:auto}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.planFields{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.2fr);gap:12px}
+#modal .planFields label,#modal [data-repeat-options] label{grid-template-columns:minmax(0,1fr)}
+#modal [data-repeat-options] [hidden]+label{grid-column:1/-1}
 #modal .inline,.liveSteps label,.step{display:flex;gap:9px;align-items:center;overflow-wrap:anywhere}
 input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
 .liveSteps,.step,[data-replan] .inline{margin-top:10px}
@@ -272,10 +289,13 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
   .toggle,.playTask{position:relative}
   .toggle:after,.playTask:after{content:"";position:absolute;width:40px;height:44px;inset:50% auto auto 50%;transform:translate(-50%,-50%)}
   #modal form{padding:16px;gap:10px}
+  .planFields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+  .planFields label:last-child{grid-column:1/-1}
   #modal input:not([type=checkbox]),#modal textarea,#modal select,#quick input{font-size:16px}
   .shortcuts .small{padding:0 7px;font-size:11px}
 }
 @media(max-width:365px){
+  .planFields{grid-template-columns:minmax(0,1fr)}
   #trial{font-size:10px;padding:0 6px}
   #trial span{display:none}
   .taskName strong>span:last-child{white-space:normal;line-height:1.35;overflow-wrap:anywhere}

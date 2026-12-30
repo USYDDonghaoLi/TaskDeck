@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+保存的视图可能包含搜索词、方向、视图名称和筛选条件。Mac 版保存在本机偏好设置中，网页版保存在本浏览器的站点存储中。视图不会写入任务备份。可在书签或 Filters 面板逐个删除。截止日和重复规则随任务一起备份。
+
 网页版将任务、专注历史和设置保存在当前浏览器的站点存储中。同一站点来源下运行的脚本能够访问这份存储。清除站点数据或结束隐私浏览可能丢失记录。请在切换设备前导出备份，避免在共享浏览器中录入个人任务。网页端提醒仅在页面打开时显示。
 
 网页加载时托管服务会收到常规页面请求。TaskDeck 网页代码不上传任务或备份，不使用第三方统计服务。导入、导出和报告生成均由浏览器在本机完成。与 Mac 版之间通过用户选择的文件传递数据。
@@ -43,6 +45,8 @@ TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数�
 ## English
 
 ### Browser trial
+
+Saved views can contain names, search terms, directions and filters. They stay in local Mac preferences or browser site storage. Remove them individually from the bookmark or Filters panel. Task backups include deadlines and repeat rules and exclude saved views.
 
 Web tasks, focus history and settings use browser storage accessible to scripts on the same origin. Clearing site data or ending a private session can delete these records. Use a private profile and export a backup before changing devices. In-page reminders require an open page.
 

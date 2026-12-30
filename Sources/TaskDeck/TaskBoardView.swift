@@ -189,6 +189,7 @@ private struct TimeSlotPicker: View {
                     .font(.system(size: 10))
                     .foregroundStyle(DeckTheme.muted)
                     .lineLimit(1)
+                TaskDeadlineLabel(task: task)
             }
             Spacer(minLength: 0)
             Text("\(remaining)m left")
@@ -415,17 +416,74 @@ private struct ProgressRing: View {
     }
 }
 
+/// Keep each date, duration and icon together on narrow task cards.
+struct TaskMetadataLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = arrange(subviews, width: bounds.width, origin: bounds.origin)
+    }
+
+    private func arrange(_ items: Subviews, width: CGFloat, origin: CGPoint? = nil) -> CGSize {
+        var rowWidth: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var top: CGFloat = 0
+        var used: CGFloat = 0
+        for item in items {
+            let ideal = item.sizeThatFits(.unspecified)
+            let size = ideal.width > width && width > 0
+                ? item.sizeThatFits(ProposedViewSize(width: width, height: nil)) : ideal
+            if rowWidth > 0 && rowWidth + 9 + size.width > width {
+                top += rowHeight + 5
+                rowHeight = 0
+                rowWidth = 0
+            }
+            if rowWidth > 0 { rowWidth += 9 }
+            if let origin {
+                item.place(at: CGPoint(x: origin.x + rowWidth, y: origin.y + top), proposal: ProposedViewSize(size))
+            }
+            rowWidth += size.width
+            rowHeight = max(rowHeight, size.height)
+            used = max(used, rowWidth)
+        }
+        return CGSize(width: min(width, used), height: top + rowHeight)
+    }
+}
+
+struct TaskDeadlineLabel: View {
+    @EnvironmentObject private var language: LanguageStore
+    let task: TaskItem
+
+    var body: some View {
+        if let day = task.deadlineDay {
+            let warning = DeadlineWarning.check(day, planned: task.dueAt, completed: task.isCompleted)
+            let label = language.text("截止 \(day)", "Deadline \(day)")
+            TaskMetadataLayout {
+                Label(label, systemImage: warning == nil ? "flag" : "exclamationmark.triangle.fill")
+                if let warning { Text(warning.title(in: language.current)) }
+            }
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(warning == nil ? (task.isCompleted ? DeckTheme.muted : DeckTheme.cyan) : DeckTheme.warning)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct TaskCard: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var notifications: NotificationManager
     @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var language: LanguageStore
+    @State private var skipFailed = false
     let task: TaskItem
     let isHighlighted: Bool
     let onEdit: (TaskItem) -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Button(action: toggle) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6)
@@ -504,33 +562,15 @@ private struct TaskCard: View {
                     .padding(.vertical, 2)
                 }
 
-                HStack(spacing: 12) {
-                    if task.priority != .normal {
-                        Label(task.priority.title(in: language.current), systemImage: task.priority.symbol)
-                            .foregroundStyle(priorityColor)
-                    }
-                    Label(durationText, systemImage: "timer")
-                    if !task.subtasks.isEmpty {
-                        Label("\(task.completedSubtaskCount)/\(task.subtasks.count)", systemImage: "checklist")
-                            .foregroundStyle(DeckTheme.cyan)
-                    }
-                    if focus.seconds(for: task.id) > 0 {
-                        Label(actualFocusText, systemImage: "waveform.path.ecg")
-                            .foregroundStyle(DeckTheme.cyan)
-                    }
-                    if let dueAt = task.dueAt {
-                        Label(dueText(dueAt), systemImage: task.reminderEnabled ? "bell.fill" : "calendar")
-                            .foregroundStyle(isOverdue(dueAt) && !task.isCompleted ? DeckTheme.warning : DeckTheme.muted)
-                    }
-                    if task.recurrence != .none {
-                        Label(task.recurrence.title(in: language.current), systemImage: "repeat")
-                    }
+                TaskMetadataLayout {
+                    taskStats
+                    planDetails
                 }
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(DeckTheme.muted)
+                TaskDeadlineLabel(task: task)
             }
-
-            Spacer(minLength: 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !task.isCompleted && (task.dueAt ?? .distantPast) < Calendar.current.startOfDay(for: Date()) {
                 Button {
@@ -561,7 +601,7 @@ private struct TaskCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(language.text("编辑任务", "Edit task") + " " + task.title)
-            .help(language.text("编辑名称、时长和优先级", "Edit name, duration, and priority"))
+            .help(language.text("编辑任务、计划与截止日期", "Edit task, planned date, and deadline"))
 
             Button {
                 if task.isCompleted {
@@ -595,7 +635,14 @@ private struct TaskCard: View {
                 }
                 if !task.isCompleted {
                     if task.dueAt != nil && task.recurrence == .none && !task.reminderEnabled {
-                        Button("Move to Inbox") { _ = store.reschedule(task, to: nil) }
+                        Button(language.text("移到收件箱", "Move to Inbox")) { reschedule(to: nil) }
+                    }
+                    if canOfferSkip {
+                        Button(language.text("跳过本次", "Skip once"), action: skipOccurrence)
+                            .disabled(isFocused)
+                            .help(isFocused
+                                  ? language.text("请先结束专注", "Finish focus before skipping")
+                                  : language.text("将计划和截止日一起顺延到下一次", "Move the plan and deadline to the next occurrence"))
                     }
                     Menu(language.text("推迟任务", "Postpone Task")) {
                         Button(language.text("一小时后", "In One Hour")) { reschedule(to: Date().addingTimeInterval(3_600)) }
@@ -630,6 +677,11 @@ private struct TaskCard: View {
                 )
         )
         .shadow(color: isHighlighted ? DeckTheme.cyan.opacity(0.35) : .clear, radius: 10)
+        .alert(language.text("未能跳过本次", "Could not skip this occurrence"), isPresented: $skipFailed) {
+            Button(language.text("知道了", "OK"), role: .cancel) {}
+        } message: {
+            Text(language.text("请检查任务日期、重复规则和专注计时后重试。", "Check the dates, repeat rule, and focus timer, then try again."))
+        }
         .overlay(alignment: .leading) {
             if task.priority != .normal && !task.isCompleted {
                 RoundedRectangle(cornerRadius: 2)
@@ -640,15 +692,37 @@ private struct TaskCard: View {
         }
     }
 
-    private var durationText: String {
-        task.estimatedMinutes >= 60
-            ? String(format: "%.1f H", Double(task.estimatedMinutes) / 60.0)
-            : "\(task.estimatedMinutes) MIN"
+    @ViewBuilder
+    private var taskStats: some View {
+        if task.priority != .normal {
+            Label(task.priority.title(in: language.current), systemImage: task.priority.symbol)
+                .foregroundStyle(priorityColor)
+        }
+        Label(DailyPlan.duration(task.estimatedMinutes).uppercased(), systemImage: "timer")
+        if !task.subtasks.isEmpty {
+            Label("\(task.completedSubtaskCount)/\(task.subtasks.count)", systemImage: "checklist")
+                .foregroundStyle(DeckTheme.cyan)
+        }
+        let seconds = focus.seconds(for: task.id)
+        if seconds > 0 {
+            let minutes = max(1, Int(round(Double(seconds) / 60)))
+            Label(language.format("实投 %dM", "FOCUS %dM", minutes), systemImage: "waveform.path.ecg")
+                .foregroundStyle(DeckTheme.cyan)
+        }
     }
 
-    private var actualFocusText: String {
-        let minutes = max(1, Int(round(Double(focus.seconds(for: task.id)) / 60)))
-        return language.format("实投 %dM", "FOCUS %dM", minutes)
+    @ViewBuilder
+    private var planDetails: some View {
+        if let dueAt = task.dueAt {
+            Label(language.text("计划 ", "Planned ") + dueText(dueAt),
+                  systemImage: task.reminderEnabled ? "bell.fill" : "calendar")
+                .foregroundStyle(isOverdue(dueAt) && !task.isCompleted ? DeckTheme.warning : DeckTheme.muted)
+        }
+        if task.recurrence != .none {
+            let basis = task.recurrenceFromCompletion ? language.text(" · 按完成日期", " · From completion") : ""
+            let cadence = task.recurrence.cadence(interval: task.recurrenceInterval, in: language.current)
+            Label(cadence + basis, systemImage: "repeat")
+        }
     }
 
     private var isFocused: Bool { focus.active?.taskID == task.id }
@@ -681,9 +755,9 @@ private struct TaskCard: View {
 
     private func dueText(_ date: Date) -> String {
         if Calendar.current.isDateInToday(date) {
-            return "\(language.text("今天", "Today")) \(date.formatted(date: .omitted, time: .shortened))"
+            return language.text("今天 ", "Today ") + date.formatted(.dateTime.hour().minute().locale(language.current.locale))
         }
-        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+        return date.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(language.current.locale))
     }
 
     private func isOverdue(_ date: Date) -> Bool { date < Date() }
@@ -711,7 +785,20 @@ private struct TaskCard: View {
         if let generatedTask { notifications.schedule(for: generatedTask) }
     }
 
-    private func reschedule(to date: Date) {
+    private var canOfferSkip: Bool {
+        !task.isCompleted && !task.isDeleted && task.dueAt != nil && task.recurrence != .none && task.generatedNextTaskID == nil
+    }
+
+    private func skipOccurrence() {
+        guard canOfferSkip, !isFocused, let updated = store.skipOccurrence(task) else {
+            skipFailed = true
+            return
+        }
+        notifications.cancel(for: task)
+        notifications.schedule(for: updated)
+    }
+
+    private func reschedule(to date: Date?) {
         if let updated = store.reschedule(task, to: date) {
             notifications.cancel(for: task)
             notifications.schedule(for: updated)

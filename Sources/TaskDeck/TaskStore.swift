@@ -298,9 +298,13 @@ final class TaskStore: ObservableObject {
         dueAt: Date?,
         reminderEnabled: Bool,
         recurrence: TaskRecurrence = .none,
-        subtasks: [Subtask] = []
+        subtasks: [Subtask] = [],
+        deadlineDay: String? = nil,
+        recurrenceInterval: Int = 1,
+        recurrenceFromCompletion: Bool = false
     ) -> TaskItem? {
-        guard TaskItem.hasTitle(title) else { return nil }
+        guard TaskItem.hasTitle(title), (1...99).contains(recurrenceInterval),
+              deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         let task = TaskItem(
             direction: direction,
             title: title,
@@ -310,7 +314,10 @@ final class TaskStore: ObservableObject {
             dueAt: dueAt,
             reminderEnabled: reminderEnabled,
             recurrence: recurrence,
-            subtasks: normalizedSubtasks(subtasks)
+            subtasks: normalizedSubtasks(subtasks),
+            deadlineDay: deadlineDay,
+            recurrenceInterval: recurrenceInterval,
+            recurrenceFromCompletion: recurrenceFromCompletion
         )
         let saved = mutateTasks(reason: "task-add") { persistedTasks in
             persistedTasks.append(task)
@@ -321,7 +328,8 @@ final class TaskStore: ObservableObject {
 
     @discardableResult
     func update(_ task: TaskItem) -> TaskItem? {
-        guard TaskItem.hasTitle(task.title) else { return nil }
+        guard TaskItem.hasTitle(task.title), (1...99).contains(task.recurrenceInterval),
+              task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: {
@@ -340,6 +348,9 @@ final class TaskStore: ObservableObject {
             current.dueAt = task.dueAt
             current.reminderEnabled = task.reminderEnabled && task.dueAt != nil
             current.recurrence = task.dueAt == nil ? .none : task.recurrence
+            current.deadlineDay = task.deadlineDay
+            current.recurrenceInterval = current.recurrence.supportsInterval ? task.recurrenceInterval : 1
+            current.recurrenceFromCompletion = current.recurrence != .none && task.recurrenceFromCompletion
             current.subtasks = normalizedSubtasks(task.subtasks)
             persistedTasks[index] = current
             updated = current
@@ -362,7 +373,7 @@ final class TaskStore: ObservableObject {
                 persistedTasks[index].completedAt = nil
                 return true
             }
-            guard let result = TaskDeckShared.markComplete(
+            guard let result = try TaskDeckShared.markComplete(
                 id: task.id, in: &persistedTasks, now: now, calendar: calendar
             ) else { return false }
             generatedTask = result.nextTask
@@ -378,14 +389,43 @@ final class TaskStore: ObservableObject {
             guard let index = persistedTasks.firstIndex(where: { $0.id == task.id && !$0.isDeleted }) else {
                 return false
             }
-            let current = persistedTasks[index]
-            guard !current.isCompleted,
-                  date != nil || (!current.reminderEnabled && current.recurrence == .none) else { return false }
+            guard !persistedTasks[index].isCompleted else { return false }
             persistedTasks[index].dueAt = date
+            if date == nil {
+                persistedTasks[index].reminderEnabled = false
+                persistedTasks[index].recurrence = .none
+                persistedTasks[index].recurrenceInterval = 1
+                persistedTasks[index].recurrenceFromCompletion = false
+            }
             updatedTask = persistedTasks[index]
             return true
         }
         return saved ? updatedTask : nil
+    }
+
+    @discardableResult
+    func skipOccurrence(_ task: TaskItem, now: Date = Date()) -> TaskItem? {
+        guard !task.isDeleted, !task.isCompleted, task.generatedNextTaskID == nil,
+              task.recurrence != .none, let expected = task.dueAt else { return nil }
+        var updated: TaskItem?
+        let saved = mutateTasks(reason: "task-skip", unlessFocusing: task.id) { tasks in
+            guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return false }
+            let current = tasks[index]
+            guard !current.isDeleted, !current.isCompleted, current.generatedNextTaskID == nil,
+                  let scheduled = current.dueAt, abs(scheduled.timeIntervalSince(expected)) < 0.000_001,
+                  current.title == task.title, current.direction == task.direction,
+                  current.reminderEnabled == task.reminderEnabled, current.priority == task.priority,
+                  current.estimatedMinutes == task.estimatedMinutes,
+                  current.recurrence == task.recurrence, current.recurrenceInterval == task.recurrenceInterval,
+                  current.recurrenceFromCompletion == task.recurrenceFromCompletion,
+                  current.deadlineDay == task.deadlineDay,
+                  let next = current.nextOccurrence(after: now, calendar: calendar, skipping: true) else { return false }
+            tasks[index].dueAt = next.dueAt
+            tasks[index].deadlineDay = next.deadlineDay
+            updated = tasks[index]
+            return true
+        }
+        return saved ? updated : nil
     }
 
     func delete(_ task: TaskItem) {
@@ -590,13 +630,16 @@ final class TaskStore: ObservableObject {
     private func mutateTasks(
         reason: String,
         finishingFocus: (taskID: UUID, at: Date)? = nil,
-        _ mutation: (inout [TaskItem]) -> Bool
+        unlessFocusing: UUID? = nil,
+        _ mutation: (inout [TaskItem]) throws -> Bool
     ) -> Bool {
         guard !loadFailed, let database else { return false }
         do {
             var latestTasks = tasks
-            let changed = try database.mutateTasks(reason: reason, finishingFocus: finishingFocus) { persistedTasks in
-                let changed = mutation(&persistedTasks)
+            let changed = try database.mutateTasks(
+                reason: reason, finishingFocus: finishingFocus, unlessFocusing: unlessFocusing
+            ) { persistedTasks in
+                let changed = try mutation(&persistedTasks)
                 latestTasks = persistedTasks
                 return changed
             }
@@ -630,6 +673,13 @@ final class TaskStore: ObservableObject {
             return !task.isCompleted && dueAt >= tomorrow
         case .unscheduled:
             return task.dueAt == nil
+        case .hasDeadline:
+            return task.deadlineDay != nil
+        case .deadlineToday:
+            return task.deadlineDay == DayStamp.string(reference, calendar: calendar)
+        case .pastDeadline:
+            guard let day = task.deadlineDay, !task.isCompleted else { return false }
+            return day < DayStamp.string(reference, calendar: calendar)
         }
     }
 
@@ -657,5 +707,40 @@ final class TaskStore: ObservableObject {
             return calendar.dateInterval(of: .month, for: reference)
                 ?? DateInterval(start: reference, duration: 30 * 86_400)
         }
+    }
+}
+
+/// A saved view stores a query and filters, never a snapshot of matching tasks.
+struct SavedTaskView: Identifiable, Codable, Equatable {
+    static let key = "TaskDeck.savedViews.v1"
+    let id: UUID
+    let name: String
+    let list: TaskFilter
+    let direction: String?
+    let query: String
+    let priority: TaskPriorityFilter
+    let date: TaskDateFilter
+
+    init(name: String, list: TaskFilter, direction: String?, query: String,
+         priority: TaskPriorityFilter, date: TaskDateFilter) {
+        self.id = UUID()
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.list = list
+        self.direction = direction
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.priority = priority
+        self.date = date
+    }
+
+    static func read(_ data: Data) -> [SavedTaskView]? {
+        guard let views = try? JSONDecoder().decode([SavedTaskView].self, from: data),
+              Set(views.map(\.id)).count == views.count,
+              views.allSatisfy({ TaskItem.hasTitle($0.name) }) else { return nil }
+        return views
+    }
+
+    func canSave(in views: [SavedTaskView]) -> Bool {
+        TaskItem.hasTitle(name) && name.count <= 48 &&
+            !views.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 }

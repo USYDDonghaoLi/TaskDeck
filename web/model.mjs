@@ -127,12 +127,27 @@ export function parseQuickEntry(raw, now = new Date()) {
   return entry;
 }
 
+// Deadlines name a calendar day. Never convert them to local-midnight instants.
+function readDeadline(value) {
+  if (value == null) return null;
+  check(typeof value === 'string' && dateOnly.test(value) && value >= '1583-01-01'
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value,
+    'Choose a valid deadline between 1583 and 9999.');
+  return value;
+}
+
 function readTask(fields, now, previous) {
   const input = {...previous, ...fields};
   const dueAt = optionalDate(input.dueAt);
+  check(!dueAt || /^\d{4}-/.test(dueAt), 'Choose a plan date within the supported range.');
+  const deadlineDay = readDeadline(input.deadlineDay);
   const estimatedMinutes = input.estimatedMinutes ?? 25;
   const priority = input.priority ?? 'normal';
   const recurrence = dueAt ? input.recurrence ?? 'none' : 'none';
+  const interval = input.recurrenceInterval ?? 1;
+  const fromCompletion = input.recurrenceFromCompletion ?? false;
+  check(Number.isInteger(interval) && interval >= 1 && interval <= 99, 'Repeat every 1 to 99 units.');
+  check(typeof fromCompletion === 'boolean', 'Invalid repeat basis.');
   check(validEstimate(estimatedMinutes), 'Estimate must be between 1 and 3600 minutes.');
   const originalEstimatedMinutes = validEstimate(input.originalEstimatedMinutes)
     ? input.originalEstimatedMinutes : estimatedMinutes;
@@ -149,7 +164,10 @@ function readTask(fields, now, previous) {
   return {
     id: input.id == null ? newID() : uuid(input.id),
     title: title(input.title), direction: text(input.direction), notes: text(input.notes),
-    estimatedMinutes, originalEstimatedMinutes, priority, dueAt, recurrence, reminderEnabled: !!(dueAt && input.reminderEnabled),
+    estimatedMinutes, originalEstimatedMinutes, priority, dueAt, deadlineDay, recurrence,
+    recurrenceInterval: recurrence === 'none' || recurrence === 'weekdays' ? 1 : interval,
+    recurrenceFromCompletion: recurrence !== 'none' && fromCompletion,
+    reminderEnabled: !!(dueAt && input.reminderEnabled),
     createdAt: iso(input.createdAt ?? now), completedAt: optionalDate(input.completedAt),
     deletedAt: optionalDate(input.deletedAt), subtasks: unique(subtasks),
     generatedNextTaskID: input.generatedNextTaskID == null ? null : uuid(input.generatedNextTaskID)
@@ -218,6 +236,43 @@ export function serializeDeck(deck) {
   // The native reader ignores the extra budget preference.
   return JSON.stringify({...deck, exportedAt: iso(new Date())}, (key, value) =>
     value && (key.endsWith('At') || key === 'runningSince') ? iso(value) : value);
+}
+
+export const priorityFilters = {all:'All priorities',normal:'Normal',important:'Important',urgent:'Urgent'};
+export const dateFilters = {all:'All dates',overdue:'Past plan time',today:'Planned today',upcoming:'Upcoming',
+  unscheduled:'Unscheduled',hasDeadline:'Has deadline',deadlineToday:'Deadline today',pastDeadline:'Past deadline'};
+
+export function matchesTaskFilters(task, priority, filter, now = new Date()) {
+  if (priority !== 'all' && task.priority !== priority) return false;
+  switch (filter) {
+    case 'all': return true;
+    case 'overdue': return !task.completedAt && !!task.dueAt && date(task.dueAt) < now;
+    case 'today': return !!task.dueAt && dayKey(task.dueAt) === dayKey(now);
+    case 'upcoming': return !task.completedAt && !!task.dueAt && dayKey(task.dueAt) > dayKey(now);
+    case 'unscheduled': return !task.dueAt;
+    case 'hasDeadline': return !!task.deadlineDay;
+    case 'deadlineToday': return task.deadlineDay === dayKey(now);
+    case 'pastDeadline': return !task.completedAt && !!task.deadlineDay && task.deadlineDay < dayKey(now);
+    default: return false;
+  }
+}
+
+export function parseSavedViews(raw) {
+  const views = JSON.parse(raw ?? '[]');
+  const names = new Set();
+  check(Array.isArray(views), 'Invalid saved views.');
+  for (const saved of views) {
+    check(saved && ['name','view','direction','query','priority','date','sort'].every(key => typeof saved[key] === 'string')
+        && /[^\s\u0085\u200B]/u.test(saved.name) && Array.from(saved.name).length <= 48
+        && ['today','inbox','overdue','tomorrow','week','all','completed','trash'].includes(saved.view)
+        && ['default','due','estimate','newest'].includes(saved.sort)
+        && Object.hasOwn(priorityFilters, saved.priority) && Object.hasOwn(dateFilters, saved.date),
+      'Invalid saved view. Use a name of 1–48 visible characters.');
+    const key = saved.name.trim().toLowerCase();
+    check(!names.has(key), 'That view name is already taken.');
+    names.add(key);
+  }
+  return views;
 }
 
 export function tasksFor(deck, view, now = new Date()) {
@@ -308,11 +363,9 @@ export function estimateReview(completed, sessions) {
   return {rows, tracked, totals: tracked ? compare(original, actual) : null};
 }
 
-export function saveTask(deck, fields, now = new Date()) {
-  const id = fields.id ? uuid(fields.id) : null;
-  const previous = id ? deck.tasks.find(task => task.id === id) : null;
+function prepareTask(deck, fields, now, previous) {
   // Only archive reads can supply a baseline. New occurrences start with their own estimate.
-  const task = readTask({...fields, id,
+  const task = readTask({...fields,
     originalEstimatedMinutes: previous?.originalEstimatedMinutes ?? previous?.estimatedMinutes
   }, now, previous);
   // Keep old workspaces readable, but never save a title the native client trims to empty.
@@ -324,6 +377,13 @@ export function saveTask(deck, fields, now = new Date()) {
     check(!deck.tasks.some(other => other !== previous && other.subtasks.some(step => ids.has(step.id))),
       'A step cannot belong to multiple tasks.');
   }
+  return task;
+}
+
+export function saveTask(deck, fields, now = new Date()) {
+  const id = fields.id ? uuid(fields.id) : null;
+  const previous = id ? deck.tasks.find(task => task.id === id) : null;
+  const task = prepareTask(deck, {...fields, id}, now, previous);
   if (deck.activeFocus?.taskID === task.id && (task.completedAt || task.deletedAt)) focusStop(deck, now);
   if (previous) Object.assign(previous, task);
   else deck.tasks.push(task);
@@ -331,26 +391,47 @@ export function saveTask(deck, fields, now = new Date()) {
   return previous || task;
 }
 
-// Jump to the current calendar period, then advance until a valid future occurrence.
-// Use local dates so a daylight-saving transition does not shift the time of day.
-function nextDue(task, now) {
+// Use UTC midnight only to count calendar days, including 23- and 25-hour days.
+function calendarStamp(value) {
+  const stamp = Date.parse(dayKey(value));
+  check(Number.isFinite(stamp), 'The repeat date is outside the supported range.');
+  return stamp;
+}
+
+function nextOccurrence(task, now, skipping = false) {
   const origin = date(task.dueAt);
-  if (task.recurrence === 'monthly') {
-    const gap = 12 * (now.getFullYear() - origin.getFullYear()) + now.getMonth() - origin.getMonth();
-    for (let i = Math.max(1, gap); ; i++) {
-      const candidate = new Date(origin);
-      candidate.setMonth(origin.getMonth() + i + 1, 0);
-      candidate.setDate(Math.min(origin.getDate(), candidate.getDate()));
-      if (candidate > now) return iso(candidate);
-    }
-  }
-  const stride = task.recurrence === 'weekly' ? 7 : 1;
-  const gap = (Date.parse(dayKey(now)) - Date.parse(dayKey(origin))) / 86400000;
+  const anchor = task.recurrenceFromCompletion && !skipping ? now : origin;
+  const monthly = task.recurrence === 'monthly';
+  const stride = task.recurrenceInterval * (task.recurrence === 'weekly' ? 7 : 1);
+  const gap = monthly
+    ? 12 * (now.getFullYear() - anchor.getFullYear()) + now.getMonth() - anchor.getMonth()
+    : (calendarStamp(now) - calendarStamp(anchor)) / 86400000;
+  // Jump over missed cycles. A completion supplies a day, never a new clock time.
   for (let i = Math.max(1, Math.floor(gap / stride)); ; i++) {
-    const candidate = plusDays(origin, i * stride);
+    const candidate = new Date(origin);
+    const month = anchor.getMonth() + (monthly ? i * stride : 0);
+    let day = anchor.getDate();
+    if (monthly) {
+      const last = new Date(0);
+      last.setUTCFullYear(anchor.getFullYear(), month + 1, 0);
+      day = Math.min(day, last.getUTCDate());
+    } else {
+      day += i * stride;
+    }
+    candidate.setFullYear(anchor.getFullYear(), month, day);
+    check(candidate.getFullYear() <= 9999 && candidate.getUTCFullYear() <= 9999,
+      'The next plan is outside the supported range.');
     if (candidate <= now) continue;
     if (task.recurrence === 'weekdays' && [0, 6].includes(candidate.getDay())) continue;
-    return iso(candidate);
+    let deadlineDay = null;
+    if (task.deadlineDay) {
+      const shift = calendarStamp(candidate) - calendarStamp(origin);
+      const moved = new Date(Date.parse(task.deadlineDay) + shift);
+      check(moved.getUTCFullYear() >= 1583 && moved.getUTCFullYear() <= 9999,
+        'The next deadline is outside the supported range.');
+      deadlineDay = moved.toISOString().slice(0, 10);
+    }
+    return {dueAt: iso(candidate), deadlineDay};
   }
 }
 
@@ -360,17 +441,31 @@ function findTask(deck, id) {
   return task;
 }
 
+export function skipOccurrence(deck, id, now = new Date()) {
+  const task = findTask(deck, id);
+  check(!task.deletedAt && !task.completedAt && task.dueAt && task.recurrence !== 'none'
+    && !task.generatedNextTaskID, 'Only an open repeating task without a successor can be skipped.');
+  check(deck.activeFocus?.taskID !== id, 'Finish focus before skipping this occurrence.');
+  return saveTask(deck, {id, ...nextOccurrence(task, date(now), true)}, now);
+}
+
 export function toggleTask(deck, id, now = new Date()) {
   const task = findTask(deck, id);
   check(!task.deletedAt, 'Restore this task before editing it.');
   if (task.completedAt) {
     task.completedAt = null;
   } else {
-    if (deck.activeFocus?.taskID === id) focusStop(deck, now);
-    task.completedAt = iso(now);
+    // Validate the successor before completing the task or stopping its timer.
+    const completedAt = iso(now);
+    let next = null;
     if (task.dueAt && !task.generatedNextTaskID && task.recurrence !== 'none') {
-      const next = saveTask(deck, {...task, id: undefined, completedAt: null, createdAt: now,
-        dueAt: nextDue(task, date(now)), subtasks: task.subtasks.map(step => step.title)}, now);
+      next = prepareTask(deck, {...task, ...nextOccurrence(task, date(now)), id: undefined,
+        createdAt: now, subtasks: task.subtasks.map(step => step.title)}, now);
+    }
+    if (deck.activeFocus?.taskID === id) focusStop(deck, now);
+    task.completedAt = completedAt;
+    if (next) {
+      deck.tasks.push(next);
       task.generatedNextTaskID = next.id;
     }
   }

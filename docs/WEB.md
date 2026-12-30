@@ -19,6 +19,16 @@ The first visit includes sample tasks and sample activity. Select **Remove sampl
 - Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
 - Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
+### Deadlines, repeats and saved views
+
+Set **Deadline** with or without a plan. This is a local calendar day, so it survives a change of time zone. Plan dates and times still control the daily budget, the Overdue list and reminders. Moving a task to the Inbox removes its schedule and repeat rule and keeps its deadline. To find late tasks across lists, open **All tasks → Filters → Past deadline**.
+
+Choose daily, weekly or monthly with an interval from 1 to 99, or weekdays. The default advances from the original plan to the first future occurrence. Repeating from completion uses the local completion day and preserves the planned time. Months without the target day use their last day. **Skip once** moves the existing task along the planned cadence, even for completion-based repeats. End an active or paused timer first. A successor or skip moves the deadline by the calendar-day change in the plan. Manual edits and budget deferrals leave the deadline alone.
+
+**Filters** applies priority and date together. **Past plan time** includes open tasks scheduled earlier today. **Past deadline** compares whole days. Enter an optional name to save the list, direction, search, filters and web sort order. A search spans all non-deleted tasks. Reopening a view recomputes relative dates. Removing a view leaves tasks intact. On Mac use the bookmark beside the date filter. Views belong to local preferences and stay out of backups.
+
+JSON version 5 adds optional `deadlineDay`, `recurrenceInterval` and `recurrenceFromCompletion`. The defaults are no deadline, one unit and planned-day recurrence. Keep the new backup if you need to use an older client that may discard unknown fields on re-export.
+
 ### Quick entry
 
 Try `Draft @tomorrow/14:30 30m #Design !1`. Separate details with spaces and check the preview before submitting. **Use as typed** keeps the entire line as the title. The Mac menu bar and Quick Capture panel share a draft. Clear **Parse details** there to keep the original wording.

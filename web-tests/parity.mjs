@@ -14,7 +14,11 @@ assert.equal(scheduled.originalEstimatedMinutes, 60);
 assert.equal(scheduled.estimatedMinutes, 25);
 assert.equal(deck.focusSessions.at(-1).durationSeconds, 0);
 assert.equal(inbox.dueAt, null);
-assert.equal(scheduled.recurrence, 'weekdays');
+assert.equal(scheduled.recurrence, 'weekly');
+assert.equal(scheduled.recurrenceInterval, 3);
+assert.equal(scheduled.recurrenceFromCompletion, true);
+assert.equal(scheduled.deadlineDay, '2027-01-20');
+assert.equal(inbox.deadlineDay, '2028-02-29');
 assert.equal(scheduled.reminderEnabled, true);
 assert.deepEqual(scheduled.subtasks.map(step => !!step.completedAt), [true, false]);
 assert.equal(deck.focusSessions[0].taskID, scheduled.id);
@@ -24,10 +28,16 @@ writeFileSync(join(directory, 'copy.json'), serializeDeck(deck));
 
 // An older archive has no baseline. Both clients must use its current estimate.
 const legacy = JSON.parse(source);
-for (const task of legacy.tasks) delete task.originalEstimatedMinutes;
+for (const task of legacy.tasks) {
+  delete task.originalEstimatedMinutes;
+  delete task.deadlineDay;
+  delete task.recurrenceInterval;
+  delete task.recurrenceFromCompletion;
+}
 writeFileSync(join(directory, 'legacy.json'), JSON.stringify(legacy));
 const upgraded = parseDeck(JSON.stringify(legacy));
 assert.equal(upgraded.tasks[0].originalEstimatedMinutes, 25);
+assert.ok(upgraded.tasks.every(t => !t.deadlineDay && t.recurrenceInterval === 1 && !t.recurrenceFromCompletion));
 saveTask(upgraded, {id: scheduled.id, estimatedMinutes: 55}, now);
 assert.equal(upgraded.tasks[0].originalEstimatedMinutes, 25);
 writeFileSync(join(directory, 'upgraded.json'), serializeDeck(upgraded));
@@ -35,7 +45,8 @@ writeFileSync(join(directory, 'upgraded.json'), serializeDeck(upgraded));
 saveTask(deck, { id: scheduled.id, title: 'Check contrast', estimatedMinutes: 45 }, now);
 assert.equal(deck.tasks.find(task => task.id === scheduled.id).originalEstimatedMinutes, 60);
 saveTask(deck, {
-  title: 'Review notes', direction: 'Planning', estimatedMinutes: 15, priority: 'urgent'
+  title: 'Review notes', direction: 'Planning', estimatedMinutes: 15, priority: 'urgent', dueAt:now,
+  recurrence:'monthly', deadlineDay:'2027-02-01', recurrenceInterval:2, recurrenceFromCompletion:true
 }, now);
 deck.budgetMinutes = 330;
 const edited = serializeDeck(deck);

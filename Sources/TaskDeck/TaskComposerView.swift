@@ -1,6 +1,37 @@
 import SwiftUI
 import UserNotifications
 
+extension TaskRecurrence {
+    func cadence(interval: Int, in language: AppLanguage) -> String {
+        guard interval > 1 else { return title(in: language) }
+        switch self {
+        case .daily: return language == .simplifiedChinese ? "每 \(interval) 天" : "Every \(interval) days"
+        case .weekly: return language == .simplifiedChinese ? "每 \(interval) 周" : "Every \(interval) weeks"
+        case .monthly: return language == .simplifiedChinese ? "每 \(interval) 个月" : "Every \(interval) months"
+        default: return title(in: language)
+        }
+    }
+}
+
+enum DeadlineWarning {
+    case overdue, latePlan, overdueAndLate
+
+    static func check(_ day: String, planned: Date?, completed: Bool, now: Date = Date()) -> Self? {
+        guard !completed else { return nil }
+        let late = planned.map { day < DayStamp.string($0) } ?? false
+        if day < DayStamp.string(now) { return late ? .overdueAndLate : .overdue }
+        return late ? .latePlan : nil
+    }
+
+    func title(in language: AppLanguage) -> String {
+        switch self {
+        case .overdue: return language == .simplifiedChinese ? "已过截止日" : "Overdue"
+        case .latePlan: return language == .simplifiedChinese ? "计划晚于截止日" : "Planned after deadline"
+        case .overdueAndLate: return Self.overdue.title(in: language) + " · " + Self.latePlan.title(in: language)
+        }
+    }
+}
+
 struct TaskComposerView: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var notifications: NotificationManager
@@ -17,8 +48,12 @@ struct TaskComposerView: View {
     @State private var priority: TaskPriority
     @State private var hasDueDate: Bool
     @State private var dueAt: Date
+    @State private var deadlineEnabled: Bool
+    @State private var deadlineDay: String?
     @State private var reminderEnabled: Bool
     @State private var recurrence: TaskRecurrence
+    @State private var recurrenceInterval: Int
+    @State private var recurrenceFromCompletion: Bool
     @State private var subtasks: [Subtask]
     @State private var newSubtaskTitle = ""
     @State private var saveFailed = false
@@ -35,8 +70,12 @@ struct TaskComposerView: View {
         let defaultTime = filter == .tomorrow ? TaskSchedule.tomorrowMorning() : TaskSchedule.today()
         _hasDueDate = State(initialValue: isScheduled)
         _dueAt = State(initialValue: editingTask?.dueAt ?? defaultTime)
+        _deadlineEnabled = State(initialValue: editingTask?.deadlineDay != nil)
+        _deadlineDay = State(initialValue: editingTask?.deadlineDay)
         _reminderEnabled = State(initialValue: editingTask?.reminderEnabled ?? false)
         _recurrence = State(initialValue: editingTask?.recurrence ?? .none)
+        _recurrenceInterval = State(initialValue: editingTask?.recurrenceInterval ?? 1)
+        _recurrenceFromCompletion = State(initialValue: editingTask?.recurrenceFromCompletion ?? false)
         _subtasks = State(initialValue: editingTask?.subtasks ?? [])
     }
 
@@ -54,17 +93,16 @@ struct TaskComposerView: View {
                     .padding(.vertical, 18)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
                         directionSection
                         descriptionSection
+                        schedulingSection
                         subtaskSection
                         prioritySection
                         durationSection
-                        schedulingSection
                     }
-                    .padding(.trailing, 4)
+                    .padding(.trailing, 10)
                 }
-                .scrollIndicators(.never)
 
                 if saveFailed {
                     TaskSaveFailureNotice()
@@ -76,12 +114,14 @@ struct TaskComposerView: View {
             }
             .padding(26)
         }
-        .frame(width: 560, height: 780)
+        .frame(width: 560, height: min(780, max(400, (NSScreen.main?.visibleFrame.height ?? 860) - 80)))
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
         .onChange(of: recurrence) { value in
             if value != .none { hasDueDate = true }
+            if !value.supportsInterval { recurrenceInterval = 1 }
+            if value == .none { recurrenceFromCompletion = false }
         }
         .onChange(of: hasDueDate) { enabled in
             if !enabled {
@@ -177,7 +217,7 @@ struct TaskComposerView: View {
 
     private var prioritySection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            FieldLabel(number: "04", text: language.text("优先级", "Priority"))
+            FieldLabel(number: "05", text: language.text("优先级", "Priority"))
             HStack(spacing: 7) {
                 ForEach(TaskPriority.allCases) { item in
                     Button { priority = item } label: {
@@ -202,7 +242,7 @@ struct TaskComposerView: View {
     private var subtaskSection: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                FieldLabel(number: "03", text: language.text("子任务", "Subtasks"))
+                FieldLabel(number: "04", text: language.text("子任务", "Subtasks"))
                 Spacer()
                 if !subtasks.isEmpty {
                     Text("\(subtasks.filter(\.isCompleted).count)/\(subtasks.count)")
@@ -266,45 +306,93 @@ struct TaskComposerView: View {
 
     private var durationSection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            FieldLabel(number: "05", text: language.text("预计时间", "Estimated Time"))
+            FieldLabel(number: "06", text: language.text("预计时间", "Estimated Time"))
             DurationInputField(estimatedMinutes: $estimatedMinutes)
         }
     }
 
-    private var schedulingSection: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Toggle(isOn: $hasDueDate) {
-                FieldLabel(number: "06", text: language.text("计划与重复", "Schedule & Repeat"))
+    private var deadlineToggle: Binding<Bool> {
+        Binding(
+            get: { deadlineEnabled },
+            set: { enabled in
+                if enabled && deadlineDay == nil {
+                    deadlineDay = DayStamp.string(hasDueDate ? dueAt : Date())
+                }
+                deadlineEnabled = enabled
             }
-            .toggleStyle(.switch)
+        )
+    }
+
+    // Use the same fixed calendar on both sides of the date-only picker.
+    // Only choosing the initial day uses the local time zone of the plan.
+    private var deadlineDate: Binding<Date> {
+        let calendar = DayStamp.gregorian(.gmt)
+        return Binding(
+            get: { deadlineDay.flatMap { DayStamp.date($0, calendar: calendar) } ?? Date() },
+            set: { deadlineDay = DayStamp.string($0, calendar: calendar) }
+        )
+    }
+
+    private var schedulingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FieldLabel(number: "03", text: language.text("计划、截止与重复", "Plan, Deadline & Repeat"))
+
+            HStack {
+                Toggle(language.text("计划日期", "Planned date"), isOn: $hasDueDate)
+                    .toggleStyle(.switch)
+                Spacer()
+                if hasDueDate {
+                    DatePicker(
+                        language.text("计划日期与时间", "Planned date and time"),
+                        selection: $dueAt,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                    .datePickerStyle(.field)
+                } else {
+                    Label(TaskFilter.inbox.title(in: language.current), systemImage: TaskFilter.inbox.symbol)
+                        .foregroundStyle(DeckTheme.muted)
+                }
+            }
+
+            HStack {
+                Toggle(language.text("截止日期", "Deadline"), isOn: deadlineToggle)
+                    .toggleStyle(.switch)
+                Spacer()
+                if deadlineEnabled {
+                    DatePicker(language.text("截止日期", "Deadline"), selection: deadlineDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .datePickerStyle(.field)
+                        .environment(\.calendar, DayStamp.gregorian(.gmt))
+                        .environment(\.timeZone, .gmt)
+                }
+            }
+
+            if deadlineEnabled, let day = deadlineDay {
+                if !DayStamp.isValid(day) {
+                    Label(language.text("截止年份须在 1583 至 9999 年之间。", "Use a deadline year from 1583 to 9999."),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(DeckTheme.warning)
+                } else if let warning = DeadlineWarning.check(
+                    day, planned: hasDueDate ? dueAt : nil, completed: editingTask?.isCompleted == true
+                ) {
+                    Label(warning.title(in: language.current), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(DeckTheme.warning)
+                }
+                Text(language.text(
+                    "手动推迟计划不会更改截止日期。重复任务的下一次计划会相应移动截止日期。",
+                    "Postponing keeps the deadline. A new or skipped occurrence shifts it with the plan."
+                ))
+                .font(.system(size: 9))
+                .foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
 
             if hasDueDate {
-                DatePicker(
-                    language.text("执行 / 提醒时间", "Schedule / Reminder Time"),
-                    selection: $dueAt,
-                    displayedComponents: [.date, .hourAndMinute]
-                )
-                .font(.system(size: 10, weight: .medium))
-                .datePickerStyle(.field)
-
-                HStack {
-                    Text(language.text("重复规则", "Repeat"))
-                        .font(.system(size: 10, weight: .medium))
-                    Spacer()
-                    Picker(language.text("重复规则", "Repeat"), selection: $recurrence) {
-                        ForEach(TaskRecurrence.allCases) { item in
-                            Text(item.title(in: language.current)).tag(item)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 150)
-                }
-
-                Toggle(language.text("到时间发送系统通知", "Send a macOS notification"), isOn: $reminderEnabled)
+                repeatOptions
+                Toggle(language.text("在计划时间发送提醒", "Notify at the planned time"), isOn: $reminderEnabled)
                     .toggleStyle(.switch)
-                    .font(.system(size: 10, weight: .medium))
-
-                if notifications.authorizationStatus == .denied {
+                if reminderEnabled && notifications.authorizationStatus == .denied {
                     Label(language.text(
                         "通知权限已关闭，可在“系统设置 → 通知 → TaskDeck”中开启",
                         "Notifications are disabled. Enable TaskDeck in System Settings → Notifications."
@@ -313,6 +401,44 @@ struct TaskComposerView: View {
                         .foregroundStyle(DeckTheme.warning)
                 }
             }
+        }
+        .font(.system(size: 10, weight: .medium))
+        .padding(12)
+        .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private var repeatOptions: some View {
+        HStack {
+            Picker(language.text("重复规则", "Repeat"), selection: $recurrence) {
+                ForEach(TaskRecurrence.allCases) { item in
+                    Text(item.title(in: language.current)).tag(item)
+                }
+            }
+            .frame(width: 190)
+            Spacer()
+            if recurrence.supportsInterval {
+                Stepper(value: $recurrenceInterval, in: 1...99) {
+                    Text(language.format("间隔 %d", "Interval %d", recurrenceInterval))
+                }
+                .fixedSize()
+                .accessibilityValue(recurrence.cadence(interval: recurrenceInterval, in: language.current))
+            }
+        }
+        if recurrence != .none {
+            Picker(language.text("重复起点", "Repeat from"), selection: $recurrenceFromCompletion) {
+                Text(language.text("计划日期", "Planned date")).tag(false)
+                Text(language.text("完成日期", "Completion date")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            let cadence = recurrence.cadence(interval: recurrenceInterval, in: language.current)
+            let hint = recurrence == .monthly
+                ? language.text("保留计划时刻。短月没有对应日期时使用月底。", "Keeps the planned time. Shorter months use the last available day.")
+                : language.text("保留计划时刻。", "Keeps the planned time of day.")
+            Text("\(cadence) · \(hint)")
+                .font(.system(size: 9))
+                .foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -349,7 +475,7 @@ struct TaskComposerView: View {
     }
 
     private var canSave: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        TaskItem.hasTitle(title) && (!deadlineEnabled || deadlineDay.map(DayStamp.isValid) == true)
     }
 
     private func priorityColor(_ item: TaskPriority) -> Color {
@@ -360,10 +486,11 @@ struct TaskComposerView: View {
         }
     }
 
-    private func saveTask() {
-        guard canSave else { return }
-
-        let savedTask: TaskItem?
+    private func persistDraft() -> TaskItem? {
+        let deadline = deadlineEnabled ? deadlineDay : nil
+        let rule: TaskRecurrence = hasDueDate ? recurrence : .none
+        let interval = rule.supportsInterval ? recurrenceInterval : 1
+        let fromCompletion = rule != .none && recurrenceFromCompletion
         if var task = editingTask {
             task.direction = direction
             task.title = title
@@ -372,24 +499,32 @@ struct TaskComposerView: View {
             task.priority = priority
             task.dueAt = hasDueDate ? dueAt : nil
             task.reminderEnabled = reminderEnabled && hasDueDate
-            task.recurrence = hasDueDate ? recurrence : .none
+            task.deadlineDay = deadline
+            task.recurrence = rule
+            task.recurrenceInterval = interval
+            task.recurrenceFromCompletion = fromCompletion
             task.subtasks = subtasks
-            savedTask = store.update(task)
-        } else {
-            savedTask = store.add(
-                direction: direction,
-                title: title,
-                notes: notes,
-                estimatedMinutes: estimatedMinutes,
-                priority: priority,
-                dueAt: hasDueDate ? dueAt : nil,
-                reminderEnabled: reminderEnabled && hasDueDate,
-                recurrence: hasDueDate ? recurrence : .none,
-                subtasks: subtasks
-            )
+            return store.update(task)
         }
+        return store.add(
+            direction: direction,
+            title: title,
+            notes: notes,
+            estimatedMinutes: estimatedMinutes,
+            priority: priority,
+            dueAt: hasDueDate ? dueAt : nil,
+            reminderEnabled: reminderEnabled && hasDueDate,
+            recurrence: rule,
+            subtasks: subtasks,
+            deadlineDay: deadline,
+            recurrenceInterval: interval,
+            recurrenceFromCompletion: fromCompletion
+        )
+    }
 
-        guard let savedTask else {
+    private func saveTask() {
+        guard canSave else { return }
+        guard let savedTask = persistDraft() else {
             saveFailed = true
             return
         }

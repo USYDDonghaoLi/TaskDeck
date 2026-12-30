@@ -72,12 +72,14 @@
         </div>
         <div id="listHead">
           <h2 id="listHeading"></h2>
+          <button class="small" id="filters" type="button" data-action="filters" aria-haspopup="dialog">Filters</button>
           <label class="selectLabel"><span data-icon="sort"></span><select aria-label="Sort tasks" id="sort">
             <option value="default">Default order</option>
-            <option value="due">Due date</option>
+            <option value="due">Plan date</option>
             <option value="estimate">Longest first</option>
             <option value="newest">Newest first</option>
           </select><span data-icon="down"></span></label>
+          <div id="activeFilters" hidden><span></span><button type="button" class="small" data-action="clearFilters">Clear filters</button></div>
           <div id="slotPicker" role="group" aria-label="Available time" hidden>
             <span class="slotLabel"><span data-icon="clock"></span>Time available</span>
             <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="15" aria-label="15 minutes">15m</button>

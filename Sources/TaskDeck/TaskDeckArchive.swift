@@ -43,7 +43,10 @@ extension ActiveFocus {
 
 enum TaskDeckArchiveCodec {
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
-        try encoder.encode(archive)
+        guard archive.tasks.allSatisfy(\.hasValidSchedule) else {
+            throw TaskDatabaseError(operation: "Export JSON", message: "Invalid deadline or repetition")
+        }
+        return try encoder.encode(archive)
     }
 
     static func decode(_ data: Data) throws -> TaskDeckImport {

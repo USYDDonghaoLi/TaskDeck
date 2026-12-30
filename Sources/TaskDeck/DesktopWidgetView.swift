@@ -162,19 +162,22 @@ private struct DesktopTaskRow: View {
                 Text(task.title)
                     .font(.system(size: 10, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 9) {
+                TaskMetadataLayout {
                     if task.priority != .normal {
                         Label(task.priority.title(in: language.current), systemImage: task.priority.symbol)
                             .foregroundStyle(task.priority == .urgent ? DeckTheme.warning : DeckTheme.violet)
                     }
                     Text(task.displayDirection(in: language.current).uppercased())
+                        .lineLimit(1)
                     Label("\(task.estimatedMinutes)M", systemImage: "timer")
                     if let dueAt = task.dueAt {
-                        Label(dueAt.formatted(date: .omitted, time: .shortened), systemImage: task.reminderEnabled ? "bell.fill" : "clock")
+                        Label(dueAt.formatted(.dateTime.hour().minute().locale(language.current.locale)),
+                              systemImage: task.reminderEnabled ? "bell.fill" : "clock")
                     }
                 }
                 .font(.system(size: 7, weight: .bold))
                 .foregroundStyle(DeckTheme.muted)
+                TaskDeadlineLabel(task: task)
             }
             Spacer(minLength: 2)
             Button { _ = focus.beginOrToggle(task) } label: {

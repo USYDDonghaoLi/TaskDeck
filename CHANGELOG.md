@@ -2,6 +2,13 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.8.0 (Build 23) - Deadlines and Saved Views
+
+- Separate the day you plan to work from the final deadline, including in the Inbox. Cards warn about past deadlines and late plans.
+- Set an interval or repeat from completion. Skip an occurrence without marking it complete. New occurrences move both dates by the same number of calendar days.
+- Save reusable searches, lists, directions, priority and date filters locally. Added deadline filters and filtering for time slot suggestions.
+- Back up the SQLite database before adding schedule fields. Version 5 JSON keeps its existing format with optional schedule fields. Preserve the newer backup before re-exporting with an older app.
+
 ## 2.7.0 (Build 22) - Quick Capture and Time Slots
 
 - Preview schedules, estimates, directions and priorities in a single line. Keep the literal title with one toggle.

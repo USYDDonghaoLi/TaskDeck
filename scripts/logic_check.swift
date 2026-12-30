@@ -11,6 +11,9 @@ struct LogicCheck {
         try checkSharedStorageMigration()
         try checkCorruptDatabaseProtection()
         try checkSchedulesAndWidgetCompletion()
+        try checkRepeatSchedules()
+        try checkDeadlinesAndSkipping()
+        try checkScheduleMigration()
         try checkDailyPlanning()
         checkQuickEntry()
         checkSlotSuggestions()
@@ -25,7 +28,169 @@ struct LogicCheck {
         try checkArchiveRoundTrip()
         try checkCompletionStreak()
         checkLanguagePreference()
-        print("TaskDeck storage, migration, backup, editing, planning, quick entry, slots, focus, widget and JSON checks passed")
+        print("TaskDeck storage, migration, backup, editing, planning, deadlines, repeats, quick entry, slots, focus, widget and JSON checks passed")
+    }
+
+    private static func checkRepeatSchedules() throws {
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func date(_ month: Int, _ day: Int, _ hour: Int = 9, _ minute: Int = 0, year: Int = 2026) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        }
+        func next(
+            _ cadence: TaskRecurrence, _ scheduled: Date, _ completed: Date,
+            _ interval: Int = 1, fromCompletion: Bool = false
+        ) -> Date? {
+            cadence.nextDate(after: scheduled, completedAt: completed, calendar: calendar,
+                             interval: interval, fromCompletion: fromCompletion)
+        }
+        precondition(next(.daily, date(3, 7), date(3, 11, 8), 2) == date(3, 11))
+        precondition(next(.daily, date(3, 7), date(3, 11), 2) == date(3, 13))
+        precondition(next(.daily, date(3, 7, 2, 30), date(3, 7, 12)) == date(3, 8, 3, 30))
+        let overlap = next(.daily, date(10, 31, 1, 30), date(10, 31, 10))
+        precondition(overlap == ISO8601DateFormatter().date(from: "2026-11-01T08:30:00Z"))
+        precondition(next(.daily, date(3, 20, 14), date(3, 2, 19), 2, fromCompletion: true) == date(3, 4, 14))
+        precondition(next(.weekly, date(3, 2), date(3, 16, 10), 2) == date(3, 30))
+        precondition(next(.weekly, date(3, 2), date(3, 19, 15), 2, fromCompletion: true) == date(4, 2))
+        precondition(next(.weekdays, date(3, 2), date(3, 6, 8), 5) == date(3, 6))
+        precondition(next(.weekdays, date(3, 2), date(3, 6, 8), 5, fromCompletion: true) == date(3, 9))
+        precondition(next(.monthly, date(1, 31), date(1, 31)) == date(2, 28))
+        precondition(next(.monthly, date(1, 31), date(2, 28)) == date(3, 31))
+        precondition(next(.monthly, date(1, 31), date(5, 1), 2) == date(5, 31))
+        precondition(next(.monthly, date(1, 12, 14), date(1, 31, 16), 1, fromCompletion: true) == date(2, 28, 14))
+        precondition(next(.monthly, date(1, 31, year: 2028), date(1, 31, year: 2028)) == date(2, 29, year: 2028))
+        precondition(next(.daily, date(1, 1), date(1, 1), 99) == date(4, 10))
+        precondition(next(.daily, date(1, 1), date(1, 1), 0) == nil)
+        precondition(next(.weekly, date(1, 1), date(1, 1), 100) == nil)
+        precondition(next(.daily, date(12, 30, 18, year: 9999), date(12, 30, 18, year: 9999)) == nil)
+        let apia = DayStamp.gregorian(TimeZone(identifier: "Pacific/Apia")!)
+        let thursday = DayStamp.date("2011-12-29", calendar: apia)!
+        let nextWeek = TaskRecurrence.weekly.nextDate(after: thursday, completedAt: thursday, calendar: apia)
+        precondition(nextWeek == DayStamp.date("2012-01-05", calendar: apia))
+
+        for day in ["1583-01-01", "2000-02-29", "2026-03-08", "9999-12-31"] {
+            precondition(DayStamp.isValid(day))
+            for zone in ["Australia/Sydney", "Asia/Shanghai", "America/Los_Angeles"] {
+                let local = DayStamp.gregorian(TimeZone(identifier: zone)!)
+                let noon = DayStamp.date(day, calendar: local)!
+                precondition(DayStamp.string(noon, calendar: local) == day)
+            }
+        }
+        for day in ["", "1582-12-31", "2026-03-8", "2026-02-29", "2100-02-29", "2026-00-01",
+                    " 2026-01-01", "2026-12-32", "2026-03-01T12:00", "10000-01-01"] {
+            precondition(!DayStamp.isValid(day))
+        }
+        precondition(DayStamp.shifted("2026-03-09", from: date(3, 7, 23), to: date(3, 9, 1),
+                                      calendar: calendar) == "2026-03-11")
+        precondition(DayStamp.shifted("2026-03-09", from: date(3, 9), to: date(3, 7),
+                                      calendar: calendar) == "2026-03-07")
+        precondition(DayStamp.shifted("1583-01-01", from: date(3, 9), to: date(3, 7), calendar: calendar) == nil)
+        precondition(DayStamp.shifted("1583-01-01", from: date(1, 1, 9, year: 9999), to: date(12, 31),
+                                      calendar: calendar) == nil)
+
+        for field in [
+            #""deadlineDay":"2026-02-29""#, #""deadlineDay":42"#, #""deadlineDay":"""#,
+            #""recurrenceInterval":0"#, #""recurrenceInterval":100"#, #""recurrenceInterval":1.5"#,
+            #""recurrenceInterval":"2""#, #""recurrenceFromCompletion":1"#, #""recurrenceFromCompletion":"true""#
+        ] {
+            let data = Data("[{\"title\":\"Invalid\",\(field)}]".utf8)
+            do {
+                _ = try TaskDeckArchiveCodec.decode(data)
+                preconditionFailure("Malformed schedule was accepted: \(field)")
+            } catch is DecodingError {}
+        }
+        let nulls = Data(#"[{"title":"Old","deadlineDay":null,"recurrenceInterval":null,"recurrenceFromCompletion":null}]"#.utf8)
+        let imported = try TaskDeckArchiveCodec.decodeLegacyTasks(nulls)[0]
+        precondition(imported.deadlineDay == nil && imported.recurrenceInterval == 1 && !imported.recurrenceFromCompletion)
+    }
+
+    @MainActor
+    private static func checkDeadlinesAndSkipping() throws {
+        let root = temporaryRoot("TaskDeckRepeats")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func date(_ day: Int, _ hour: Int = 9) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour))!
+        }
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        let recurring = store.add(
+            direction: "Test", title: "Skip one", estimatedMinutes: 45, dueAt: date(7), reminderEnabled: true,
+            recurrence: .daily, subtasks: [Subtask(title: "Step", createdAt: date(1), completedAt: date(2))],
+            deadlineDay: "2026-03-10", recurrenceInterval: 2, recurrenceFromCompletion: true
+        )!
+        var edit = recurring
+        edit.estimatedMinutes = 60
+        let edited = store.update(edit)!
+        precondition(edited.originalEstimatedMinutes == 45 && edited.deadlineDay == "2026-03-10")
+        precondition(store.skipOccurrence(recurring, now: date(4)) == nil)
+        precondition(focus.beginOrToggle(edited, now: date(4)))
+        precondition(store.skipOccurrence(edited, now: date(4)) == nil)
+        focus.pause(now: date(4, 10))
+        precondition(store.skipOccurrence(edited, now: date(4, 10)) == nil)
+        _ = focus.finish(now: date(4, 11))
+        let recorded = focus.sessions
+        let skipped = store.skipOccurrence(edited, now: date(5))!
+        precondition(skipped.id == edited.id && skipped.dueAt == date(9) && skipped.deadlineDay == "2026-03-12")
+        precondition(skipped.subtasks == edited.subtasks && !skipped.isCompleted && skipped.reminderEnabled)
+        precondition(skipped.originalEstimatedMinutes == 45 && skipped.recurrenceFromCompletion)
+        precondition(store.skipOccurrence(edited, now: date(5)) == nil)
+        let moved = store.reschedule(skipped, to: date(10))!
+        precondition(moved.deadlineDay == skipped.deadlineDay && store.skipOccurrence(skipped, now: date(5)) == nil)
+        precondition(store.tasks.count == 1 && store.report(for: .month, reference: date(5)).completed.isEmpty)
+        let storedHistory = try TaskDatabase(url: url).loadFocusSessions()
+        precondition(storedHistory == recorded)
+        let completion = try TaskDeckShared.completeTask(id: moved.id, at: url, now: date(13, 16), calendar: calendar)!
+        let next = completion.nextTask!
+        precondition(next.dueAt == date(15) && next.deadlineDay == "2026-03-17")
+        precondition(next.recurrenceInterval == 2 && next.recurrenceFromCompletion && next.originalEstimatedMinutes == 60)
+        precondition(!next.subtasks[0].isCompleted && next.subtasks[0].id != edited.subtasks[0].id)
+        precondition(store.skipOccurrence(moved, now: date(13, 17)) == nil)
+        _ = store.toggle(completion.task, now: date(13, 18))
+        let reopened = TaskStore(databaseURL: url, calendar: calendar)
+        let previous = reopened.tasks.first { $0.id == moved.id }!
+        precondition(!previous.isCompleted && previous.generatedNextTaskID == next.id)
+        precondition(reopened.skipOccurrence(previous, now: date(13, 19)) == nil)
+        _ = reopened.toggle(previous, now: date(13, 20))
+        precondition(reopened.tasks.count == 2)
+        let unscheduled = reopened.reschedule(next, to: nil)!
+        precondition(unscheduled.deadlineDay == next.deadlineDay && unscheduled.dueAt == nil)
+        precondition(!unscheduled.reminderEnabled && unscheduled.recurrence == .none)
+        precondition(unscheduled.recurrenceInterval == 1 && !unscheduled.recurrenceFromCompletion)
+        let inbox = TaskStore(databaseURL: url, calendar: calendar).tasks(for: .inbox)
+        precondition(inbox.count == 1 && inbox.first?.deadlineDay == next.deadlineDay)
+        let bad = reopened.add(direction: "", title: "Bad", estimatedMinutes: 5, dueAt: nil,
+                               reminderEnabled: false, deadlineDay: "2026-02-29")
+        precondition(bad == nil && reopened.tasks.count == 2)
+        var invalidEdit = unscheduled
+        invalidEdit.recurrenceInterval = 0
+        precondition(reopened.update(invalidEdit) == nil)
+        let badJSON = Data(#"[{"title":"Bad","deadlineDay":"2026-02-29"}]"#.utf8)
+        do {
+            try reopened.importArchive(badJSON, focusStore: focus)
+            preconditionFailure("Malformed deadline replaced the workspace")
+        } catch is DecodingError {}
+        precondition(TaskStore(databaseURL: url).tasks.count == 2)
+        let weekdays = reopened.add(direction: "", title: "Weekdays", estimatedMinutes: 10, dueAt: date(9),
+                                    reminderEnabled: false, recurrence: .weekdays, deadlineDay: "2026-03-10",
+                                    recurrenceInterval: 99, recurrenceFromCompletion: true)!
+        precondition(weekdays.recurrenceInterval == 1 && weekdays.recurrenceFromCompletion)
+        let successor = reopened.toggle(weekdays, now: date(13, 8))!
+        precondition(successor.dueAt == date(16) && successor.deadlineDay == "2026-03-17")
+        reopened.delete(successor)
+        precondition(reopened.skipOccurrence(successor, now: date(13)) == nil)
+        let overflow = reopened.add(direction: "", title: "Overflow", estimatedMinutes: 5, dueAt: date(15),
+                                    reminderEnabled: false, recurrence: .daily, deadlineDay: "9999-12-31")!
+        precondition(focus.beginOrToggle(overflow, now: date(15)))
+        do {
+            _ = try TaskDeckShared.completeTask(id: overflow.id, at: url, now: date(15, 10), calendar: calendar)
+            preconditionFailure("An out-of-range deadline discarded the repeat")
+        } catch let error as TaskDatabaseError {
+            precondition(error.operation == "Repeat task")
+        }
+        let afterFailure = TaskStore(databaseURL: url, calendar: calendar)
+        precondition(afterFailure.tasks.count == 5 && afterFailure.pendingTasks.contains { $0.id == overflow.id })
+        precondition(FocusStore(databaseURL: url).active?.taskID == overflow.id)
     }
 
     private static func checkQuickEntry() {
@@ -666,7 +831,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 4)
+        precondition(schemaVersion == 5)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -702,7 +867,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v4") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v5") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -727,6 +892,86 @@ struct LogicCheck {
             precondition(edited?.estimatedMinutes == 90 && edited?.originalEstimatedMinutes == 60)
             precondition(tasks.first { $0.id != task.id }?.originalEstimatedMinutes == 15)
         }
+    }
+
+    private static func checkScheduleMigration() throws {
+        let root = temporaryRoot("TaskDeckScheduleMigration")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let date = Date(timeIntervalSince1970: 1_788_500_000)
+        let task = TaskItem(direction: "", title: "Before upgrade", estimatedMinutes: 42,
+                            dueAt: date, recurrence: .weekly, createdAt: date)
+        try TaskDatabase(url: url).replaceTasks([task])
+        try executeRawSQLite(at: url, sql: """
+            ALTER TABLE tasks DROP COLUMN deadline_day;
+            ALTER TABLE tasks DROP COLUMN recurrence_interval;
+            ALTER TABLE tasks DROP COLUMN recurrence_from_completion;
+            UPDATE tasks SET original_estimated_minutes = NULL;
+            PRAGMA user_version = 4;
+            CREATE TRIGGER block_upgrade BEFORE UPDATE ON tasks
+            BEGIN SELECT RAISE(ABORT, 'Interrupted upgrade'); END;
+            """)
+        let original = try Data(contentsOf: url)
+        let legacy = try TaskDatabase(url: url, readOnly: true).loadTasks()
+        let afterRead = try Data(contentsOf: url)
+        precondition(legacy == [task] && afterRead == original)
+        do {
+            _ = try TaskDatabase(url: url)
+            preconditionFailure("Interrupted upgrade committed")
+        } catch let error as TaskDatabaseError {
+            precondition(error.message.contains("Interrupted upgrade"))
+        }
+        let oldVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
+        let columns = try scalarRawSQLite(at: url, sql: """
+            SELECT COUNT(*) FROM pragma_table_info('tasks')
+            WHERE name IN ('deadline_day','recurrence_interval','recurrence_from_completion')
+            """)
+        precondition(oldVersion == 4 && columns == 0)
+        try executeRawSQLite(at: url, sql: "DROP TRIGGER block_upgrade")
+        let cleanLegacyBytes = try Data(contentsOf: url)
+        let database = try TaskDatabase(url: url)
+        let upgraded = try database.loadTasks()
+        let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
+        precondition(upgraded == [task] && version == 5)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v5") }!
+        let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
+        precondition(backupVersion == 4)
+        var edited = task
+        edited.deadlineDay = "2028-02-29"
+        edited.recurrenceInterval = 99
+        edited.recurrenceFromCompletion = true
+        try database.replaceTasks([edited])
+        let reopened = try TaskDatabase(url: url).loadTasks()
+        precondition(reopened == [edited])
+        let json = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: reopened, focusSessions: [], activeFocus: nil))
+        guard case .archive(let archive) = try TaskDeckArchiveCodec.decode(json) else {
+            preconditionFailure("Expected a full archive after migrating")
+        }
+        precondition(archive.tasks == [edited] && archive.schemaVersion == 5)
+        let before = try Data(contentsOf: url)
+        for (index, field) in [
+            "deadline_day = '2026-02-29'", "deadline_day = '2026-01-01' || char(0) || 'x'",
+            "recurrence_interval = 0", "recurrence_interval = 100", "recurrence_interval = 1.5",
+            "recurrence_from_completion = 2"
+        ].enumerated() {
+            let bad = database.backupDirectory.appendingPathComponent("bad-day-\(index).sqlite3")
+            try FileManager.default.copyItem(at: url, to: bad)
+            try executeRawSQLite(at: bad, sql: "UPDATE tasks SET \(field)")
+            do {
+                try database.restoreBackup(at: bad)
+                preconditionFailure("Malformed schedule replaced valid data: \(field)")
+            } catch let error as TaskDatabaseError {
+                precondition(error.operation == "Read task")
+            }
+            let after = try Data(contentsOf: url)
+            precondition(before == after)
+        }
+        let cleanBackup = database.backupDirectory.appendingPathComponent("legacy-v4.sqlite3")
+        try cleanLegacyBytes.write(to: cleanBackup)
+        try database.restoreBackup(at: cleanBackup)
+        let restored = try database.loadTasks()
+        let legacyBytes = try Data(contentsOf: cleanBackup)
+        precondition(restored == [task] && legacyBytes == cleanLegacyBytes)
     }
 
     private static func checkEstimateAndTimingArchive() throws {

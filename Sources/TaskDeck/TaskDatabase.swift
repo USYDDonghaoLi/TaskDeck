@@ -177,6 +177,7 @@ final class TaskDatabase {
     func mutateTasks(
         reason: String,
         finishingFocus: (taskID: UUID, at: Date)? = nil,
+        unlessFocusing: UUID? = nil,
         _ mutation: (inout [TaskItem]) throws -> Bool
     ) throws -> Bool {
         try requireWritable()
@@ -185,6 +186,11 @@ final class TaskDatabase {
             try createBackup(from: database, reason: reason)
             try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
             do {
+                // The active timer may have changed since the menu opened.
+                if let unlessFocusing, try readActiveFocus(database)?.taskID == unlessFocusing {
+                    try execute(database, sql: "COMMIT")
+                    return false
+                }
                 var tasks = try readTasks(database)
                 let changed = try mutation(&tasks)
                 if changed {
@@ -455,7 +461,10 @@ final class TaskDatabase {
             completed_at REAL,
             generated_next_task_id TEXT,
             deleted_at REAL,
-            original_estimated_minutes INTEGER
+            original_estimated_minutes INTEGER,
+            deadline_day TEXT,
+            recurrence_interval INTEGER NOT NULL DEFAULT 1,
+            recurrence_from_completion INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS tasks_due_at_idx ON tasks(due_at);
         CREATE INDEX IF NOT EXISTS tasks_completed_at_idx ON tasks(completed_at);
@@ -506,13 +515,16 @@ final class TaskDatabase {
         let additions = [
             ("tasks", "deleted_at", "REAL"),
             ("focus_sessions", "note", "TEXT"),
-            ("tasks", "original_estimated_minutes", "INTEGER")
+            ("tasks", "original_estimated_minutes", "INTEGER"),
+            ("tasks", "deadline_day", "TEXT"),
+            ("tasks", "recurrence_interval", "INTEGER NOT NULL DEFAULT 1"),
+            ("tasks", "recurrence_from_completion", "INTEGER NOT NULL DEFAULT 0")
         ]
         let missing = try additions.filter { try !columnExists($0.1, in: $0.0, database: database) }
         let version = try scalarInt(database, sql: "PRAGMA user_version")
-        if missing.isEmpty && version >= 4 { return }
+        if missing.isEmpty && version >= 5 { return }
         if !missing.isEmpty {
-            try createBackup(from: database, reason: "before-schema-v4")
+            try createBackup(from: database, reason: "before-schema-v5")
         }
 
         try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
@@ -529,7 +541,7 @@ final class TaskDatabase {
                 WHERE original_estimated_minutes IS NULL;
                 CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks(deleted_at);
                 """)
-            if version < 4 { try execute(database, sql: "PRAGMA user_version = 4") }
+            if version < 5 { try execute(database, sql: "PRAGMA user_version = 5") }
             try execute(database, sql: "COMMIT")
         } catch {
             try? execute(database, sql: "ROLLBACK")
@@ -538,16 +550,18 @@ final class TaskDatabase {
     }
 
     private func readTasks(_ database: OpaquePointer) throws -> [TaskItem] {
-        let deletedColumn = (try columnExists("deleted_at", in: "tasks", database: database))
-            ? "deleted_at"
-            : "NULL AS deleted_at"
-        let originalColumn = (try columnExists("original_estimated_minutes", in: "tasks", database: database))
-            ? "original_estimated_minutes"
-            : "NULL AS original_estimated_minutes"
+        // Read older backups directly without changing their schema.
+        let additions = [
+            ("deleted_at", "NULL"), ("original_estimated_minutes", "NULL"),
+            ("deadline_day", "NULL"), ("recurrence_interval", "1"), ("recurrence_from_completion", "0")
+        ]
+        let columns = try additions.map { name, fallback in
+            try columnExists(name, in: "tasks", database: database) ? name : fallback
+        }.joined(separator: ", ")
         let sql = """
         SELECT id, direction, title, notes, estimated_minutes, priority,
                due_at, reminder_enabled, recurrence, created_at,
-               completed_at, generated_next_task_id, \(deletedColumn), \(originalColumn)
+               completed_at, generated_next_task_id, \(columns)
         FROM tasks
         ORDER BY created_at ASC
         """
@@ -564,6 +578,18 @@ final class TaskDatabase {
             let completedAt = date(statement, 10)
             let generatedID = nullableText(statement, 11).flatMap(UUID.init(uuidString:))
             let deletedAt = date(statement, 12)
+            guard sqlite3_column_type(statement, 14) == SQLITE_NULL
+                    || (sqlite3_column_type(statement, 14) == SQLITE_TEXT && sqlite3_column_bytes(statement, 14) == 10),
+                  sqlite3_column_type(statement, 15) == SQLITE_INTEGER,
+                  sqlite3_column_type(statement, 16) == SQLITE_INTEGER else {
+                throw TaskDatabaseError(operation: "Read task", message: "Invalid schedule fields")
+            }
+            let deadline = nullableText(statement, 14)
+            let interval = Int(sqlite3_column_int64(statement, 15))
+            let basis = sqlite3_column_int64(statement, 16)
+            guard deadline.map(DayStamp.isValid) ?? true, (1...99).contains(interval), basis == 0 || basis == 1 else {
+                throw TaskDatabaseError(operation: "Read task", message: "Invalid deadline or repetition")
+            }
             tasks.append(TaskItem(
                 id: id,
                 direction: text(statement, 1),
@@ -579,7 +605,10 @@ final class TaskDatabase {
                 createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 9)),
                 completedAt: completedAt,
                 generatedNextTaskID: generatedID,
-                deletedAt: deletedAt
+                deletedAt: deletedAt,
+                deadlineDay: deadline,
+                recurrenceInterval: interval,
+                recurrenceFromCompletion: basis == 1
             ))
             result = sqlite3_step(statement)
         }
@@ -615,8 +644,9 @@ final class TaskDatabase {
         INSERT INTO tasks (
             id, direction, title, notes, estimated_minutes, priority,
             due_at, reminder_enabled, recurrence, created_at,
-            completed_at, generated_next_task_id, deleted_at, original_estimated_minutes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            completed_at, generated_next_task_id, deleted_at, original_estimated_minutes,
+            deadline_day, recurrence_interval, recurrence_from_completion
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             direction = excluded.direction,
             title = excluded.title,
@@ -627,12 +657,18 @@ final class TaskDatabase {
             due_at = excluded.due_at,
             reminder_enabled = excluded.reminder_enabled,
             recurrence = excluded.recurrence,
+            deadline_day = excluded.deadline_day,
+            recurrence_interval = excluded.recurrence_interval,
+            recurrence_from_completion = excluded.recurrence_from_completion,
             created_at = excluded.created_at,
             completed_at = excluded.completed_at,
             generated_next_task_id = excluded.generated_next_task_id,
             deleted_at = excluded.deleted_at
         """
         for task in tasks {
+            guard task.hasValidSchedule else {
+                throw TaskDatabaseError(operation: "Save task", message: "Invalid deadline or repetition")
+            }
             let statement = try prepare(database, sql: sql)
             defer { sqlite3_finalize(statement) }
             try bind(task.id.uuidString, to: statement, at: 1, database: database)
@@ -649,6 +685,9 @@ final class TaskDatabase {
             try bind(task.generatedNextTaskID?.uuidString, to: statement, at: 12, database: database)
             bind(task.deletedAt, to: statement, at: 13)
             sqlite3_bind_int(statement, 14, Int32(task.originalEstimatedMinutes))
+            try bind(task.deadlineDay, to: statement, at: 15, database: database)
+            sqlite3_bind_int(statement, 16, Int32(task.recurrenceInterval))
+            sqlite3_bind_int(statement, 17, task.recurrenceFromCompletion ? 1 : 0)
             try stepDone(database, statement: statement)
         }
         try syncSubtasks(for: tasks, in: database)

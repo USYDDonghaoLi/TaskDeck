@@ -60,6 +60,54 @@ enum TaskPriority: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// A civil deadline does not identify an instant. Encode only its Gregorian
+/// day, using UTC for validation and arithmetic independent of daylight saving.
+enum DayStamp {
+    static func gregorian(_ timeZone: TimeZone) -> Calendar {
+        var result = Calendar(identifier: .gregorian)
+        result.timeZone = timeZone
+        return result
+    }
+
+    fileprivate static let utc = gregorian(.gmt)
+
+    fileprivate static func civilDay(_ date: Date, calendar: Calendar) -> Date? {
+        utc.date(from: calendar.dateComponents([.year, .month, .day], from: date))
+    }
+
+    static func string(_ date: Date, calendar: Calendar = .current) -> String {
+        let fields = gregorian(calendar.timeZone).dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", fields.year ?? 0, fields.month ?? 0, fields.day ?? 0)
+    }
+
+    static func date(_ day: String, calendar: Calendar = .current) -> Date? {
+        guard day.utf8.count == 10 else { return nil }
+        let fields = day.split(separator: "-", omittingEmptySubsequences: false)
+        guard fields.map(\.utf8.count) == [4, 2, 2],
+              let year = Int(fields[0]), (1583...9999).contains(year),
+              let month = Int(fields[1]), let number = Int(fields[2]) else { return nil }
+        let local = gregorian(calendar.timeZone)
+        let components = DateComponents(year: year, month: month, day: number, hour: 12)
+        guard let date = local.date(from: components), string(date, calendar: local) == day else { return nil }
+        return date
+    }
+
+    static func isValid(_ day: String) -> Bool {
+        date(day, calendar: utc) != nil
+    }
+
+    static func shifted(_ day: String, from old: Date, to new: Date, calendar: Calendar) -> String? {
+        let local = gregorian(calendar.timeZone)
+        guard let deadline = date(day, calendar: utc),
+              let base = civilDay(old, calendar: local), let next = civilDay(new, calendar: local),
+              let delta = utc.dateComponents([.day], from: base, to: next).day,
+              let moved = utc.date(byAdding: .day, value: delta, to: deadline),
+              utc.component(.era, from: moved) == 1,
+              (1583...9999).contains(utc.component(.year, from: moved)) else { return nil }
+        return string(moved, calendar: utc)
+    }
+}
+
 enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
     case none
     case daily
@@ -84,23 +132,38 @@ enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     var symbol: String { self == .none ? "arrow.right" : "repeat" }
+    var supportsInterval: Bool { self != .none && self != .weekdays }
 
-    /// Advance from the original local time, skipping missed occurrences.
-    func nextDate(after date: Date?, completedAt: Date, calendar: Calendar) -> Date? {
-        guard let date, self != .none else { return nil }
-        let unit: Calendar.Component
-        switch self {
-        case .none: return nil
-        case .daily, .weekdays: unit = .day
-        case .weekly: unit = .weekOfYear
-        case .monthly: unit = .month
-        }
-        let elapsed = calendar.dateComponents([unit], from: date, to: completedAt).value(for: unit) ?? 0
-        var step = max(1, elapsed)
-        while let next = calendar.date(byAdding: unit, value: step, to: date) {
-            let weekday = calendar.component(.weekday, from: next)
+    /// Compute each candidate from the same anchor. A missed February must
+    /// not permanently shorten a January 31 schedule while catching up.
+    func nextDate(
+        after date: Date?, completedAt: Date, calendar: Calendar,
+        interval: Int = 1, fromCompletion: Bool = false
+    ) -> Date? {
+        guard let date, self != .none, (1...99).contains(interval) else { return nil }
+        let local = DayStamp.gregorian(calendar.timeZone)
+        // Advance the local day labels in UTC, then apply the scheduled clock
+        // in the local zone. This also handles zones that skipped a whole day.
+        let civil = DayStamp.utc
+        guard let anchor = DayStamp.civilDay(fromCompletion ? completedAt : date, calendar: local),
+              let end = DayStamp.civilDay(completedAt, calendar: local) else { return nil }
+        let clock = local.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        let unit: Calendar.Component = self == .monthly ? .month : .day
+        let stride = self == .weekdays ? 1 : interval * (self == .weekly ? 7 : 1)
+        let elapsed = civil.dateComponents([unit], from: anchor, to: end).value(for: unit) ?? 0
+        var step = max(1, elapsed / stride) * stride
+        while let day = civil.date(byAdding: unit, value: step, to: anchor) {
+            var candidate = civil.dateComponents([.year, .month, .day], from: day)
+            candidate.hour = clock.hour
+            candidate.minute = clock.minute
+            candidate.second = clock.second
+            candidate.nanosecond = clock.nanosecond
+            guard let next = local.date(from: candidate),
+                  local.component(.year, from: next) <= 9999,
+                  civil.component(.year, from: next) <= 9999 else { return nil }
+            let weekday = local.component(.weekday, from: next)
             if next > completedAt && (self != .weekdays || (2...6).contains(weekday)) { return next }
-            step += 1
+            step += stride
         }
         return nil
     }
@@ -149,6 +212,9 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var generatedNextTaskID: UUID?
     var deletedAt: Date?
     var subtasks: [Subtask]
+    var deadlineDay: String?
+    var recurrenceInterval: Int
+    var recurrenceFromCompletion: Bool
 
     init(
         id: UUID = UUID(),
@@ -165,7 +231,10 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         completedAt: Date? = nil,
         generatedNextTaskID: UUID? = nil,
         deletedAt: Date? = nil,
-        subtasks: [Subtask] = []
+        subtasks: [Subtask] = [],
+        deadlineDay: String? = nil,
+        recurrenceInterval: Int = 1,
+        recurrenceFromCompletion: Bool = false
     ) {
         self.id = id
         self.direction = direction.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -177,6 +246,9 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.dueAt = dueAt
         self.reminderEnabled = reminderEnabled && dueAt != nil
         self.recurrence = dueAt == nil ? .none : recurrence
+        self.deadlineDay = deadlineDay
+        self.recurrenceInterval = self.recurrence.supportsInterval ? recurrenceInterval : 1
+        self.recurrenceFromCompletion = self.recurrence != .none && recurrenceFromCompletion
         self.createdAt = createdAt
         self.completedAt = completedAt
         self.generatedNextTaskID = generatedNextTaskID
@@ -186,6 +258,26 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     var isCompleted: Bool { completedAt != nil }
     var isDeleted: Bool { deletedAt != nil }
+
+    var hasValidSchedule: Bool {
+        (deadlineDay.map(DayStamp.isValid) ?? true)
+            && (1...99).contains(recurrenceInterval)
+            && (recurrence.supportsInterval || recurrenceInterval == 1)
+            && (recurrence != .none || !recurrenceFromCompletion)
+            && (dueAt != nil || (recurrence == .none && !reminderEnabled))
+    }
+
+    func nextOccurrence(
+        after now: Date, calendar: Calendar, skipping: Bool = false
+    ) -> (dueAt: Date, deadlineDay: String?)? {
+        guard let dueAt, let next = recurrence.nextDate(
+            after: dueAt, completedAt: now, calendar: calendar,
+            interval: recurrenceInterval, fromCompletion: recurrenceFromCompletion && !skipping
+        ) else { return nil }
+        guard let deadlineDay else { return (next, nil) }
+        guard let shifted = DayStamp.shifted(deadlineDay, from: dueAt, to: next, calendar: calendar) else { return nil }
+        return (next, shifted)
+    }
 
     /// A day's plan counts only work scheduled for that day. Completing a
     /// different day's task still contributes to reports on the day it was done.
@@ -223,6 +315,9 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case dueAt
         case reminderEnabled
         case recurrence
+        case deadlineDay
+        case recurrenceInterval
+        case recurrenceFromCompletion
         case createdAt
         case completedAt
         case generatedNextTaskID
@@ -250,6 +345,19 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrence = dueAt == nil
             ? .none
             : try container.decodeIfPresent(TaskRecurrence.self, forKey: .recurrence) ?? .none
+        deadlineDay = try container.decodeIfPresent(String.self, forKey: .deadlineDay)
+        if let deadlineDay, !DayStamp.isValid(deadlineDay) {
+            throw DecodingError.dataCorruptedError(forKey: .deadlineDay, in: container,
+                                                   debugDescription: "Expected a valid YYYY-MM-DD deadline")
+        }
+        let interval = try container.decodeIfPresent(Int.self, forKey: .recurrenceInterval) ?? 1
+        guard (1...99).contains(interval) else {
+            throw DecodingError.dataCorruptedError(forKey: .recurrenceInterval, in: container,
+                                                   debugDescription: "Expected an interval from 1 to 99")
+        }
+        let fromCompletion = try container.decodeIfPresent(Bool.self, forKey: .recurrenceFromCompletion) ?? false
+        recurrenceInterval = recurrence.supportsInterval ? interval : 1
+        recurrenceFromCompletion = recurrence != .none && fromCompletion
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
         generatedNextTaskID = try container.decodeIfPresent(UUID.self, forKey: .generatedNextTaskID)
@@ -279,7 +387,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-enum TaskPriorityFilter: String, CaseIterable, Identifiable, Sendable {
+enum TaskPriorityFilter: String, CaseIterable, Identifiable, Sendable, Codable {
     case all
     case normal
     case important
@@ -299,12 +407,15 @@ enum TaskPriorityFilter: String, CaseIterable, Identifiable, Sendable {
     var priority: TaskPriority? { self == .all ? nil : TaskPriority(rawValue: rawValue) }
 }
 
-enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable {
+enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable, Codable {
     case all
     case overdue
     case today
     case upcoming
     case unscheduled
+    case hasDeadline
+    case deadlineToday
+    case pastDeadline
 
     var id: String { rawValue }
 
@@ -315,11 +426,14 @@ enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable {
         case .today: return language == .simplifiedChinese ? "今天" : "Today"
         case .upcoming: return language == .simplifiedChinese ? "未来计划" : "Upcoming"
         case .unscheduled: return language == .simplifiedChinese ? "未安排" : "Unscheduled"
+        case .hasDeadline: return "Has deadline"
+        case .deadlineToday: return "Deadline today"
+        case .pastDeadline: return "Past deadline"
         }
     }
 }
 
-enum TaskFilter: String, CaseIterable, Identifiable {
+enum TaskFilter: String, CaseIterable, Identifiable, Sendable, Codable {
     case inbox
     case today
     case overdue

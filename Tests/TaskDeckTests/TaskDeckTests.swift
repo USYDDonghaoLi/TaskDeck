@@ -3,6 +3,40 @@ import XCTest
 
 final class TaskDeckTests: XCTestCase {
     @MainActor
+    func testSavedViewsRememberCriteriaAndReevaluateLocalDays() throws {
+        try withTemporaryDatabase { databaseURL in
+            let store = TaskStore(databaseURL: databaseURL)
+            let day = try XCTUnwrap(DayStamp.date("2026-12-30"))
+            let tomorrow = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: day))
+            let first = try XCTUnwrap(store.add(direction: "Work", title: "Red", estimatedMinutes: 30,
+                priority: .urgent, dueAt: nil, reminderEnabled: false, deadlineDay: "2026-12-30"))
+            let second = try XCTUnwrap(store.add(direction: "Work", title: "Blue", estimatedMinutes: 20,
+                priority: .urgent, dueAt: nil, reminderEnabled: false, deadlineDay: "2026-12-31"))
+            let view = SavedTaskView(name: "  Critical  ", list: .inbox, direction: "Work", query: " ",
+                                     priority: .urgent, date: .deadlineToday)
+            let data = try JSONEncoder().encode([view])
+            let saved = try XCTUnwrap(SavedTaskView.read(data)?.first)
+            XCTAssertEqual(saved, view)
+            XCTAssertEqual(saved.name, "Critical")
+            XCTAssertEqual(saved.query, "")
+            XCTAssertTrue(saved.canSave(in: []))
+            XCTAssertFalse(saved.canSave(in: [view]))
+            XCTAssertNil(SavedTaskView.read(Data("{}".utf8)))
+            let duplicates = try JSONEncoder().encode([view, view])
+            XCTAssertNil(SavedTaskView.read(duplicates))
+            for (reference, expected) in [(day, first), (tomorrow, second)] {
+                let results = store.tasks(for: saved.list, direction: saved.direction, searchText: saved.query,
+                                          priorityFilter: saved.priority, dateFilter: saved.date, reference: reference)
+                XCTAssertEqual(results.map(\.id), [expected.id])
+            }
+            XCTAssertEqual(store.tasks(for: .inbox, dateFilter: .hasDeadline, reference: tomorrow).count, 2)
+            XCTAssertEqual(store.tasks(for: .inbox, dateFilter: .pastDeadline, reference: tomorrow).first?.id, first.id)
+            _ = store.toggle(first)
+            XCTAssertTrue(store.tasks(for: .completed, dateFilter: .pastDeadline, reference: tomorrow).isEmpty)
+        }
+    }
+
+    @MainActor
     func testFocusHUDCompletionWorkflowPersistsFocusAndCompletesTask() throws {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)
