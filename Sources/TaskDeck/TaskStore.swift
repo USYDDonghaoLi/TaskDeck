@@ -303,7 +303,7 @@ final class TaskStore: ObservableObject {
         recurrenceInterval: Int = 1,
         recurrenceFromCompletion: Bool = false
     ) -> TaskItem? {
-        guard TaskItem.hasTitle(title), (1...99).contains(recurrenceInterval),
+        guard TaskItem.hasTitle(title), DayStamp.supportsPlan(dueAt), (1...99).contains(recurrenceInterval),
               deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         let task = TaskItem(
             direction: direction,
@@ -328,7 +328,7 @@ final class TaskStore: ObservableObject {
 
     @discardableResult
     func update(_ task: TaskItem) -> TaskItem? {
-        guard TaskItem.hasTitle(task.title), (1...99).contains(task.recurrenceInterval),
+        guard TaskItem.hasTitle(task.title), DayStamp.supportsPlan(task.dueAt), (1...99).contains(task.recurrenceInterval),
               task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
@@ -374,7 +374,7 @@ final class TaskStore: ObservableObject {
                 return true
             }
             guard let result = try TaskDeckShared.markComplete(
-                id: task.id, in: &persistedTasks, now: now, calendar: calendar
+                id: task.id, in: &persistedTasks, now: now, calendar: calendar, expectedPlan: task.planToken
             ) else { return false }
             generatedTask = result.nextTask
             return true
@@ -384,6 +384,7 @@ final class TaskStore: ObservableObject {
 
     @discardableResult
     func reschedule(_ task: TaskItem, to date: Date?) -> TaskItem? {
+        guard DayStamp.supportsPlan(date) else { return nil }
         var updatedTask: TaskItem?
         let saved = mutateTasks(reason: "task-reschedule") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: { $0.id == task.id && !$0.isDeleted }) else {

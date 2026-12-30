@@ -134,13 +134,24 @@ struct LogicCheck {
         precondition(skipped.id == edited.id && skipped.dueAt == date(9) && skipped.deadlineDay == "2026-03-12")
         precondition(skipped.subtasks == edited.subtasks && !skipped.isCompleted && skipped.reminderEnabled)
         precondition(skipped.originalEstimatedMinutes == 45 && skipped.recurrenceFromCompletion)
+        let invalidPlan = Date(timeIntervalSince1970: 253_402_300_800)
+        precondition(store.reschedule(skipped, to: invalidPlan) == nil)
+        precondition(focus.beginOrToggle(skipped, now: date(5)))
+        let stale = try TaskDeckShared.completeTask(id: edited.id, at: url, now: date(5, 10),
+                                                     calendar: calendar, expectedPlan: edited.planToken)
+        precondition(stale == nil && store.toggle(edited, now: date(5, 10)) == nil)
+        let checked = TaskStore(databaseURL: url, calendar: calendar)
+        precondition(checked.tasks.count == 1 && checked.pendingTasks.first?.dueAt == date(9))
+        precondition(FocusStore(databaseURL: url).active?.taskID == skipped.id)
+        focus.discardActive()
         precondition(store.skipOccurrence(edited, now: date(5)) == nil)
         let moved = store.reschedule(skipped, to: date(10))!
         precondition(moved.deadlineDay == skipped.deadlineDay && store.skipOccurrence(skipped, now: date(5)) == nil)
         precondition(store.tasks.count == 1 && store.report(for: .month, reference: date(5)).completed.isEmpty)
         let storedHistory = try TaskDatabase(url: url).loadFocusSessions()
         precondition(storedHistory == recorded)
-        let completion = try TaskDeckShared.completeTask(id: moved.id, at: url, now: date(13, 16), calendar: calendar)!
+        let completion = try TaskDeckShared.completeTask(id: moved.id, at: url, now: date(13, 16),
+                                                          calendar: calendar, expectedPlan: moved.planToken)!
         let next = completion.nextTask!
         precondition(next.dueAt == date(15) && next.deadlineDay == "2026-03-17")
         precondition(next.recurrenceInterval == 2 && next.recurrenceFromCompletion && next.originalEstimatedMinutes == 60)

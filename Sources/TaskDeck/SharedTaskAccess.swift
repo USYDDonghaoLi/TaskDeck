@@ -123,12 +123,13 @@ enum TaskDeckShared {
         id: UUID,
         at databaseURL: URL? = nil,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        expectedPlan: String? = nil
     ) throws -> Completion? {
         let database = try TaskDatabase(url: databaseURL ?? self.databaseURL())
         var completion: Completion?
         try database.mutateTasks(reason: "widget-complete", finishingFocus: (id, now)) { tasks in
-            completion = try markComplete(id: id, in: &tasks, now: now, calendar: calendar)
+            completion = try markComplete(id: id, in: &tasks, now: now, calendar: calendar, expectedPlan: expectedPlan)
             return completion != nil
         }
         if completion != nil {
@@ -144,12 +145,14 @@ enum TaskDeckShared {
         id: UUID,
         in tasks: inout [TaskItem],
         now: Date,
-        calendar: Calendar
+        calendar: Calendar,
+        expectedPlan: String?
     ) throws -> Completion? {
         guard let index = tasks.firstIndex(where: { $0.id == id && !$0.isDeleted && !$0.isCompleted }) else {
             return nil
         }
         let completed = tasks[index]
+        guard expectedPlan == nil || expectedPlan == completed.planToken else { return nil }
         var nextTask: TaskItem?
         if completed.generatedNextTaskID == nil, completed.recurrence != .none {
             guard let schedule = completed.nextOccurrence(after: now, calendar: calendar) else {

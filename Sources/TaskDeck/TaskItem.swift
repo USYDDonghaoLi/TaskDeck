@@ -96,6 +96,13 @@ enum DayStamp {
         date(day, calendar: utc) != nil
     }
 
+    static func supportsPlan(_ date: Date?) -> Bool {
+        guard let date else { return true }
+        // The shared ISO archive uses four-digit UTC years.
+        return date.timeIntervalSince1970.isFinite && date.timeIntervalSince1970 < 253_402_300_800
+            && utc.component(.era, from: date) == 1
+    }
+
     static func shifted(_ day: String, from old: Date, to new: Date, calendar: Calendar) -> String? {
         let local = gregorian(calendar.timeZone)
         guard let deadline = date(day, calendar: utc),
@@ -259,8 +266,11 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var isCompleted: Bool { completedAt != nil }
     var isDeleted: Bool { deletedAt != nil }
 
+    // Skip moves a repeating task in place. An old widget must not finish its next occurrence.
+    var planToken: String { dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled" }
+
     var hasValidSchedule: Bool {
-        (deadlineDay.map(DayStamp.isValid) ?? true)
+        DayStamp.supportsPlan(dueAt) && (deadlineDay.map(DayStamp.isValid) ?? true)
             && (1...99).contains(recurrenceInterval)
             && (recurrence.supportsInterval || recurrenceInterval == 1)
             && (recurrence != .none || !recurrenceFromCompletion)

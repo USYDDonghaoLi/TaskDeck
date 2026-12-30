@@ -69,17 +69,24 @@ struct ToggleTaskIntent: AppIntent {
     @Parameter(title: "Task ID")
     var taskID: String
 
+    @Parameter(title: "Displayed plan")
+    var displayedPlan: String?
+
     init() {
         taskID = ""
     }
 
-    init(taskID: String) {
-        self.taskID = taskID
+    init(task: TaskItem) {
+        taskID = task.id.uuidString
+        displayedPlan = task.planToken
     }
 
     func perform() async throws -> some IntentResult {
-        guard let id = UUID(uuidString: taskID) else { return .result() }
-        if let completion = try TaskDeckShared.completeTask(id: id) {
+        guard let id = UUID(uuidString: taskID), let displayedPlan else {
+            WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+            return .result()
+        }
+        if let completion = try TaskDeckShared.completeTask(id: id, expectedPlan: displayedPlan) {
             let center = UNUserNotificationCenter.current()
             center.removePendingNotificationRequests(withIdentifiers: [completion.task.id.uuidString])
             if let next = completion.nextTask,
@@ -264,7 +271,7 @@ private struct WidgetTaskRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Button(intent: ToggleTaskIntent(taskID: task.id.uuidString)) {
+            Button(intent: ToggleTaskIntent(task: task)) {
                 Image(systemName: "square")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(WidgetPalette.cyan)
