@@ -891,6 +891,10 @@ private struct TaskRow: View {
     @State private var skipFailed = false
     @State private var bookingReview: Planner.RepeatReview?
     @State private var moveFailed = false
+    @State private var remainingState: TaskDatabase.ScheduleState?
+    @State private var remainingText = ""
+    @State private var remainingFailed = false
+    @State private var showingRemaining = false
     let task: TaskItem
     let showTomorrow: Bool
     private var displayedStart: Date? {
@@ -1037,6 +1041,14 @@ private struct TaskRow: View {
 
             Menu {
                 Button(language.text("编辑任务", "Edit Task")) { onEdit(task) }
+                if !task.isCompleted && !isFocused {
+                    Button(language.text("更新剩余工时…", "Update work left…")) {
+                        remainingState = try? store.batchState()
+                        remainingFailed = remainingState == nil
+                        remainingText = ""
+                        showingRemaining = true
+                    }
+                }
                 Button(task.isCompleted
                     ? language.text("恢复任务", "Restore Task")
                     : language.text("标记完成", "Mark Completed"), action: toggle)
@@ -1102,6 +1114,34 @@ private struct TaskRow: View {
         }
         .alert(language.text("改期未保存，请重新检查日程。", "Move not saved. Review the schedule again."),
                isPresented: $moveFailed) { Button("OK") {} }
+        .popover(isPresented: $showingRemaining) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(task.title).lineLimit(2).font(.headline)
+                RemainingMinutesField(value: $remainingText, task: task, seconds: focus.seconds(for: task.id))
+                if remainingFailed {
+                    Text(language.text("未保存。请检查估时和计划是否已变动。", "Not saved. Check the estimate and review the latest plan."))
+                        .foregroundStyle(DeckTheme.warning).font(.caption)
+                }
+                HStack {
+                    Button(language.text("取消", "Cancel")) { showingRemaining = false }
+                    Spacer()
+                    Button(language.text("更新估时", "Update estimate")) {
+                        guard let state = remainingState, let minutes = Int(remainingText) else {
+                            remainingFailed = true
+                            return
+                        }
+                        do {
+                            let edit = try BatchEdit(state: state, ids: [task.id], action: .remaining(minutes))
+                            if !edit.changed.isEmpty { try store.applyBatch(edit) }
+                            showingRemaining = false
+                        } catch { remainingFailed = true }
+                    }
+                    .disabled(remainingText.isEmpty)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16).frame(width: 360)
+        }
         .alert(language.text("未能跳过本次", "Could not skip this occurrence"), isPresented: $skipFailed) {
             Button(language.text("知道了", "OK"), role: .cancel) {}
         } message: {

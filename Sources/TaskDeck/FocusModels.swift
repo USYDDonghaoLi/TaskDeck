@@ -309,3 +309,24 @@ struct IdleFocusReview: Identifiable, Equatable, Sendable {
         max(0, Int(endedAt.timeIntervalSince(startedAt).rounded()))
     }
 }
+
+extension TaskItem {
+    // The latest estimate is a total in whole minutes. Never shorten a booking,
+    // move a lock or round a partially worked minute down.
+    func revisingRemainingMinutes(_ minutes: Int, sessions: [FocusSession]) throws -> TaskItem {
+        let seconds = sessions.reduce(0) { $0 + ($1.taskID == id ? $1.durationSeconds : 0) }
+        let spent = seconds / 60 + (seconds % 60 == 0 ? 0 : 1)
+        guard !isCompleted, !isDeleted, minutes > 0, minutes <= Self.maximumEstimatedMinutes - spent else {
+            throw TaskDatabaseError(operation: "Work left", message: "Enter positive minutes within the 3600-minute total.")
+        }
+        var updated = self
+        updated.estimatedMinutes = spent + minutes
+        if updated.estimatedMinutes != estimatedMinutes {
+            updated.plannedBlocks = scheduleParts
+        }
+        guard updated.hasValidSchedule else {
+            throw TaskDatabaseError(operation: "Work left", message: "The new estimate must cover all existing bookings.")
+        }
+        return updated
+    }
+}

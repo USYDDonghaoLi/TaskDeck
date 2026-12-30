@@ -354,7 +354,8 @@ final class FocusStore: ObservableObject {
     }
 
     @discardableResult
-    func finish(note: String = "", now: Date = Date(), switching: Bool = false) -> FocusSession? {
+    func finish(note: String = "", now: Date = Date(), switching: Bool = false,
+                remainingMinutes: Int? = nil) -> FocusSession? {
         guard let active else { return nil }
         let interruption = switching ? interruptedBlock(at: now) : nil
         var finalSessions = sessionsNeededToFinish(active, now: now)
@@ -367,7 +368,8 @@ final class FocusStore: ObservableObject {
             let changed = try database.finishFocus(
                 finalSessions,
                 matching: active,
-                note: cleanedNote.isEmpty ? nil : cleanedNote
+                note: cleanedNote.isEmpty ? nil : cleanedNote,
+                remainingMinutes: remainingMinutes
             )
             try load(from: database)
             persistenceError = nil

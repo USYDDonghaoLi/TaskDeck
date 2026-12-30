@@ -227,7 +227,7 @@ struct SmartSchedulePreview {
 
 struct BatchEdit {
     enum Action {
-        case reschedule(Date), direction(String), priority(TaskPriority)
+        case reschedule(Date), direction(String), priority(TaskPriority), remaining(Int)
     }
 
     let original: TaskDatabase.ScheduleState
@@ -281,6 +281,9 @@ struct BatchEdit {
                 item.direction = direction
             case .priority(let priority):
                 item.priority = priority
+            case .remaining(let minutes):
+                guard ids.count == 1 else { throw SmartScheduleError.invalidSelection }
+                item = try item.revisingRemainingMinutes(minutes, sessions: state.sessions)
             }
             if item != updated[index] {
                 edits.append(item)

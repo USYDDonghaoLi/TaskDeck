@@ -51,6 +51,10 @@ export function bindShell(root) {
 }
 
 const zh = {
+  "Finish focus and choose an open task before updating work left.": "请先结束专注，再选择未完成的任务更新剩余工时。",
+  "Enter positive minutes within the 3600-minute total.": "请输入正整数，总估时不能超过 3600 分钟。",
+  "The new estimate must cover all existing bookings.": "新总估时比已排时长短，请先调整计划。",
+  "Update work left separately from the plan time and total estimate.": "请将剩余工时与计划时间或总估时分开修改。",
   "+5m": "+5分",
   'Paste tasks': '批量添加',
   'Undo last batch': '撤销上一批',

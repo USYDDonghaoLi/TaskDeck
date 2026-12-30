@@ -484,10 +484,14 @@ final class TaskDatabase {
         _ sessions: [FocusSession],
         matching expected: ActiveFocus,
         note: String? = nil,
+        remainingMinutes: Int? = nil,
         reason: String = "focus-finish"
     ) throws -> Bool {
         try modify(reason: reason) { database in
             guard focusIdentityMatches(try readActiveFocus(database), expected) else { return false }
+            if remainingMinutes != nil, try readActiveFocus(database) != expected {
+                throw TaskDeckImportError.stalePreview
+            }
             let normalizedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
             let savedNote = normalizedNote.flatMap { $0.isEmpty ? nil : $0 }
             for (index, session) in sessions.enumerated() {
@@ -495,6 +499,15 @@ final class TaskDatabase {
                     ? session.withNote(savedNote)
                     : session
                 try insertFocusSession(value, in: database)
+            }
+            // Commit the final segment and its revised estimate in one transaction.
+            if let remainingMinutes {
+                var tasks = try readTasks(database)
+                guard let index = tasks.firstIndex(where: { $0.id == expected.taskID }) else {
+                    throw TaskDeckImportError.stalePreview
+                }
+                tasks[index] = try tasks[index].revisingRemainingMinutes(remainingMinutes, sessions: readFocusSessions(database))
+                try syncTasks(tasks, in: database, replacingAll: false)
             }
             if sessions.isEmpty, let savedNote {
                 try attachNoteToLatestSession(

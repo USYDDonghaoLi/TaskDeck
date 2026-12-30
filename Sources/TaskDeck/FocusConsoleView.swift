@@ -211,6 +211,50 @@ struct BlockStatus: View {
     }
 }
 
+struct RemainingMinutesField: View {
+    @EnvironmentObject private var language: LanguageStore
+    @Binding var value: String
+    let task: TaskItem
+    let seconds: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(language.text("还需（分钟）", "Work left (min)"))
+                TextField(language.text("暂不确定", "Unsure"), text: $value)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 110)
+                ForEach([15, 30], id: \.self) { minutes in
+                    Button("\(minutes)") { value = String(minutes) }
+                }
+            }
+            if seconds >= task.estimatedMinutes * 60 {
+                Text(language.text("已用完当前估时", "Current estimate reached"))
+                    .foregroundStyle(DeckTheme.warning)
+            }
+            if !value.isEmpty {
+                let spent = (seconds + 59) / 60
+                let total = spent + (Int(value).flatMap { (1...3600).contains($0) ? $0 : nil } ?? 0)
+                let booked = task.scheduleParts.reduce(0) { $0 + $1.minutes }
+                if total <= spent || total > 3600 {
+                    Text(language.text("请输入正整数，总估时不能超过 3600 分钟。", "Use whole minutes. The total must fit in 3600 min."))
+                        .foregroundStyle(DeckTheme.warning)
+                } else if total < booked {
+                    Text(language.text("新总估时比已排时长短，请先调整计划。", "The new total is below booked time. Adjust bookings first."))
+                        .foregroundStyle(DeckTheme.warning)
+                } else {
+                    Text(language.format("已记录时间向上取整至 %d 分钟 · 新总估时 %d 分钟", "Recorded time rounded up to %d min · new total %d min", spent, total))
+                    Text(task.recurrence == .none
+                         ? language.text("保留原计划和初始估时。", "Bookings and the original estimate stay intact.")
+                         : language.text("保留原计划。下次重复沿用新总估时。", "Bookings stay intact. The next repeat uses the new total."))
+                }
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 enum FocusFinishButtonVariant {
     case hud
     case console
@@ -233,6 +277,8 @@ struct FocusFinishButton: View {
     let variant: FocusFinishButtonVariant
     @State private var isPresented = false
     @State private var note = ""
+    @State private var remaining = ""
+    @State private var estimateFailed = false
 
     var body: some View {
         Button { isPresented.toggle() } label: {
@@ -247,6 +293,8 @@ struct FocusFinishButton: View {
         .onChange(of: focus.active?.taskID) { _ in
             isPresented = false
             note = ""
+            remaining = ""
+            estimateFailed = false
         }
     }
 
@@ -304,6 +352,18 @@ struct FocusFinishButton: View {
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(DeckTheme.border))
             }
 
+            if let active = focus.active, let task = store.pendingTasks.first(where: { $0.id == active.taskID }) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let live = active.runningSince.map { max(0, Int(context.date.timeIntervalSince($0))) } ?? 0
+                    RemainingMinutesField(value: $remaining, task: task, seconds: focus.seconds(for: task.id) + live)
+                }
+                if estimateFailed {
+                    Text(language.text("未结束专注。请检查估时和计划，或清空剩余时间后重试。",
+                                       "Focus remains active. Check bookings and estimate or clear work left to retry."))
+                        .foregroundStyle(DeckTheme.warning).font(.caption)
+                }
+            }
+
             VStack(spacing: 7) {
                 finishOption(
                     title: focus.activeBlock == nil ? language.text("仅结束专注", "Finish Focus Only")
@@ -320,7 +380,8 @@ struct FocusFinishButton: View {
                     detail: language.text("勾选任务并保留专注记录", "Complete the task and keep the focus history"),
                     symbol: "checkmark.circle.fill",
                     color: DeckTheme.lime,
-                    action: .complete
+                    action: .complete,
+                    isDisabled: !remaining.isEmpty
                 )
                 finishOption(
                     title: language.text("结束并切换到下一项", "Finish and Start Next"),
@@ -387,8 +448,14 @@ struct FocusFinishButton: View {
         guard let active = focus.active else { return }
         let currentTask = store.activeTasks.first { $0.id == active.taskID }
         let followingTask = nextTask
-        _ = focus.finish(note: note, switching: action == .next && followingTask != nil)
-        guard focus.active == nil else { return }
+        let minutes = remaining.isEmpty ? nil : Int(remaining)
+        guard remaining.isEmpty || (action != .complete && (1...3600).contains(minutes ?? 0)) else {
+            estimateFailed = true
+            return
+        }
+        _ = focus.finish(note: note, switching: action == .next && followingTask != nil, remainingMinutes: minutes)
+        guard focus.active == nil else { estimateFailed = true; return }
+        if minutes != nil { store.refreshFromDisk() }
 
         if action == .complete, let currentTask, !currentTask.isCompleted {
             let generatedTask = store.toggle(currentTask)

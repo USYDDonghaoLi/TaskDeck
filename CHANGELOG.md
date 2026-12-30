@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.23.0 (Build 65) - Revise work left without rewriting history
+
+Enter the minutes still needed when finishing focus, or choose Update work left from a Mac task menu or the Web editor. The new total adds whole minutes to recorded time rounded up. Original estimates, sessions and booked blocks stay intact. Use remaining-work scheduling to place the balance.
+
 ## 3.22.5 (Build 64) - Choose what a captured time means
 
 Try “Draft available tomorrow at 3pm”. Preview the earliest start before saving, change it to a booking or clear just the time. Past days, past plan time and past deadline describe different filters. Ambiguous timed deadlines stay in the title.

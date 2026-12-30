@@ -13,7 +13,7 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
-  parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
+  parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, reviseRemaining, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
 readLanguage();
@@ -731,6 +731,41 @@ async function extendBlockTimer() {
   };
 }
 
+function workLeftField(task) {
+  if (!task || task.completedAt || task.deletedAt) return '';
+  const recorded = state.deck.focusSessions.reduce((n,s) => n + (s.taskID === task.id ? s.durationSeconds : 0),0);
+  const live = state.deck.activeFocus?.taskID === task.id ? state.deck.activeFocus.runningSince : null;
+  const seconds = recorded + (live ? Math.max(0,Math.floor((Date.now()-Date.parse(live))/1000)) : 0);
+  const exhausted = seconds >= task.estimatedMinutes * 60;
+  return `<details data-work-left ${exhausted ? 'open' : ''}>
+    <summary>${tr('Work left','还需多久')}${exhausted ? tr(' · Current estimate reached',' · 已用完当前估时') : ''}</summary>
+    <label>${tr('Minutes still needed','剩余分钟')}<input name="remainingMinutes" type="number" min="1" max="3600" placeholder="${tr('Unsure','暂不确定')}"></label>
+    <div class="shortcuts">${[15,30].map(n=>`<button type="button" class="small" data-left="${n}">${minutes(n)}</button>`).join('')}</div>
+    <p>${tr('New total includes recorded time rounded up to full minutes. Bookings and the original estimate stay intact.',
+      '新总估时包含向上取整到分钟的已记录时间。保留原计划和初始估时。')}
+      ${task.recurrence === 'none' ? '' : tr('The next repeat uses the new total.', '下次重复沿用新总估时。')}</p>
+  </details>`;
+}
+
+function bindWorkLeft(form) {
+  const field = form.elements.remainingMinutes;
+  if (!field) return;
+  const complete = form.elements.complete;
+  const estimate = form.elements.estimatedMinutes;
+  const update = () => {
+    if (estimate) estimate.readOnly = field.value !== '';
+    if (complete) complete.disabled = field.value !== '';
+  };
+  if (complete) complete.addEventListener('change', () => {
+    form.querySelector('[data-work-left]').hidden = complete.checked;
+  });
+  field.addEventListener('input',update);
+  for (const button of form.querySelectorAll('[data-left]')) button.onclick = () => {
+    field.value = button.dataset.left;
+    update();
+  };
+}
+
 function finish(next='', slot=null) {
   const active=state.deck.activeFocus;
   if(!active) return;
@@ -738,6 +773,7 @@ function finish(next='', slot=null) {
   const block = matchingSlotGoal(state.deck, state.slotGoal)?.block;
   const form = dialog(block ? tr('Block focus','本段专注') : ui('Finish focus'),`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
     <label>${ui('Outcome')}<textarea name="note" placeholder="${ui('What did you get done?')}" rows="3"></textarea></label>
+    ${workLeftField(taskByID(active.taskID))}
     <label class="inline"><input type="checkbox" name="complete">${block ? tr('Complete entire task','完成整项任务') : ui('Complete this task')}</label>
     <label>${ui('Up next')}<select name="next">${option('',ui('Stop focusing'),next)}${taskOptions(others,next)}</select></label>`,ui('Finish'),async data=>{
     const success = await change((deck,copy)=>{
@@ -746,12 +782,14 @@ function finish(next='', slot=null) {
       if (chosen && !data.has('complete')) rememberBlock(copy, now);
       focusStop(deck,now,data.get('note'));
       if(data.has('complete')) complete(deck,copy,active.taskID);
+      else if (data.get('remainingMinutes')) reviseRemaining(deck,active.taskID,Number(data.get('remainingMinutes')));
       if (slot && chosen === next) copy.slotGoal = startSlotFocus(deck, chosen, slot, now);
       else if (chosen) focusStart(deck, chosen, now);
     });
     if (success && slot && data.get('next')) clearSlots();
     return success;
   });
+  bindWorkLeft(form);
   if (block) {
     const box = form.elements.complete;
     box.onchange = () => {
@@ -1414,6 +1452,7 @@ function editor(t) {
       <datalist id="directionOptions">${directions().map(name => `<option value="${esc(name)}"></option>`).join('')}</datalist>
       <label>${ui('Estimate (min)')}<input name="estimatedMinutes" type="number" min="1" max="3600" required value="${t?.estimatedMinutes ?? 25}"></label>
     </div>
+    ${t && t.id !== state.deck.activeFocus?.taskID ? workLeftField(t) : ''}
     ${t?.plannedBlocks?.length ? `<p class="late">${tr('Editing the start or estimate replaces this block schedule.','更改计划时间或估时会替换当前的分段计划。')}</p>` : ''}
     <div class="planFields">
       <label>${ui('Plan date')}<input type="date" name="day" max="9999-12-31"></label>
@@ -1481,6 +1520,10 @@ function editor(t) {
     if (dueAt && !unchanged && (dayKey(dueAt) !== day || localTime(dueAt) !== clock)) {
       throw new Error('Choose a valid local date and time.');
     }
+    const remaining = data.get('remainingMinutes');
+    if (remaining && (dueAt !== t.dueAt || Number(data.get('estimatedMinutes')) !== t.estimatedMinutes)) {
+      throw new Error('Update work left separately from the plan time and total estimate.');
+    }
     saveTask(deck, {
       id: t?.id, title: data.get('title'), direction: data.get('direction'), notes: data.get('notes'),
       estimatedMinutes: Number(data.get('estimatedMinutes')), priority: data.get('priority'), dueAt,
@@ -1491,8 +1534,10 @@ function editor(t) {
       recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks,
       onlyThis: data.get('moveScope') !== 'series'
     }, now, manualContext(data.has('approvePlan') ? reviewed : null));
+    if (remaining) reviseRemaining(deck,t.id,Number(remaining));
     if (data.has('keepSample')) keepSample(copy, t.id);
   }), trash);
+  bindWorkLeft(form);
   const fields = form.elements;
   const steps = form.querySelector('[data-steps]');
   function syncReminder() {

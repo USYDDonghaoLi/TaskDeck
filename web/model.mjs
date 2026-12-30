@@ -496,6 +496,24 @@ function lifetimeFocusByTask(sessions) {
   return seconds;
 }
 
+// Preserve occupied intervals, including an implicit single booking. The current
+// estimate uses whole minutes, so a partial minute of recorded work rounds up.
+export function reviseRemaining(deck, id, minutes) {
+  const task = findTask(deck, id);
+  check(!task.completedAt && !task.deletedAt && deck.activeFocus?.taskID !== id,
+    'Finish focus and choose an open task before updating work left.');
+  const seconds = lifetimeFocusByTask(deck.focusSessions).get(id) ?? 0;
+  const estimate = Math.ceil(seconds / 60) + minutes;
+  check(validEstimate(minutes) && validEstimate(estimate), 'Enter positive minutes within the 3600-minute total.');
+  if (estimate === task.estimatedMinutes) return task;
+  const plannedBlocks = scheduleParts(task);
+  check(plannedBlocks.reduce((total,part) => total + part.minutes, 0) <= estimate,
+    'The new estimate must cover all existing bookings.');
+  const schedule = readSchedule({...task,plannedBlocks}, null, task.dueAt, estimate);
+  Object.assign(task, schedule, {estimatedMinutes:estimate});
+  return task;
+}
+
 export function slotSuggestions(deck, minutes, now = new Date()) {
   if (!Number.isSafeInteger(minutes) || minutes <= 0) return [];
   const today = dayKey(now);

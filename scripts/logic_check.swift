@@ -50,6 +50,7 @@ struct LogicCheck {
         try checkSlotFocusGoal()
         try checkScheduledBlockFocus()
         try checkBlockBackup()
+        try checkRemainingEstimate()
         try checkSnapshotTimer()
         checkFocusBarPin()
         try checkFocusLifecycle()
@@ -2394,6 +2395,59 @@ struct LogicCheck {
         try store.restoreBackup(old, focusStore: focus)
         precondition(focus.activeBlock == nil && focus.portableGoalSeconds == nil)
         precondition(focus.goalSeconds(for: focus.active!) == 5400 && focus.elapsed(at: paused) == 600)
+    }
+
+    @MainActor
+    private static func checkRemainingEstimate() throws {
+        let root = temporaryRoot("TaskDeckRemaining")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let db = try TaskDatabase(url: url)
+        let calendar = DayStamp.gregorian(TimeZone(secondsFromGMT: 0)!)
+        let day = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_772_445_600))
+        func at(_ minutes: Int) -> Date { day.addingTimeInterval(Double(minutes * 60)) }
+        let task = TaskItem(direction: "Work", title: "Overrun", estimatedMinutes: 30, createdAt: day)
+        let booked = TaskItem(direction: "", title: "Locked", estimatedMinutes: 30, dueAt: at(840),
+                              createdAt: day, scheduleLocked: true)
+        try db.replaceTasks([task, booked])
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        precondition(focus.beginOrToggle(task, now: at(360)))
+        focus.pause(now: at(370))
+        focus.resume(now: at(380))
+        _ = focus.finish(note: "Continue", now: at(405), remainingMinutes: 20)
+        let state = try db.loadScheduleState()
+        let revised = state.tasks.first { $0.id == task.id }!
+        precondition(state.active == nil && state.sessions.count == 2 && focus.seconds(for: task.id) == 2100)
+        precondition(revised.estimatedMinutes == 55 && revised.originalEstimatedMinutes == 30)
+        let plan = try store.previewSchedule(ids: [task.id], day: day, startMinute: 540, endMinute: 720,
+                                             budgetMinutes: 90, now: at(480), options: ScheduleOptions(remaining: true))
+        precondition(plan.moves.first?.plannedBlocks.map(\.minutes) == [20])
+        let stale = try BatchEdit(state: state, ids: [task.id], action: .remaining(30), calendar: calendar)
+        precondition(focus.beginOrToggle(revised, now: at(410)))
+        _ = focus.finish(now: at(415))
+        let choices = SlotSuggestion.matches(tasks: [revised], sessions: focus.sessions, activeID: nil,
+                                             minutes: 15, now: at(480))
+        precondition(choices.first?.remainingSeconds == 900)
+        do {
+            try store.applyBatch(stale)
+            preconditionFailure("Replaced a more recent time entry")
+        } catch {}
+        let later = try db.loadScheduleState()
+        try store.applyBatch(BatchEdit(state: later, ids: [task.id], action: .remaining(30), calendar: calendar))
+        precondition(store.tasks.first { $0.id == task.id }?.estimatedMinutes == 70)
+        precondition(focus.beginOrToggle(booked, now: at(840)))
+        _ = focus.finish(now: at(841), remainingMinutes: 5)
+        let refused = try db.loadScheduleState()
+        precondition(refused.active != nil && refused.sessions == later.sessions && refused.tasks.contains(booked))
+        _ = focus.finish(now: at(841).addingTimeInterval(1), remainingMinutes: 40)
+        let saved = try db.loadScheduleState()
+        let locked = saved.tasks.first { $0.id == booked.id }!
+        precondition(locked.scheduleLocked && locked.scheduleParts == booked.scheduleParts)
+        precondition(locked.estimatedMinutes == 42 && locked.originalEstimatedMinutes == 30)
+        precondition(focus.seconds(for: booked.id) == 61)
+        let data = try store.previewImport(TaskStore(databaseURL: url).exportArchive(focusStore: focus))
+        precondition(data.after.tasks.contains(locked))
     }
 
     @MainActor
