@@ -24,6 +24,7 @@ struct LogicCheck {
         checkPlannerBlocks()
         try checkPlannerMoves()
         checkSmartScheduleSlots()
+        checkProjectedRepeats()
         try checkSplitSchedule()
         checkCalendarExchange()
         try checkSmartScheduleTransactions()
@@ -2842,5 +2843,34 @@ extension LogicCheck {
         let following = load(stamp(9))
         precondition(following.current == [b.id] && following.unfinished == [a.id, c.id])
         precondition(load(stamp(23)).picks.isEmpty)
+    }
+
+    private static func checkProjectedRepeats() {
+        let cal = DayStamp.gregorian(.gmt)
+        let now = ISO8601DateFormatter().date(from: "2027-03-01T08:00:00Z")!
+        let next = now.addingTimeInterval(86400)
+        var regular = TaskItem(direction: "", title: "Daily", estimatedMinutes: 60, dueAt: now.addingTimeInterval(3600), recurrence: .daily)
+        let task = TaskItem(direction: "", title: "Other", estimatedMinutes: 60)
+        func proposed(_ reserve: Bool) -> Date? {
+            SmartSchedule.preview(tasks: [regular,task], ids: [task.id], day: next, startMinute: 540,
+                                  endMinute: 660, now: now, calendar: cal,
+                                  options: ScheduleOptions(reserveRepeats: reserve)).first?.start
+        }
+        precondition(proposed(true) == next.addingTimeInterval(7200))
+        precondition(proposed(false) == next.addingTimeInterval(3600))
+        let own = SmartSchedule.preview(tasks:[regular], ids:[regular.id], day:next, startMinute:540,
+                                        endMinute:600, now:now, calendar:cal)
+        precondition(own.first?.start == next.addingTimeInterval(3600))
+        regular.priority = .urgent
+        regular.dueAt = now.addingTimeInterval(10800)
+        let moved = SmartSchedule.preview(tasks:[regular,task], ids:[regular.id,task.id], day:now, startMinute:540,
+                                          endMinute:600, now:now, calendar:cal, options: ScheduleOptions(days:2))
+        precondition(moved.first?.start == now.addingTimeInterval(3600) && moved.last?.start == nil)
+        regular.dueAt = now.addingTimeInterval(3600)
+        regular.recurrenceFromCompletion = true
+        precondition(proposed(true) == next.addingTimeInterval(3600))
+        regular.generatedNextTaskID = UUID()
+        let bounds = cal.dateInterval(of: .day,for: next)!
+        precondition(Planner.repeats([regular], in: bounds, now: now, calendar: cal).isEmpty)
     }
 }

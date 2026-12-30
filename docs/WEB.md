@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.11.0 (Build 44) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.12.0 (Build 45) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.12.0 · Preview upcoming repeats and reserve their time
+
+Dashed slots in Planner show projected repeats. Smart schedule reserves date-based repeats by default. Turn off Reserve future repeats to override. A completion-based estimate is informational only. Forecasts create no tasks, reminders or budget entries.
 
 ### 3.11.0 · Focus on individual time blocks and resume interrupted work
 

@@ -736,6 +736,30 @@ function nextOccurrence(task, now, skipping = false) {
   }
 }
 
+// Projections are ephemeral. Only the linked series tip may reserve time.
+export function repeatReservations(tasks, bounds, now = new Date()) {
+  const holds = [];
+  for (const task of tasks) {
+    if (!scheduled(task) || task.generatedNextTaskID || task.recurrence === 'none') continue;
+    const duration = task.estimatedMinutes * 60000;
+    const tentative = task.recurrenceFromCompletion;
+    // Jump to the window, then advance the recurrence's own local clock.
+    let after = Math.max(+now, Date.parse(task.dueAt), bounds.start - duration);
+    if (tentative) after = Math.max(+now, Date.parse(task.dueAt));
+    while (after < bounds.end) {
+      let next;
+      try { next = nextOccurrence(task,new Date(after)); }
+      catch { break; } // Past the last representable date or reminder.
+      const from = Date.parse(next.dueAt);
+      if (!(from > after) || from >= bounds.end) break;
+      if (from + duration > bounds.start) holds.push({id:task.id,title:task.title,from,to:from+duration,tentative});
+      if (tentative) break;
+      after = from;
+    }
+  }
+  return holds;
+}
+
 export function repeatPreview(fields) {
   if (!fields.dueAt || fields.recurrence === 'none') return [];
   const task = readTask({...fields,title:'Preview'}, new Date());
@@ -1283,7 +1307,7 @@ export function saveWorkspace(storage, key, expected, workspace, replacing = fal
 }
 
 export const scheduleDefaults = {
-  days:1, weekdaysOnly:false, lunch:false, lunchStart:720, lunchEnd:780,
+  days:1, reserveRepeats:true, weekdaysOnly:false, lunch:false, lunchStart:720, lunchEnd:780,
   remaining:false, split:false, minimum:15, maximum:120
 };
 
@@ -1366,6 +1390,8 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     }
   }
   const available = deck.tasks.filter(t => !t.completedAt && !t.deletedAt);
+  const reservations = task => options.reserveRepeats && slots.length && !task.recurrenceFromCompletion
+    ? repeatReservations([task], {start:slots[0].from,end:slots.at(-1).to},now) : [];
   const chosen = new Set(ids);
   const tasks = available.filter(t => chosen.has(t.id) && !t.scheduleLocked);
   check(tasks.length === chosen.size && !chosen.has(deck.activeFocus?.taskID),
@@ -1375,7 +1401,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     || compare(a.deadlineDay || 'z', b.deadlineDay || 'z')
     || compare(a.dueAt || 'z', b.dueAt || 'z') || compare(a.id,b.id));
   const seconds = options.remaining ? lifetimeFocusByTask(deck.focusSessions) : new Map();
-  const occupied = new Map(available.filter(t => t.dueAt).map(t => [t.id,scheduleParts(t).map(spanOf)]));
+  const occupied = new Map(available.filter(t => t.dueAt).map(t => [t.id,scheduleParts(t).map(spanOf).concat(reservations(t))]));
   const rows = tasks.map(task => ({task:structuredClone(task),start:null,plannedBlocks:[],fullyTracked:false}));
   // Keep every old booking until a complete replacement succeeds. Revisit
   // unplaced rows only when a later move freed a previous booking.
@@ -1390,8 +1416,15 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
       const parts = fitParts(minutes, slots, busy, options);
       if (!parts.length || spanOf(parts.at(-1)).to > 253402300800000) continue;
+      // A moved series must release its old predictions and protect its new ones.
+      const candidate = {...task,dueAt:parts[0].startAt};
+      if (task.dueAt && dayKey(task.dueAt) !== dayKey(candidate.dueAt)) delete candidate.recurrenceAnchorDay;
+      const projected = reservations(candidate);
+      const spans = parts.map(spanOf);
+      if (task.dueAt !== candidate.dueAt && projected.some(p =>
+        busy.some(b => b.from < p.to && p.from < b.to) || spans.some(b => b.from < p.to && p.from < b.to))) continue;
       if (task.dueAt && JSON.stringify(parts) !== JSON.stringify(scheduleParts(task))) released = true;
-      occupied.set(task.id, parts.map(spanOf));
+      occupied.set(task.id, spans.concat(projected));
       row.start = parts[0].startAt;
       if (parts.length !== 1 || minutes !== task.estimatedMinutes) row.plannedBlocks = parts;
     }

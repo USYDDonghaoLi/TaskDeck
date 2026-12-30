@@ -48,6 +48,7 @@ private struct PlannerDay: Identifiable {
     let date: Date
     let end: Date
     let blocks: [PlanBlock]
+    let repeats: [RepeatReservation]
     var id: Date { date }
     var minutes: Int { Int(end.timeIntervalSince(date) / 60) }
 
@@ -76,7 +77,8 @@ private struct PlannerRange {
             guard let interval = calendar.dateInterval(of: .day, for: day) else { return nil }
             return PlannerDay(
                 date: interval.start, end: interval.end,
-                blocks: Planner.blocks(tasks: tasks, on: day, calendar: calendar)
+                blocks: Planner.blocks(tasks: tasks, on: day, calendar: calendar),
+                repeats: Planner.repeats(tasks, in: interval, now: Date(), calendar: calendar)
             )
         }
         var seen: Set<UUID> = []
@@ -1044,13 +1046,14 @@ struct SmartScheduleView: View {
     @AppStorage("TaskDeck.lunch") private var lunch = false
     @AppStorage("TaskDeck.lunchStart") private var lunchStart = 720
     @AppStorage("TaskDeck.lunchEnd") private var lunchEnd = 780
+    @AppStorage("TaskDeck.reserveRepeats") private var reserveRepeats = true
     @AppStorage("TaskDeck.remaining") private var remaining = false
     @AppStorage("TaskDeck.split") private var split = false
     @AppStorage("TaskDeck.minimum") private var minimum = 15
     @AppStorage("TaskDeck.maximum") private var maximum = 120
     private var options: ScheduleOptions {
         ScheduleOptions(days: days, weekdaysOnly: weekdaysOnly, lunch: lunch, lunchStart: lunchStart, lunchEnd: lunchEnd,
-                        remaining: remaining, split: split, minimum: minimum, maximum: maximum)
+                        remaining: remaining, split: split, minimum: minimum, maximum: maximum, reserveRepeats: reserveRepeats)
     }
     @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
     @State private var day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
@@ -1154,6 +1157,10 @@ struct SmartScheduleView: View {
                 hourPicker($lunchStart, label: language.text("午休开始", "Lunch start"), lower: 0).disabled(!lunch)
                 Text("–").foregroundStyle(DeckTheme.muted)
                 hourPicker($lunchEnd, label: language.text("午休结束", "Lunch end"), lower: 15).disabled(!lunch)
+            }
+            HStack {
+                Toggle(language.text("预留未来重复时段", "Reserve future repeats"), isOn: $reserveRepeats)
+                Spacer()
             }
             HStack(spacing: 14) {
                 Toggle(language.text("仅排剩余工时", "Remaining time only"), isOn: $remaining)
@@ -1590,7 +1597,7 @@ private struct PlannerTimeline: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if range.planned.isEmpty && busy.isEmpty && selection == nil {
+        if range.planned.isEmpty && range.days.allSatisfy({ $0.repeats.isEmpty }) && busy.isEmpty && selection == nil {
             VStack(spacing: 8) {
                 Image(systemName: "calendar.badge.plus")
                     .font(.title2).foregroundStyle(DeckTheme.cyan)
@@ -1728,6 +1735,7 @@ private struct PlannerTimeline: View {
     private func dayContent(_ day: PlannerDay, width: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             busyBackground(day, width: width)
+            repeatBackground(day, width: width)
             ForEach(day.blocks, id: \.renderID) { block in
                 let lane = width / CGFloat(max(1, block.columnCount))
                 let blockWidth = max(1, lane - 3)
@@ -1773,6 +1781,26 @@ private struct PlannerTimeline: View {
             }
         }
         .frame(width: width, height: CGFloat(day.minutes), alignment: .topLeading)
+    }
+
+    private func repeatBackground(_ day: PlannerDay, width: CGFloat) -> some View {
+        ForEach(day.repeats) { hold in
+            let start = max(day.date,hold.start)
+            let end = min(hold.end,day.end)
+            let group = day.repeats.filter { $0.start < end && $0.end > start }
+            let lane = width / CGFloat(max(1,group.count))
+            let left = lane * CGFloat(group.firstIndex { $0.id == hold.id } ?? 0)
+            let tag = hold.task.recurrenceFromCompletion ? language.text("预估", "Estimate") : language.text("重复", "Repeat")
+            let label = tag + " · " + PlannerText.clock(start, calendar: calendar) + " " + hold.task.title
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(DeckTheme.cyan.opacity(0.65),style: StrokeStyle(lineWidth: 1,dash: [4,3]))
+                .overlay(alignment: .topLeading) {
+                    Text(label).font(.caption2).foregroundStyle(DeckTheme.cyan).lineLimit(1).padding(3)
+                }
+                .frame(width: max(1,lane-2),height: max(2,day.offset(end)-day.offset(start)))
+                .clipped().offset(x:left,y:day.offset(start)).allowsHitTesting(false)
+                .accessibilityLabel(label)
+        }
     }
 
     private func busyBackground(_ day: PlannerDay, width: CGFloat) -> some View {

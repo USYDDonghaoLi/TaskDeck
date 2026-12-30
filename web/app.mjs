@@ -1,4 +1,4 @@
-import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
@@ -1647,6 +1647,18 @@ function calendarPanel(context) {
   };
 }
 
+function repeatsLayer(bounds) {
+  const holds = repeatReservations(state.deck.tasks, bounds);
+  return holds.map(h => {
+    const from = Math.max(h.from,bounds.start), to = Math.min(h.to,bounds.end);
+    const top = plannerY(from - bounds.start), height = Math.max(3,plannerY(to - from));
+    const label = (h.tentative ? tr('Estimate','预估') : tr('Repeat','重复'))+' · '+plannerTime(from)+' '+h.title;
+    const group = holds.filter(p=>p.from<h.to && p.to>h.from);
+    const width = 100 / group.length, left = group.indexOf(h)*width;
+    return `<div class="plannerRepeat" style="top:${top}px;height:${height}px;left:${left}%;width:${width}%" aria-label="${esc(label)}">${esc(label)}</div>`;
+  }).join('');
+}
+
 function busyLayer(bounds) {
   return calendarBusy(calendarIntervals,bounds).map(({startAt,endAt}) => {
     const top = plannerY(Date.parse(startAt) - bounds.start);
@@ -1729,7 +1741,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
         .map(i => `<small style="top:${i * pixelsPerHour}px">${plannerTime(bounds.start + i * 3600000)}</small>`).join('');
       const line = day === today ? `<div class="plannerNow" style="top:${plannerY(now - bounds.start)}px"></div>` : '';
       return `<div class="plannerDay${day === today ? ' today' : ''}" data-lane="${day}" style="height:${hours * pixelsPerHour}px">
-        ${adjusted}${busyLayer(bounds)}${plannerLane(blocks, bounds)}${line}
+        ${adjusted}${busyLayer(bounds)}${repeatsLayer(bounds)}${plannerLane(blocks, bounds)}${line}
       </div>`;
     }).join('');
     timeline.innerHTML = `<div class="plannerCanvas" style="--days:${days.length};--hour:${pixelsPerHour}px;--grid-width:${days.length > 1 ? days.length * 115 + 52 : 0}px">
@@ -2363,6 +2375,7 @@ function openSmartPlan(preselected = []) {
       <label>${tr('Range','排期范围')}<select name="days">${Array.from({length:14}, (_,i) =>
         `<option value="${i+1}" ${i+1===prefs.days?'selected':''}>${i+1} ${tr(i?'days':'day','天')}</option>`).join('')}</select></label>
       ${toggle('weekdaysOnly',tr('Mon–Fri','仅周一至周五'))}
+      ${toggle('reserveRepeats',tr('Reserve future repeats','预留未来重复时段'))}
       ${toggle('remaining',tr('Remaining time only','仅排剩余工时'))}
       ${toggle('lunch',tr('Lunch','午休'))}
       <label>${tr('From','从')}<select name="lunchStart">${options(0,prefs.lunchStart)}</select></label>

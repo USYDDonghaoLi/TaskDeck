@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+重复时段在本机按需推算，只有实际生成的任务进入备份。
+
 切换任务时最多在本机保留 24 个中断段的任务标识、起点、时长与剩余秒数。备份仅带当前计时目标，不含中断列表。
 
 改期只使用已选择的日历或导入的忙碌时段。
@@ -83,6 +85,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Projected repeats are computed locally. Only real tasks appear in exports.
 
 Switching can keep up to 24 interrupted block references, start times, durations and remaining seconds locally. Backups include the current timer goal but not this list.
 

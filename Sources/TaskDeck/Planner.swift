@@ -27,7 +27,34 @@ struct PlanBlock: Identifiable, Equatable, Sendable {
     }
 }
 
+struct RepeatReservation: Identifiable {
+    let task: TaskItem
+    let start: Date
+    let end: Date
+    var id: String { "\(task.id)@\(start.timeIntervalSince1970)" }
+}
+
 enum Planner {
+    static func repeats(_ tasks: [TaskItem], in bounds: DateInterval, now: Date, calendar: Calendar) -> [RepeatReservation] {
+        var result = [RepeatReservation]()
+        for task in tasks where !task.isCompleted && !task.isDeleted && task.generatedNextTaskID == nil && task.recurrence != .none {
+            guard let due = task.dueAt else { continue }
+            let duration = Double(task.estimatedMinutes) * 60
+            var after = max(now,due)
+            if !task.recurrenceFromCompletion { after = max(after,bounds.start.addingTimeInterval(-duration)) }
+            while after < bounds.end, let next = task.nextOccurrence(after: after, calendar: calendar),
+                  next.dueAt > after, next.dueAt < bounds.end {
+                let end = next.dueAt.addingTimeInterval(duration)
+                if end > bounds.start {
+                    result.append(RepeatReservation(task: task,start: next.dueAt,end: end))
+                }
+                if task.recurrenceFromCompletion { break }
+                after = next.dueAt
+            }
+        }
+        return result
+    }
+
     private static let utc = DayStamp.gregorian(.gmt)
 
     static func days(containing date: Date, week: Bool, calendar: Calendar = .current) -> [Date] {
@@ -184,6 +211,7 @@ struct ScheduleOptions: Equatable, Sendable {
     var split = false
     var minimum = 15
     var maximum = 120
+    var reserveRepeats = true
     var busy: [DateInterval] = []
 
     var valid: Bool {
@@ -328,8 +356,16 @@ enum SmartSchedule {
         if options.remaining {
             for session in sessions { seconds[session.taskID, default: 0] += session.durationSeconds }
         }
+        func reservations(_ task: TaskItem) -> [ScheduledPart] {
+            guard options.reserveRepeats, !task.recurrenceFromCompletion, let first = slots.first,
+                  let last = slots.last else { return [] }
+            let bounds = DateInterval(start: first.start, end: last.end)
+            return Planner.repeats([task], in: bounds, now: now, calendar: local).map {
+                ScheduledPart(startAt: $0.start, minutes: task.estimatedMinutes)
+            }
+        }
         var occupied = [UUID: [ScheduledPart]]()
-        for task in open where task.dueAt != nil { occupied[task.id] = task.scheduleParts }
+        for task in open where task.dueAt != nil { occupied[task.id] = task.scheduleParts + reservations(task) }
         // Keep a failed task's old booking. Retry only unplaced tasks after earlier
         // reservations are released by later moves. Each success is reserved once.
         for _ in 0..<rows.count {
@@ -345,8 +381,15 @@ enum SmartSchedule {
                 let parts = fit(minutes: minutes, slots: slots, busy: busy, options: options)
                 guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
                       let last = parts.last, DayStamp.supportsPlan(last.end.addingTimeInterval(-1)) else { continue }
+                var candidate = task
+                candidate.dueAt = first.startAt
+                let projected = reservations(candidate)
+                if candidate.dueAt != task.dueAt && projected.contains(where: { hold in
+                    busy.contains { $0.start < hold.end && hold.startAt < $0.end } ||
+                    parts.contains { $0.startAt < hold.end && hold.startAt < $0.end }
+                }) { continue }
                 if task.dueAt != nil && parts != task.scheduleParts { released = true }
-                occupied[task.id] = parts
+                occupied[task.id] = parts + projected
                 rows[index].start = first.startAt
                 rows[index].plannedBlocks = parts.count == 1 && minutes == task.estimatedMinutes ? [] : parts
             }
