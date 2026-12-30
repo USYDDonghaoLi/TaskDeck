@@ -3,7 +3,7 @@ import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, seri
   decodeWorkspace, snapshotTiming, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
-  startBlockFocus, interruptedSeconds, rememberBlock, blockExtension,
+  startBlockFocus, interruptedSeconds, rememberBlock, reviewBlockExtension, runningGoalEnd,
   startSlotFocus, matchingSlotGoal, focusTimerTarget, createFocusDock, focusDockKey,
   weeklyPreferences, toggleWeeklyGoal, weeklyReview, previewWeekPlan, confirmWeekPlan, compareWeekPlan, removeSampleHistory,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
@@ -476,6 +476,7 @@ function installFocusDock() {
     bar.classList.toggle('expanded',open);
     bar.classList.toggle('paused',active && !session?.runningSince);
     panel.hidden = !open;
+    if (!open) dismissExtension();
     handle.hidden = open;
     handle.setAttribute('aria-expanded',String(open));
     // Remove task text even from the hidden subtree and accessible names.
@@ -520,6 +521,13 @@ function installFocusDock() {
   document.addEventListener('keydown', () => { pointer = false; }, true);
   bar.addEventListener('keydown', e => {
     if (panel.hidden) return;
+    if (e.key === 'Escape' && !$('#extensionReview').hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissExtension();
+      $('#dockExtend').focus({preventScroll:true});
+      return;
+    }
     if (e.key === 'Escape' && pin.getAttribute('aria-pressed') !== 'true') {
       e.preventDefault();
       e.stopPropagation();
@@ -552,6 +560,7 @@ function installFocusDock() {
 const focusDock = installFocusDock();
 
 function renderFocus() {
+  dismissExtension();
   const active=state.deck.activeFocus;
   const choices=openTasks();
   selected=active?.taskID || choices.find(t=>t.id===selected)?.id || tasksFor(state.deck,'today').find(t=>!t.completedAt)?.id || choices[0]?.id || '';
@@ -680,22 +689,45 @@ async function play(id, slot) {
   if (success && slot) clearSlots();
 }
 
+function dismissExtension() {
+  const review = $('#extensionReview');
+  if (review.hidden) return;
+  review.hidden = true;
+  review.replaceChildren();
+  focusDock.keyboard(false);
+}
+
 async function extendBlockTimer() {
-  const preview = blockExtension(state, calendarIntervals);
+  const preview = reviewBlockExtension(state, calendarIntervals);
   if (!preview) return;
-  const initial = state.slotGoal;
-  const apply = approved => change((deck, copy) => {
-    const extra = blockExtension(copy, calendarIntervals);
-    if (!extra || JSON.stringify(copy.slotGoal) !== JSON.stringify(initial) || (extra.busy && !approved)) {
+  const initial = JSON.stringify([state.deck.activeFocus,state.slotGoal]);
+  const signature = hit => hit && JSON.stringify([hit.source,hit.id,hit.title,hit.from,hit.to]);
+  const apply = limit => change((deck,copy) => {
+    const extra = reviewBlockExtension(copy,calendarIntervals);
+    if (!extra || JSON.stringify([deck.activeFocus,copy.slotGoal]) !== initial ||
+        signature(extra.conflict) !== signature(preview.conflict) || limit && !extra.conflict?.cap) {
       throw new Error('This task changed. Reopen Planner.');
     }
-    copy.slotGoal.seconds = extra.seconds;
+    copy.slotGoal.seconds = limit ? extra.conflict.cap : extra.seconds;
   });
   if (!preview.busy) return apply(false);
-  dialog(tr('Extend by 5 minutes?', '仍要加时 5 分钟？'),
-    `<p>${tr('The longer session overlaps calendar busy time. Your schedule stays unchanged.',
-      '加时后的专注时段与日历忙时重叠，原计划保持不变。')}</p>`,
-    tr('Extend anyway','仍要加时'), () => apply(true));
+  const hit = preview.conflict;
+  const name = hit.source === 'calendar' ? tr('Calendar busy','日历忙时')
+    : (hit.source === 'projection' ? tr('Projected repeat ','预计重复 ') : '') + hit.title;
+  const text = time(hit.from) + ' · ' + name + ' · ' + tr(hit.minutes + ' min overlap','重叠 ' + hit.minutes + ' 分钟');
+  const review = $('#extensionReview');
+  focusDock.keyboard(true);
+  review.hidden = false;
+  review.innerHTML = `<span>${esc(text)}</span><button type="button" class="secondary" data-decision="cancel">${ui('Cancel')}</button>
+    ${hit.cap ? `<button type="button" class="secondary" data-decision="limit">${tr('Until next','加到空档结束')}</button>` : ''}
+    <button type="button" class="primary" data-decision="approve">${tr('Extend anyway','仍要加时')}</button>`;
+  review.querySelector('button').focus({preventScroll:true});
+  for (const option of review.querySelectorAll('button')) option.onclick = () => {
+    const decision = option.dataset.decision;
+    dismissExtension();
+    $('#dockExtend').focus({preventScroll:true});
+    if (decision !== 'cancel') apply(decision === 'limit');
+  };
 }
 
 function finish(next='', slot=null) {
@@ -2477,7 +2509,7 @@ function openSmartPlan(preselected = []) {
     tr('Apply schedule','确认排期'), async () => {
       if (!proposal) return false;
       let undo;
-      const ok = await change(deck => { undo = applySmartPlan(deck,proposal,new Date(),calendarIntervals); });
+      const ok = await change((deck,copy) => { undo = applySmartPlan(deck,proposal,new Date(),calendarIntervals,runningGoalEnd(copy,clockMode,goal)); });
       if (ok) {
         scheduleUndo = undo;
         try { localStorage.setItem(key,JSON.stringify([proposal.startMinute,proposal.endMinute])); } catch { /* Session only. */ }
@@ -2513,7 +2545,7 @@ function openSmartPlan(preselected = []) {
     if (form.inert) return;
     form.inert = true;
     try {
-      if (await change(deck => undoSmartPlan(deck,scheduleUndo,new Date(),calendarIntervals))) {
+      if (await change((deck,copy) => undoSmartPlan(deck,scheduleUndo,new Date(),calendarIntervals,runningGoalEnd(copy,clockMode,goal)))) {
         scheduleUndo = null;
         modal.close();
         toast(tr('Schedule undone.','已撤销排期。'));
@@ -2526,7 +2558,7 @@ function openSmartPlan(preselected = []) {
   $('#previewAffected').onclick = () => {
     form.elements.protectDeadlines.checked = true;
     const ids = new Set(affectedBookings(state.deck,form.elements.day.value,new Date(),
-      {days:Number(form.elements.days.value),busy:calendarIntervals}));
+      {days:Number(form.elements.days.value),busy:calendarIntervals,focusUntil:runningGoalEnd(state,clockMode,goal)}));
     for (const field of form.querySelectorAll('[name=task]')) field.checked = !field.disabled && ids.has(field.value);
     refresh();
     if (!ids.size) output.textContent = tr('No movable future bookings with conflicts or late finishes in range.',
@@ -2562,6 +2594,7 @@ function openSmartPlan(preselected = []) {
       const options = Object.fromEntries(Object.entries(scheduleDefaults).map(([k,v]) =>
         [k, typeof v === 'boolean' ? form.elements[k].checked : Number(form.elements[k].value)]));
       options.busy = structuredClone(calendarIntervals);
+      options.focusUntil = runningGoalEnd(state,clockMode,goal);
       const rows = smartPreview(state.deck,ids,day,startMinute,endMinute,new Date(),options);
       const moves = rows.filter(scheduleMoves);
       const changed = new Map(moves.map(r => [r.task.id,{...r.task,dueAt:r.start,plannedBlocks:r.plannedBlocks}]));

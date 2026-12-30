@@ -2290,6 +2290,46 @@ struct LogicCheck {
         precondition(next.startBlock(draft, part: last, now: at(86400)))
         precondition(next.portableGoalSeconds == 5400 && next.activeBlock?.number == 2)
         _ = next.finish(now: at(86460))
+
+        // The local booking is just as binding as a calendar event. A temporary
+        // reservation affects the solver without changing either original task.
+        let zone = DayStamp.gregorian(.current)
+        let nine = zone.startOfDay(for: at(86400 * 3)).addingTimeInterval(9 * 3600)
+        func slot(_ minutes: Int) -> Date { nine.addingTimeInterval(Double(minutes * 60)) }
+        let work = TaskItem(direction: "", title: "Build", estimatedMinutes: 60, dueAt: nine, createdAt: nine)
+        var meeting = TaskItem(direction: "", title: "Sync", estimatedMinutes: 15, dueAt: slot(60), createdAt: nine, scheduleLocked: true)
+        let follow = TaskItem(direction: "", title: "Review", estimatedMinutes: 30)
+        try db.replaceTasks([work, meeting, follow], reason: "extension-test")
+        let timer = open()
+        precondition(timer.startBlock(work, part: work.scheduleParts[0], now: nine))
+        let review = timer.extensionWarning(at: slot(58), busy: [])
+        precondition(review?.source == .task(meeting) && review?.overlapMinutes == 5 && review?.cappedSeconds == nil)
+        precondition(!timer.extendBlock(at: slot(58), busy: []))
+        precondition(timer.runningGoalEnd == slot(60))
+        precondition(timer.extendBlock(at: slot(58), busy: [], approved: true))
+        precondition(timer.runningGoalEnd == slot(65))
+        func suggestion() -> Date? {
+            SmartSchedule.preview(tasks: [work, follow], ids: [follow.id], day: nine, startMinute: 540, endMinute: 720,
+                                  now: slot(58), calendar: zone, options: ScheduleOptions(focusUntil: timer.runningGoalEnd)).first?.start
+        }
+        precondition(suggestion() == slot(75))
+        timer.pause(now: slot(58))
+        precondition(timer.runningGoalEnd == nil && suggestion() == slot(60))
+        timer.resume(now: slot(59))
+        precondition(timer.runningGoalEnd == slot(66))
+        _ = timer.finish(now: slot(60))
+        precondition(timer.runningGoalEnd == nil)
+        meeting.dueAt = slot(62)
+        try db.replaceTasks([work, meeting, follow], reason: "extension-cap-test")
+        let capped = open()
+        precondition(capped.startBlock(work, part: work.scheduleParts[0], now: nine))
+        let nextMeeting = capped.extensionWarning(at: slot(58), busy: [])
+        precondition(nextMeeting?.overlapMinutes == 3 && nextMeeting?.cappedSeconds == 62 * 60)
+        precondition(capped.extendBlock(at: slot(58), busy: [], cap: nextMeeting?.cappedSeconds))
+        precondition(capped.runningGoalEnd == slot(62))
+        _ = capped.finish(now: slot(59))
+        let untouched = try db.loadTasks()
+        precondition(untouched.contains(work) && untouched.contains(meeting))
     }
 
     @MainActor

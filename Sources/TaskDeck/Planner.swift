@@ -254,6 +254,12 @@ struct ScheduleOptions: Equatable, Sendable {
     var reserveRepeats = true
     var protectDeadlines = false
     var busy: [DateInterval] = []
+    var focusUntil: Date?
+
+    func occupied(at now: Date) -> [DateInterval] {
+        guard let focusUntil, focusUntil > now else { return busy }
+        return busy + [DateInterval(start: now, end: focusUntil)]
+    }
 
     var valid: Bool {
         (1...14).contains(days) && (!lunch || SmartSchedule.validHours(start: lunchStart, end: lunchEnd))
@@ -388,7 +394,7 @@ enum SmartSchedule {
         let open = tasks.filter { !$0.isDeleted && !$0.isCompleted && $0.dueAt != nil }
         let holds = Planner.repeats(open, in: bounds, now: now, calendar: local)
             .filter { !$0.task.recurrenceFromCompletion }.map { DateInterval(start: $0.start, end: $0.end) }
-        let busy = options.busy + holds
+        let busy = options.occupied(at: now) + holds
         var safe = options
         safe.protectDeadlines = true
         // Sweep once. At each overlap the earlier intervals are already marked,
@@ -427,7 +433,7 @@ enum SmartSchedule {
               day.timeIntervalSince1970.isFinite else { return rows }
         let local = DayStamp.gregorian(calendar.timeZone)
         var slots = [DateInterval]()
-        var blocked = options.busy
+        var blocked = options.occupied(at: now)
         // Walk civil dates, not 24-hour offsets. Never cross a break or a local day boundary.
         for offset in 0..<options.days {
             guard let target = local.date(byAdding: .day, value: offset, to: local.startOfDay(for: day)),

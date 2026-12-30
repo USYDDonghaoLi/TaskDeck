@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.17.0 updates · Review focus extensions against upcoming plans
+
+When extending a timer, check the next conflict and choose to stop at the gap boundary. Automatic planning avoids the running countdown until paused or finished.
+
 ## 3.16.4 updates · Keep distinct tasks with matching titles in batch previews
 
 Batch entry keeps tasks with matching titles and different details selected. Exact matches with open tasks are skipped by default. Review the selection before adding.
@@ -321,6 +325,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.16.4 (Build 53).
+The current version is TaskDeck 3.17.0 (Build 54).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

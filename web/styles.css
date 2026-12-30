@@ -45,6 +45,12 @@ h3{font-size:11px;color:var(--muter);font-weight:600;text-transform:uppercase;le
 #focusDock.paused{--dock-tone:var(--muted)}
 #focusDock.overtime{--dock-tone:var(--warning)}
 #focusDock.expanded{width:min(500px,calc(100% - 16px));background:var(--panel)}
+#focusDock.expanded:has(#extensionReview:not([hidden])){overflow:visible}
+#extensionReview{position:absolute;inset:100% 0 auto;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;
+  padding:6px;gap:6px;color:var(--warning);font-size:12px;background:var(--panel);border:1px solid var(--line);
+  border-radius:10px;box-shadow:0 8px 24px #0005}
+#extensionReview span{flex:1 0 140px;overflow-wrap:anywhere;padding:0 4px}
+#extensionReview button{min-height:36px;padding:0 7px;font-size:12px}
 #focusDock button{touch-action:manipulation}
 #focusDock button:focus-visible{outline-offset:-3px}
 #focusHandle{width:100%;height:100%;gap:7px;color:var(--dock-tone)}

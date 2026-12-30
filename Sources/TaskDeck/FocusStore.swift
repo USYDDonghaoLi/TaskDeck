@@ -97,6 +97,20 @@ final class FocusStore: ObservableObject {
         return true
     }
 
+    // A timer hold is transient. An elapsed goal contributes no time to the solver.
+    var runningGoalEnd: Date? {
+        guard let active, let start = active.runningSince else { return nil }
+        return start.addingTimeInterval(Double(goalSeconds(for: active)) - active.accumulatedSeconds)
+    }
+
+    struct ExtensionWarning: Equatable {
+        enum Source: Equatable { case task(TaskItem), projection(TaskItem), calendar, unavailable }
+        let source: Source
+        let start: Date?
+        let overlapMinutes: Int
+        let cappedSeconds: Int?
+    }
+
     // An overrun gets five real minutes from now. Paused sessions stay paused.
     func blockExtension(at now: Date) -> (target: Int, span: DateInterval)? {
         guard activeBlock != nil, let active else { return nil }
@@ -105,15 +119,48 @@ final class FocusStore: ObservableObject {
         guard spent.isFinite, spent >= 0, spent <= Double(ceiling - 300) else { return nil }
         let target = max(Int(spent), goalSeconds(for: active)) + 300
         guard target <= ceiling else { return nil }
-        return (target, DateInterval(start: now, duration: Double(target - Int(spent))))
+        return (target, DateInterval(start: now, duration: Double(target) - spent))
+    }
+
+    func extensionWarning(at now: Date, busy: [DateInterval]?) -> ExtensionWarning? {
+        guard let extra = blockExtension(at: now), let active, let block = activeBlock else { return nil }
+        guard let busy, let tasks = try? database?.loadTasks() else {
+            return ExtensionWarning(source: .unavailable, start: nil, overlapMinutes: 0, cappedSeconds: nil)
+        }
+        var first: ExtensionWarning?
+        func consider(_ start: Date, _ end: Date, _ source: ExtensionWarning.Source) {
+            let overlap = min(end, extra.span.end).timeIntervalSince(max(now, start))
+            guard overlap > 0, start < (first?.start ?? .distantFuture) else { return }
+            let cap = Int(floor(elapsed(at: now) + start.timeIntervalSince(now)))
+            let canCap = start > now && cap > goalSeconds(for: active) && cap < extra.target
+                && cap > Int(elapsed(at: now))
+            first = ExtensionWarning(source: source, start: start, overlapMinutes: Int(ceil(overlap / 60)),
+                                     cappedSeconds: canCap ? cap : nil)
+        }
+        for task in tasks where !task.isDeleted && !task.isCompleted {
+            for part in task.scheduleParts where task.id != active.taskID || part != block.part {
+                consider(part.startAt, part.end, .task(task))
+            }
+        }
+        for hold in Planner.repeats(tasks, in: extra.span, now: now, calendar: calendar)
+            where !hold.task.recurrenceFromCompletion {
+            consider(hold.start, hold.end, .projection(hold.task))
+        }
+        for event in busy { consider(event.start, event.end, .calendar) }
+        return first
     }
 
     @discardableResult
-    func extendBlock(at now: Date, busy: [DateInterval]?, approved: Bool = false) -> Bool {
+    func extendBlock(at now: Date, busy: [DateInterval]?, approved: Bool = false, cap: Int? = nil) -> Bool {
         guard var goal = slotGoal, let extra = blockExtension(at: now) else { return false }
-        let conflict = busy?.contains { $0.start < extra.span.end && extra.span.start < $0.end } ?? true
-        guard approved || !conflict else { return false }
-        goal.seconds = extra.target
+        let conflict = extensionWarning(at: now, busy: busy)
+        if let cap {
+            guard cap == conflict?.cappedSeconds else { return false }
+            goal.seconds = cap
+        } else {
+            guard approved || conflict == nil else { return false }
+            goal.seconds = extra.target
+        }
         setGoal(goal)
         return true
     }

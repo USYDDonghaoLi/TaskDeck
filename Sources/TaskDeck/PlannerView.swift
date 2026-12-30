@@ -1493,6 +1493,7 @@ struct SmartScheduleView: View {
             let state = try store.batchState()
             var candidateOptions = options
             candidateOptions.busy = try calendarBusy()
+            candidateOptions.focusUntil = focus.runningGoalEnd
             let affected = SmartSchedule.affected(tasks: state.tasks, activeID: state.active?.taskID, day: day,
                                                    now: Date(), calendar: calendar, options: candidateOptions)
             query = ""
@@ -1513,6 +1514,7 @@ struct SmartScheduleView: View {
             previewBusy = try calendarBusy()
             var applied = options
             applied.busy = previewBusy
+            applied.focusUntil = focus.runningGoalEnd
             preview = try store.previewSchedule(ids: ids, day: day, startMinute: start, endMinute: end, budgetMinutes: budget, options: applied)
             message = ""
         } catch { showError(error) }
@@ -1521,7 +1523,7 @@ struct SmartScheduleView: View {
     private func apply(_ plan: SmartSchedulePreview) {
         do {
             guard try calendarBusy() == previewBusy else { throw SmartScheduleError.stale }
-            try store.applySchedule(plan, currentBusy: previewBusy)
+            try store.applySchedule(plan, currentBusy: previewBusy, focusUntil: focus.runningGoalEnd)
             didApply(plan.day)
             finish(language.format("已移动 %d 项任务。", "Moved %d tasks.", plan.moves.count))
         } catch { showError(error) }
@@ -1534,7 +1536,7 @@ struct SmartScheduleView: View {
                 guard let current = availability.intervals(in: range, fresh: true) else { throw CalendarError.unavailable }
                 busy = current
             }
-            try store.undoSchedule(currentBusy: busy)
+            try store.undoSchedule(currentBusy: busy, focusUntil: focus.runningGoalEnd)
             finish(language.text("已恢复上次排期前的时间。", "Restored the previous schedule."))
         } catch { showError(error) }
     }

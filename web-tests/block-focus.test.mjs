@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   newDeck, saveTask, startBlockFocus, focusStart, focusPause, focusStop, elapsed, matchingSlotGoal,
   focusTimerTarget, serializeDeck, decodeWorkspace, encodeWorkspace, blockExtension, rememberBlock,
-  interruptedSeconds, previewWorkspaceImport
+  interruptedSeconds, previewWorkspaceImport, reviewBlockExtension, runningGoalEnd, smartPreview,
+  affectedBookings, applySmartPlan, undoSmartPlan
 } from '../web/model.mjs';
 
 const at = sec => new Date(Date.UTC(2027,2,1,1) + sec * 1000);
@@ -89,4 +90,65 @@ test('invalid indices, changed schedules and paused timers cannot be displaced b
   const original=structuredClone(ws);
   assert.throws(()=>startBlockFocus(ws,task,0,at(300)),/Finish the current timer/);
   assert.deepEqual(ws,original);
+});
+
+test('extension previews the first local or calendar collision and caps only real extra time', () => {
+  const ws = setup();
+  const [task] = ws.deck.tasks;
+  startBlockFocus(ws,task,0,at(0));
+  const next = saveTask(ws.deck,{title:'Next',estimatedMinutes:30,scheduleLocked:true,dueAt:at(1800)},at(-10));
+  const review = () => reviewBlockExtension(ws,[],at(1680)).conflict;
+  assert.equal(review().title,'Next');
+  assert.equal(review().minutes,5);
+  assert.equal(review().cap,undefined);
+  assert.equal(blockExtension(ws,[],at(1680)).busy,true);
+  next.dueAt = stamp(1920);
+  assert.equal(review().cap,1920);
+  assert.equal(review().minutes,3);
+  const sooner = reviewBlockExtension(ws,[{startAt:stamp(1860),endAt:stamp(1920)}],at(1680));
+  assert.equal(sooner.conflict.source,'calendar');
+  assert.equal(sooner.conflict.cap,1860);
+  assert.equal(sooner.conflict.minutes,1);
+  next.dueAt = stamp(2100);
+  assert.equal(review(),undefined);
+  next.completedAt = stamp(1400);
+  next.dueAt = stamp(1800);
+  assert.equal(review(),undefined);
+  task.plannedBlocks[1].startAt = stamp(1800);
+  assert.equal(review().id,task.id);
+});
+
+test('a live extended block holds its actual end and releases the extra time on pause or stop', () => {
+  const date = minute => new Date(2027,2,1,9,minute);
+  const deck = newDeck(), ws = {deck,samples:[]};
+  const work = saveTask(deck,{title:'Build',estimatedMinutes:60,dueAt:date(0)},date(-1));
+  const follow = saveTask(deck,{title:'Follow',estimatedMinutes:30},date(-1));
+  const original = structuredClone(work);
+  startBlockFocus(ws,work,0,date(0));
+  const now = date(58), day = '2027-03-01';
+  function propose() {
+    const options = {focusUntil:runningGoalEnd(ws),protectDeadlines:true};
+    const rows = smartPreview(deck,[follow.id],day,540,720,now,options);
+    return {rows,options,day,startMinute:540,endMinute:720};
+  }
+  const before = propose();
+  assert.equal(Date.parse(before.rows[0].start), +date(60));
+  ws.slotGoal.seconds = blockExtension(ws,[],now).seconds;
+  assert.equal(runningGoalEnd(ws), +date(65));
+  assert.throws(()=>applySmartPlan(deck,before,now,[],runningGoalEnd(ws)),/Availability/);
+  const after = propose();
+  assert.equal(Date.parse(after.rows[0].start), +date(75));
+  const undo = applySmartPlan(deck,after,now,[],runningGoalEnd(ws));
+  assert.throws(()=>undoSmartPlan(deck,undo,now,[],+date(70)), /timer/);
+  undoSmartPlan(deck,undo,now,[],runningGoalEnd(ws));
+  follow.dueAt = date(60).toISOString().replace('.000Z','Z');
+  assert.deepEqual(affectedBookings(deck,day,now,{focusUntil:runningGoalEnd(ws)}),[follow.id]);
+  focusPause(deck,now);
+  assert.equal(runningGoalEnd(ws),undefined);
+  assert.equal(Date.parse(propose().rows[0].start),+date(60));
+  focusStart(deck,work.id,date(59));
+  assert.equal(runningGoalEnd(ws), +date(66));
+  focusStop(deck,date(60));
+  assert.equal(runningGoalEnd(ws),undefined);
+  assert.deepEqual(work,original);
 });

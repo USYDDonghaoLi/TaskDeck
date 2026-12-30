@@ -187,6 +187,7 @@ struct SmartSchedulePreview {
     let placements: [SmartPlacement]
     fileprivate let guardedRange: DateInterval?
     fileprivate let busy: [DateInterval]
+    fileprivate let focusUntil: Date?
     let budget: DailyPlan
     let otherDays: [(date: Date, plan: DailyPlan)]
 
@@ -607,7 +608,7 @@ final class TaskStore: ObservableObject {
             range = DateInterval(start: start, end: end)
         }
         return SmartSchedulePreview(original: state, timeZoneID: local.timeZone.identifier, day: day,
-                                    placements: placements, guardedRange: range, busy: options.busy,
+                                    placements: placements, guardedRange: range, busy: options.busy, focusUntil: options.focusUntil,
                                     budget: budget, otherDays: otherDays)
     }
 
@@ -633,7 +634,9 @@ final class TaskStore: ObservableObject {
         TaskDeckShared.notifyDataChanged()
     }
 
-    func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date(), currentBusy: [DateInterval] = []) throws {
+    func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date(), currentBusy: [DateInterval] = [],
+                       focusUntil: Date? = nil) throws {
+        guard preview.focusUntil == focusUntil else { throw SmartScheduleError.stale }
         let moved = preview.movedTasks
         if preview.guardedRange != nil {
             guard currentBusy == preview.busy, preview.moves.allSatisfy({ row in
@@ -651,8 +654,8 @@ final class TaskStore: ObservableObject {
         lastSchedule = preview
     }
 
-    func undoSchedule(now: Date = Date(), currentBusy: [DateInterval] = []) throws {
-        guard let preview = lastSchedule else { throw SmartScheduleError.cannotUndo }
+    func undoSchedule(now: Date = Date(), currentBusy: [DateInterval] = [], focusUntil: Date? = nil) throws {
+        guard let preview = lastSchedule, preview.focusUntil == focusUntil else { throw SmartScheduleError.cannotUndo }
         if preview.guardedRange != nil {
             guard currentBusy == preview.busy, preview.timeZoneID == calendar.timeZone.identifier,
                   preview.moves.allSatisfy({ row in

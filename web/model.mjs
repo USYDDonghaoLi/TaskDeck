@@ -1067,16 +1067,48 @@ export function startBlockFocus(workspace, expected, index, now = new Date()) {
     || row.startAt !== startAt || row.minutes !== minutes);
 }
 
-export function blockExtension(workspace, intervals, now = new Date()) {
+export function runningGoalEnd(workspace, mode = 'task', fixedMinutes = 25) {
+  const {deck,slotGoal} = workspace;
+  const active = deck.activeFocus;
+  if (!active?.runningSince) return;
+  const estimate = deck.tasks.find(t => t.id === active.taskID)?.estimatedMinutes ?? active.estimatedMinutes;
+  const {limit,countdown} = focusTimerTarget(deck,slotGoal,mode,fixedMinutes,estimate);
+  if (countdown) return Date.parse(active.runningSince) + (limit - active.accumulatedSeconds) * 1000;
+}
+
+export function reviewBlockExtension(workspace, intervals, now = new Date()) {
   const goal = matchingSlotGoal(workspace.deck, workspace.slotGoal);
   if (!goal?.block) return;
   const spent = elapsed(workspace.deck, now);
   const seconds = Math.max(spent, goal.seconds) + 300;
   if (seconds > 3600 * 60) return;
   const start = Math.floor(+now / 1000) * 1000;
-  const busy = intervals.some(row => Date.parse(row.startAt) < start + (seconds-spent) * 1000
-    && start < Date.parse(row.endAt));
-  return {seconds, busy};
+  const end = start + (seconds-spent) * 1000;
+  let conflict;
+  function consider(from,to,source,id,title) {
+    const overlap = Math.min(to,end) - Math.max(from,start);
+    if (!(overlap > 0) || conflict && conflict.from <= from) return;
+    const cap = spent + Math.floor((from-start)/1000);
+    conflict = {source,id,title,from,to,minutes:Math.ceil(overlap / 60000),
+      cap:cap > Math.max(goal.seconds,spent) && cap < seconds ? cap : undefined};
+  }
+  for (const task of workspace.deck.tasks.filter(scheduled)) {
+    for (const part of scheduleParts(task)) {
+      if (task.id === goal.taskID && part.startAt === goal.block.startAt && part.minutes === goal.block.minutes) continue;
+      const {from,to} = spanOf(part);
+      consider(from,to,'task',task.id,task.title);
+    }
+  }
+  for (const hold of repeatReservations(workspace.deck.tasks,{start,end},now)) {
+    if (!hold.tentative) consider(hold.from,hold.to,'projection',hold.id,hold.title);
+  }
+  for (const row of intervals) consider(Date.parse(row.startAt),Date.parse(row.endAt),'calendar');
+  return {seconds,busy:!!conflict,conflict};
+}
+
+export function blockExtension(workspace, intervals, now = new Date()) {
+  const review = reviewBlockExtension(workspace, intervals, now);
+  return review && {seconds:review.seconds,busy:review.busy};
 }
 
 export function startSlotFocus(deck, id, minutes, now = new Date()) {
@@ -1463,6 +1495,7 @@ export function affectedBookings(deck, day, now = new Date(), options = {}) {
   const end = +plusDays(day,days);
   const open = deck.tasks.filter(scheduled);
   const busy = (options.busy ?? []).map(b => ({from:Date.parse(b.startAt),to:Date.parse(b.endAt)}));
+  if (options.focusUntil > +now) busy.push({from:+now,to:options.focusUntil});
   busy.push(...repeatReservations(open,{start,end},now).filter(h => !h.tentative));
   const spans = [], eligible = new Set(), affected = new Set();
   for (const task of open) {
@@ -1500,6 +1533,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
   const slots = [];
   const blocked = (options.busy ?? []).map(b => ({from:Date.parse(b.startAt), to:Date.parse(b.endAt)}))
     .filter(b => b.from < b.to);
+  if (options.focusUntil > +now) blocked.push({from:+now,to:options.focusUntil});
   let target = day;
   for (let offset = 0; offset < days; offset++, target = dayKey(plusDays(target,1))) {
     const bounds = plannerBounds(target);
@@ -1649,9 +1683,9 @@ export function scheduleContext(deck) {
   return JSON.stringify([deck.tasks,deck.focusSessions,deck.activeFocus,new Intl.DateTimeFormat().resolvedOptions().timeZone]);
 }
 
-export function applySmartPlan(deck, proposal, now = new Date(), currentBusy = proposal.options?.busy ?? []) {
+export function applySmartPlan(deck, proposal, now = new Date(), currentBusy = proposal.options?.busy ?? [], focusUntil) {
   const {day, startMinute, endMinute, rows, options} = proposal;
-  check((proposal.context == null || proposal.context === scheduleContext(deck)) &&
+  check(options?.focusUntil === focusUntil && (proposal.context == null || proposal.context === scheduleContext(deck)) &&
     JSON.stringify(options?.busy ?? []) === JSON.stringify(currentBusy), 'Availability changed. Preview the plan again.');
   const current = smartPreview(deck, rows.map(r => r.task.id), day, startMinute, endMinute, now, options);
   check(JSON.stringify(rows) === JSON.stringify(current), 'Availability changed. Preview the plan again.');
@@ -1666,14 +1700,14 @@ export function applySmartPlan(deck, proposal, now = new Date(), currentBusy = p
   }
   const undo = items.map((item,i) => ({task:structuredClone(item.task), before:item.before,
     anchor:item.anchor, beforeBlocks:structuredClone(item.beforeBlocks), conflicts:previous[i]}));
-  if (options?.protectDeadlines) undo[0].guard = {context:scheduleContext(deck),busy:structuredClone(currentBusy)};
+  if (options?.protectDeadlines) undo[0].guard = {context:scheduleContext(deck),busy:structuredClone(currentBusy),focusUntil};
   return undo;
 }
 
-export function undoSmartPlan(deck, undo, now = new Date(), currentBusy = []) {
+export function undoSmartPlan(deck, undo, now = new Date(), currentBusy = [], focusUntil) {
   check(undo?.length, 'No plan to undo.');
   const guard = undo[0].guard;
-  if (guard) check(guard.context === scheduleContext(deck) && JSON.stringify(guard.busy) === JSON.stringify(currentBusy)
+  if (guard) check(guard.focusUntil === focusUntil && guard.context === scheduleContext(deck) && JSON.stringify(guard.busy) === JSON.stringify(currentBusy)
     && undo.every(item => Date.parse(item.task.dueAt) > +now && (!item.before || Date.parse(item.before) > +now)),
     'The schedule, timer or calendar changed, or a booking started.');
   const ids = new Set(undo.map(item => item.task.id));

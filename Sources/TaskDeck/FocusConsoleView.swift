@@ -105,36 +105,74 @@ struct FocusConsoleView: View {
 struct BlockExtensionButton: View {
     @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var language: LanguageStore
-    @State private var confirm = false
-    @State private var warning = ""
-    @State private var approvedSession: ActiveFocus?
+    @State private var warning: FocusStore.ExtensionWarning?
+    @State private var reviewed: ActiveFocus?
+    @State private var previousTarget: Int?
+    @State private var showing = false
 
     var body: some View {
-        Button("+5m") {
-            let now = Date()
-            guard let extra = focus.blockExtension(at: now) else { return }
-            let busy = CalendarAvailability.shared.intervals(in: extra.span, fresh: true)
-            if !focus.extendBlock(at: now, busy: busy) {
-                approvedSession = focus.active
-                warning = busy == nil
-                    ? language.text("无法读取所选日历。", "Selected calendars unavailable.")
-                    : language.text("加时后的专注时段与日历忙时重叠。", "The longer session overlaps calendar busy time.")
-                confirm = true
+        Button("+5m") { extend() }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .foregroundStyle(DeckTheme.cyan)
+            .frame(width: 40, height: 30)
+            .background(DeckTheme.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            .help(language.text("本段加时 5 分钟，保留原计划", "Extend this block by 5 minutes without moving the plan"))
+            .disabled(focus.blockExtension(at: Date()) == nil)
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                if let warning {
+                    HStack(spacing: 8) {
+                        Text(summary(warning)).font(.callout).lineLimit(2).frame(maxWidth: 245)
+                        Button(language.text("取消", "Cancel")) { showing = false }.keyboardShortcut(.cancelAction)
+                        if warning.cappedSeconds != nil {
+                            Button(language.text("加到空档结束", "Until next")) { extend(limit: true) }
+                        }
+                        Button(language.text("仍要加时", "Extend anyway")) { extend(approved: true) }
+                    }
+                    .padding(10)
+                }
             }
+    }
+
+    private func summary(_ warning: FocusStore.ExtensionWarning) -> String {
+        let name: String
+        switch warning.source {
+        case .task(let task): name = task.title
+        case .projection(let task): name = language.text("预计重复 ", "Projected repeat ") + task.title
+        case .calendar: name = language.text("日历忙时", "Calendar busy")
+        case .unavailable: return language.text("无法读取当前安排。", "Availability unavailable.")
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-        .foregroundStyle(DeckTheme.cyan)
-        .frame(width: 40, height: 30)
-        .background(DeckTheme.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-        .help(language.text("本段加时 5 分钟，保留原计划", "Extend this block by 5 minutes without moving the plan"))
-        .disabled(focus.blockExtension(at: Date()) == nil)
-        .alert(language.text("仍要加时 5 分钟？", "Extend by 5 minutes?"), isPresented: $confirm) {
-            Button(language.text("仍要加时", "Extend anyway")) {
-                if approvedSession == focus.active { focus.extendBlock(at: Date(), busy: nil, approved: true) }
+        let time = warning.start?.formatted(date: .omitted, time: .shortened) ?? ""
+        return time + " · " + name + " · " + language.format("重叠 %d 分钟", "%d min overlap", warning.overlapMinutes)
+    }
+
+    private func extend(approved: Bool = false, limit: Bool = false) {
+        let now = Date()
+        guard let extra = focus.blockExtension(at: now) else { showing = false; return }
+        let bounds = DateInterval(start: Calendar.current.startOfDay(for: now), end: extra.span.end)
+        let busy = CalendarAvailability.shared.intervals(in: bounds, fresh: true)
+        let next = focus.extensionWarning(at: now, busy: busy)
+        if approved || limit {
+            guard reviewed == focus.active, previousTarget == focus.portableGoalSeconds else {
+                showing = false
+                return
             }
-            Button(language.text("取消", "Cancel"), role: .cancel) {}
-        } message: { Text(warning) }
+            guard let next, let warning, warning.source == next.source, warning.start == next.start,
+                  !limit || next.cappedSeconds != nil else {
+                warning = next
+                showing = next != nil
+                return
+            }
+        } else if let next {
+            reviewed = focus.active
+            previousTarget = focus.portableGoalSeconds
+            warning = next
+            showing = true
+            return
+        }
+        if focus.extendBlock(at: now, busy: busy, approved: approved, cap: limit ? next?.cappedSeconds : nil) {
+            showing = false
+        }
     }
 }
 
