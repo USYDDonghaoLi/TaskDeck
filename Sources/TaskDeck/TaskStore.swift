@@ -282,6 +282,8 @@ final class TaskStore: ObservableObject {
     @Published private(set) var persistenceError: String?
     @Published private(set) var lastDeletedTask: TaskItem?
     @Published private var lastSchedule: SmartSchedulePreview?
+    @Published private var captureReceipt: (tasks: [TaskItem], workspace: String?)?
+    var undoCaptureCount: Int { captureReceipt?.tasks.count ?? 0 }
 
     var canUndoSchedule: Bool { lastSchedule != nil }
     var scheduleUndoRange: DateInterval? { lastSchedule?.guardedRange }
@@ -383,14 +385,16 @@ final class TaskStore: ObservableObject {
         for filter: TaskFilter,
         direction: String? = nil,
         searchText: String = "",
+        limitToList: Bool = false,
         priorityFilter: TaskPriorityFilter = .all,
         dateFilter: TaskDateFilter = .all,
         reference: Date = Date()
     ) -> [TaskItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = query.isEmpty ? items(in: filter, reference: reference) : activeTasks
+        let globalSearch = !query.isEmpty && !limitToList
+        let base = globalSearch ? activeTasks : items(in: filter, reference: reference)
         return base
-            .filter { !query.isEmpty || direction == nil || $0.normalizedDirection == direction }
+            .filter { globalSearch || direction == nil || $0.normalizedDirection == direction }
             .filter { task in
                 guard !query.isEmpty else { return true }
                 return task.title.localizedCaseInsensitiveContains(query)
@@ -935,6 +939,7 @@ final class TaskStore: ObservableObject {
         try database.restoreBackup(at: backup.url)
         focusStore.clearRecordUndo()
         lastSchedule = nil
+        captureReceipt = nil
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
@@ -962,6 +967,7 @@ final class TaskStore: ObservableObject {
         if preview.isMerge && preview.before == preview.after { return }
         focusStore.clearRecordUndo()
         lastSchedule = nil
+        captureReceipt = nil
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
@@ -1065,9 +1071,11 @@ struct SavedTaskView: Identifiable, Codable, Equatable {
     let query: String
     let priority: TaskPriorityFilter
     let date: TaskDateFilter
+    // A missing scope in legacy preferences means global search.
+    let limitToList: Bool?
 
     init(name: String, list: TaskFilter, direction: String?, query: String,
-         priority: TaskPriorityFilter, date: TaskDateFilter) {
+         priority: TaskPriorityFilter, date: TaskDateFilter, limitToList: Bool = false) {
         self.id = UUID()
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.list = list
@@ -1075,6 +1083,7 @@ struct SavedTaskView: Identifiable, Codable, Equatable {
         self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         self.priority = priority
         self.date = date
+        self.limitToList = limitToList ? true : nil
     }
 
     static func read(_ data: Data) -> [SavedTaskView]? {
@@ -1262,5 +1271,83 @@ extension QuickEntry {
             if result.count == 20 { break }
         }
         return result
+    }
+}
+
+struct CapturePreview {
+    struct Row: Identifiable {
+        var id: UUID { task.id }
+        let task: TaskItem
+        let duplicate: Bool
+    }
+    let original: TaskDatabase.ScheduleState
+    let rows: [Row]
+    let usesTemplate: Bool
+
+    enum Issue: Error { case invalidLines, changed }
+
+    init(state: TaskDatabase.ScheduleState, text: String, direction: String = "",
+         templateID: UUID? = nil, now: Date = Date(), calendar: Calendar = .current) throws {
+        original = state
+        usesTemplate = templateID != nil
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+        func key(_ title: String) -> String {
+            title.trimmingCharacters(in: trim).lowercased().precomposedStringWithCanonicalMapping
+        }
+        var titles = Set(state.tasks.filter { !$0.isDeleted }.map { key($0.title) })
+        if let id = templateID {
+            guard let source = state.tasks.first(where: { $0.id == id && !$0.isDeleted }) else { throw Issue.changed }
+            let name = text.trimmingCharacters(in: trim)
+            guard !name.contains(where: { $0.isNewline }) else { throw Issue.invalidLines }
+            let steps = source.subtasks.enumerated().map { offset, step in
+                Subtask(title: step.title, position: offset, createdAt: now)
+            }
+            let task = TaskItem(direction: source.direction, title: name.isEmpty ? source.title : name,
+                                notes: source.notes, estimatedMinutes: source.estimatedMinutes,
+                                priority: source.priority, createdAt: now, subtasks: steps)
+            guard TaskItem.hasTitle(task.title) else { throw Issue.invalidLines }
+            rows = [Row(task: task, duplicate: titles.contains(key(task.title)))]
+            return
+        }
+        let lines = text.split(whereSeparator: { $0.isNewline }).map { $0.trimmingCharacters(in: trim) }.filter { !$0.isEmpty }
+        guard (1...100).contains(lines.count), lines.allSatisfy({ $0.utf16.count <= 1024 }) else { throw Issue.invalidLines }
+        rows = try lines.map { line in
+            let item = QuickEntry.parse(line, now: now, calendar: calendar)
+            guard TaskItem.hasTitle(item.title) else { throw Issue.invalidLines }
+            let task = TaskItem(direction: item.direction ?? direction, title: item.title,
+                                estimatedMinutes: item.estimatedMinutes ?? 25, priority: item.priority ?? .normal,
+                                dueAt: item.dueAt, reminderEnabled: item.reminderAt != nil, recurrence: item.recurrence,
+                                createdAt: now, deadlineDay: item.deadlineDay, reminderAt: item.reminderAt)
+            return Row(task: task, duplicate: !titles.insert(key(task.title)).inserted)
+        }
+    }
+}
+
+extension TaskStore {
+    @discardableResult
+    func applyCapture(_ preview: CapturePreview, ids: Set<UUID>) throws -> Int {
+        guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
+        let added = preview.rows.filter { ids.contains($0.id) }.map(\.task)
+        guard !added.isEmpty, added.count == ids.count else { throw CapturePreview.Issue.changed }
+        tasks = try database.commitCapture(added, workspace: preview.original.workspace, expected: preview.original.tasks)
+        captureReceipt = (tasks.filter { ids.contains($0.id) }, preview.original.workspace)
+        notifyCaptureChange()
+        return ids.count
+    }
+
+    func undoCapture(now: Date = Date()) throws {
+        guard let database, !loadFailed, let receipt = captureReceipt else { throw CapturePreview.Issue.changed }
+        tasks = try database.commitCapture(receipt.tasks, workspace: receipt.workspace, undoAt: now)
+        captureReceipt = nil
+        notifyCaptureChange()
+    }
+
+    private func notifyCaptureChange() {
+        persistenceError = nil
+        lastSchedule = nil
+        #if !TASKDECK_LOCAL_WIDGET
+        WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+        #endif
+        TaskDeckShared.notifyDataChanged()
     }
 }

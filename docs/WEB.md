@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.14.0 (Build 47) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.15.0 (Build 48) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.15.0 · Scope search and preview a pasted task list
+
+Switch between local and global search and save the scope with a view. Paste up to 100 lines, review each match and skip probable duplicates. Reuse a checklist from a task. On Mac use Shift-Command-B. On the web paste into Quick add. Undo moves the last unchanged batch to Trash in this session.
 
 ### 3.14.0 · Combine independent edits during file review
 

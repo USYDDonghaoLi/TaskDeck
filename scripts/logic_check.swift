@@ -39,6 +39,7 @@ struct LogicCheck {
         try checkEstimateMigration()
         try checkEstimateAndTimingArchive()
         try checkSubtasksSearchAndFilters()
+        try checkCaptureAndSearchScope()
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
         try checkScheduledBlockFocus()
@@ -2956,5 +2957,70 @@ extension LogicCheck {
         regular.generatedNextTaskID = UUID()
         let bounds = cal.dateInterval(of: .day,for: next)!
         precondition(Planner.repeats([regular], in: bounds, now: now, calendar: cal).isEmpty)
+    }
+}
+
+extension LogicCheck {
+    @MainActor
+    private static func checkCaptureAndSearchScope() throws {
+        let root = temporaryRoot("TaskDeckCapture")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("capture.sqlite3")
+        let calendar = DayStamp.gregorian(.gmt)
+        let now = ISO8601DateFormatter().date(from: "2027-01-15T08:00:00Z")!
+        let db = try TaskDatabase(url: url)
+        let a = TaskItem(direction: "Work", title: "Refund", estimatedMinutes: 20, createdAt: now)
+        let b = TaskItem(direction: "Home", title: "Trip", notes: "Costs", estimatedMinutes: 40,
+                         priority: .important, dueAt: now, reminderEnabled: true, recurrence: .weekly,
+                         createdAt: now, subtasks: [Subtask(title: "Refund packing", createdAt: now, completedAt: now)])
+        try db.replaceTasks([a,b])
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let all = store.tasks(for: .inbox, direction: "Work", searchText: "refund", reference: now)
+        let local = store.tasks(for: .inbox, direction: "Work", searchText: "refund", limitToList: true, reference: now)
+        precondition(Set(all.map(\.id)) == [a.id,b.id] && local.map(\.id) == [a.id])
+        let old = SavedTaskView(name: "Old", list: .inbox, direction: "Work", query: "refund", priority: .all, date: .all)
+        let scoped = SavedTaskView(name: "Scoped", list: .inbox, direction: "Work", query: "refund",
+                                   priority: .all, date: .all, limitToList: true)
+        let restored = SavedTaskView.read(try JSONEncoder().encode([old,scoped]))
+        precondition(restored?.first?.limitToList == nil && restored?.last?.limitToList == true)
+        func plan(_ text: String, template: UUID? = nil) throws -> CapturePreview {
+            try CapturePreview(state: store.batchState(), text: text, direction: "Work",
+                               templateID: template, now: now, calendar: calendar)
+        }
+        let draft = try plan("Refund\r\nTomorrow at 3pm Review 1h\n\nReview\nOutline")
+        precondition(draft.rows.map(\.duplicate) == [true,false,true,false])
+        let review = draft.rows[1].task
+        precondition(review.estimatedMinutes == 60 && review.direction == "Work" && review.dueAt != nil)
+        let ids: Set<UUID> = [review.id, draft.rows[3].id]
+        try store.applyCapture(draft, ids: ids)
+        precondition(store.undoCaptureCount == 2 && store.activeTasks.count == 4)
+        precondition((try? store.applyCapture(draft, ids: ids)) == nil)
+        let unrelated = TaskItem(direction: "Other", title: "Other", estimatedMinutes: 10, createdAt: now)
+        try db.mutateTasks(reason: "other") { $0.append(unrelated); return true }
+        try store.undoCapture(now: now)
+        precondition(store.activeTasks.count == 3 && store.undoCaptureCount == 0)
+        precondition(store.tasks.filter { ids.contains($0.id) }.allSatisfy(\.isDeleted))
+        precondition((try? plan(String(repeating: "Line\n", count: 101))) == nil)
+        let copy = try plan("New trip", template: b.id)
+        let copied = copy.rows[0].task
+        precondition(copied.title == "New trip" && copied.notes == "Costs" && copied.priority == .important)
+        precondition(copied.dueAt == nil && copied.recurrence == .none && !copied.reminderEnabled)
+        precondition(!copied.subtasks[0].isCompleted && copied.subtasks[0].id != b.subtasks[0].id)
+        try store.applyCapture(copy, ids: [copied.id])
+        let focus = FocusStore(databaseURL: url)
+        precondition(focus.switchTo(copied, now: now))
+        precondition((try? store.undoCapture(now: now)) == nil)
+        focus.finish(now: now.addingTimeInterval(60))
+        precondition((try? store.undoCapture(now: now.addingTimeInterval(61))) == nil)
+        let fresh = try plan("One\nTwo")
+        let added = Set(fresh.rows.map(\.id))
+        try store.applyCapture(fresh, ids: added)
+        try db.mutateTasks(reason: "changed") {
+            $0[$0.firstIndex(where: { $0.id == fresh.rows[0].id })!].notes = "Edited"
+            return true
+        }
+        precondition((try? store.undoCapture(now: now)) == nil)
+        let latest = try db.loadTasks()
+        precondition(latest.filter { added.contains($0.id) && !$0.isDeleted }.count == 2)
     }
 }

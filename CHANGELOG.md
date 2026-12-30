@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.15.0 (Build 48) - Scope search and preview a pasted task list
+
+Switch between local and global search and save the scope with a view. Paste up to 100 lines, review each match and skip probable duplicates. Reuse a checklist from a task. On Mac use Shift-Command-B. On the web paste into Quick add. Undo moves the last unchanged batch to Trash in this session.
+
 ## 3.14.0 (Build 47) - Combine independent edits during file review
 
 Choose the source of the title, direction, notes, priority and checklist separately. Keep timing, estimates, completion and repeat settings together. Resolve deletion, identity differences and focus history as whole records. No timestamps are used to guess intent.

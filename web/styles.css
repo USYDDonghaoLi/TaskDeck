@@ -771,3 +771,13 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
 @media(max-width:720px){#weeklyReview{grid-template-columns:minmax(0,1fr)}}
 
 .plannerRepeat{position:absolute;box-sizing:border-box;border:1px dashed var(--accent);background:rgba(82,210,201,.06);color:var(--accent);font-size:11px;padding:2px 4px;pointer-events:none;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;border-radius:4px}
+#searchScope,#captureActions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+#searchScope button,#captureActions button{max-width:100%;white-space:normal;overflow-wrap:anywhere;padding:6px 9px;min-height:33px;gap:6px;border:1px solid var(--line);border-radius:6px;color:var(--muted)}
+#searchScope [aria-pressed=true],#captureActions button:hover{color:var(--accent);border-color:#326862;background:var(--tint)}
+#captureInput,#captureRows label>span{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#captureRows label>span{gap:4px;min-width:0;overflow-wrap:anywhere;color:var(--muted)}
+#captureRows strong{color:var(--text)}
+#captureRows .isLate{color:var(--warning)}
+#captureRows{max-height:min(50dvh,440px)}
+#captureInput select{max-width:100%}
+#captureInput label{grid-template-columns:minmax(0,1fr)}

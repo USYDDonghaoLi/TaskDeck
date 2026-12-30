@@ -1451,3 +1451,41 @@ final class TaskDatabase {
         return formatter
     }()
 }
+
+extension TaskDatabase {
+    // Validate and change the entire group while holding one write lock. A later
+    // edit or timer on any member protects every item from partial undo.
+    func commitCapture(_ items: [TaskItem], workspace: String?, expected: [TaskItem]? = nil,
+                       undoAt: Date? = nil) throws -> [TaskItem] {
+        try requireWritable()
+        return try modify(reason: nil) { database in
+            let state = try readScheduleState(database)
+            let ids = Set(items.map(\.id))
+            let stale = TaskDatabaseError(operation: "Capture", message: "The preview or original batch changed")
+            guard workspace == state.workspace, !items.isEmpty, ids.count == items.count,
+                  items.allSatisfy({ !$0.isCompleted && !$0.isDeleted && $0.hasValidSchedule }) else {
+                throw stale
+            }
+            var tasks = state.tasks
+            if let undoAt {
+                let originals = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+                guard tasks.filter({ ids.contains($0.id) }).count == items.count,
+                      state.active.map({ !ids.contains($0.taskID) }) ?? true,
+                      !state.sessions.contains(where: { ids.contains($0.taskID) }) else {
+                    throw stale
+                }
+                for index in tasks.indices where ids.contains(tasks[index].id) {
+                    guard originals[tasks[index].id] == tasks[index] else { throw stale }
+                    tasks[index].deletedAt = undoAt
+                }
+            } else {
+                guard expected == tasks, tasks.allSatisfy({ !ids.contains($0.id) }) else { throw stale }
+                tasks.append(contentsOf: items)
+            }
+            let backup = try backupUnderWriteLock(reason: undoAt == nil ? "capture-list" : "undo-capture-list")
+            try validateDatabase(at: backup)
+            try syncTasks(tasks, in: database, replacingAll: false)
+            return try readTasks(database)
+        }
+    }
+}

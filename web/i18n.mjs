@@ -52,6 +52,13 @@ export function bindShell(root) {
 
 const zh = {
   "+5m": "+5分",
+  'Paste tasks': '批量添加',
+  'Undo last batch': '撤销上一批',
+  'Use 1–100 lines of up to 1024 characters each.': '请填写 1 至 100 行任务，每行最多 1024 个字符。',
+  'Task list changed. Review the lines again.': '任务列表已变化，请重新预览。',
+  'Review your selection before adding tasks.': '请先检查所选条目。',
+  'Nothing removed. Check the batch for changes or focus records.': '整批保留。请检查任务是否已变更或有计时记录。',
+  'Choose an available task to copy.': '请选择可用的任务进行复制。',
   "Focus bar": "专注悬浮栏",
   "Show focus bar": "展开专注悬浮栏",
   "Go to focus timer": "前往专注计时器",

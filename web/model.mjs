@@ -375,6 +375,7 @@ export function parseSavedViews(raw) {
     check(saved && ['name','view','direction','query','priority','date','sort'].every(key => typeof saved[key] === 'string')
         && /[^\s\u0085\u200B]/u.test(saved.name) && Array.from(saved.name).length <= 48
         && ['today','inbox','overdue','tomorrow','week','all','completed','trash'].includes(saved.view)
+        && (!Object.hasOwn(saved, 'limitToList') || typeof saved.limitToList === 'boolean')
         && ['default','due','estimate','newest'].includes(saved.sort)
         && Object.hasOwn(priorityFilters, saved.priority) && Object.hasOwn(dateFilters, saved.date),
       'Invalid saved view. Use a name of 1–48 visible characters.');
@@ -383,6 +384,15 @@ export function parseSavedViews(raw) {
     names.add(key);
   }
   return views;
+}
+
+export function searchTasks(deck, {view, direction, query, limitToList}, now = new Date()) {
+  const needle = query.trim().toLowerCase();
+  const base = needle && !limitToList ? deck.tasks.filter(task => !task.deletedAt)
+    : tasksFor(deck,view,now).filter(task => !direction || task.direction === direction);
+  return !needle ? base : base.filter(task =>
+    [task.title, task.notes, task.direction, ...task.subtasks.map(step => step.title)]
+      .some(value => value.toLowerCase().includes(needle)));
 }
 
 export function tasksFor(deck, view, now = new Date()) {
@@ -2383,4 +2393,56 @@ export async function updateSharedFile(handle, expected, data, isCurrent) {
     }
     throw error;
   }
+}
+
+// Create previews in isolation. Only selected rows are inserted, in one workspace change.
+export function previewCapture(deck, raw, {templateID, direction = '', now = new Date()} = {}) {
+  const key = title => title.trim().toLowerCase().normalize('NFC');
+  const existing = new Set(deck.tasks.filter(task => !task.deletedAt).map(task => key(task.title)));
+  const row = fields => {
+    const task = prepareTask(deck, fields, now, null);
+    const duplicate = existing.has(key(task.title));
+    existing.add(key(task.title));
+    return {task, duplicate};
+  };
+  const original = JSON.stringify(deck.tasks);
+  if (templateID) {
+    const source = deck.tasks.find(task => task.id === templateID && !task.deletedAt);
+    check(source && !/[\r\n\u0085\u2028\u2029]/u.test(raw), 'Choose an available task to copy.');
+    const task = {title:raw.trim() || source.title, notes:source.notes, direction:source.direction,
+      estimatedMinutes:source.estimatedMinutes, priority:source.priority, subtasks:source.subtasks.map(s=>s.title)};
+    return {original, rows:[row(task)], usesTemplate:true};
+  }
+  const lines = raw.split(/[\r\n\u0085\u2028\u2029]/u).map(line=>line.trim()).filter(Boolean);
+  check(lines.length && lines.length <= 100 && lines.every(line=>line.length <= 1024),
+    'Use 1–100 lines of up to 1024 characters each.');
+  const rows = lines.map(line => {
+    const parsed = parseQuickEntry(line,now);
+    return row({title:parsed.title, direction:parsed.direction ?? direction, priority:parsed.priority ?? 'normal',
+      dueAt:parsed.dueAt ?? null, deadlineDay:parsed.deadlineDay ?? null, estimatedMinutes:parsed.estimatedMinutes ?? 25,
+      reminderEnabled:!!parsed.reminderAt, reminderAt:parsed.reminderAt ?? null, recurrence:parsed.recurrence ?? 'none'});
+  });
+  return {original, rows, usesTemplate:false};
+}
+
+export function applyCapture(deck, preview, selected) {
+  check(preview.original === JSON.stringify(deck.tasks),'Task list changed. Review the lines again.');
+  const ids = new Set(selected);
+  const tasks = preview.rows.map(row=>row.task).filter(task=>ids.has(task.id));
+  check(tasks.length && tasks.length === ids.size && ids.size === selected.length &&
+    deck.tasks.every(task=>!ids.has(task.id)), 'Review your selection before adding tasks.');
+  deck.tasks.push(...structuredClone(tasks));
+  return structuredClone(tasks);
+}
+
+export function undoCapture(deck, receipt, now = new Date()) {
+  const stale = 'Nothing removed. Check the batch for changes or focus records.';
+  check(receipt?.length,stale);
+  const originals = new Map(receipt.map(task=>[task.id,task]));
+  const members = deck.tasks.filter(task=>originals.has(task.id));
+  check(members.length === receipt.length && originals.size === members.length &&
+    members.every(task=>!task.deletedAt && JSON.stringify(task) === JSON.stringify(originals.get(task.id))) &&
+    !originals.has(deck.activeFocus?.taskID) && !deck.focusSessions.some(record=>originals.has(record.taskID)), stale);
+  const timestamp = iso(now);
+  for (const task of members) task.deletedAt = timestamp;
 }

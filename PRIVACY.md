@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+批量录入在设备内解析，搜索范围存入本地视图。
+
 字段比较在本机进行，不上传文件或变更历史。
 
 排期对照和撤销检查仅使用本地任务、计时记录和已载入的日历忙时。
@@ -89,6 +91,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Pasted lists are parsed locally. Saved views retain the selected search scope on this device.
 
 Field comparisons stay on this device. No uploads or remote change log.
 

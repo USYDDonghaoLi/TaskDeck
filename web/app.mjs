@@ -12,6 +12,7 @@ import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, seri
   visibleStart, displayMinutes, deadlineReference, lastOccupiedDay,
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
+  previewCapture, applyCapture, undoCapture, searchTasks,
   parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
@@ -148,7 +149,8 @@ try {
 }
 let view = 'today', direction = '', sort = 'default', selected = '', today = dayKey();
 const viewsKey = 'taskdeck.savedViews.v1';
-let priorityFilter = 'all', dateFilter = 'all';
+let priorityFilter = 'all', dateFilter = 'all', limitToList = false;
+let captureReceipt = null;
 let slotMinutes = null;
 let scheduleUndo = null;
 let recordUndo = null;
@@ -192,7 +194,10 @@ async function change(mutate, replacing = false) {
         throw new Error(modal.open ? draftWarning : 'Workspace changed. Review the latest tasks and try again.');
       }
     } else state = copy;
-    if (replacing) reminderCheckpoint = [];
+    if (replacing) {
+      reminderCheckpoint = [];
+      captureReceipt = null;
+    }
     remindersSuspended = false;
     render();
     return true;
@@ -206,6 +211,8 @@ function refreshWorkspace() {
     const update = workspaceUpdate(localStorage, storageKey, saved, modal.open);
     if (!update) return;
     const {latest, deferred} = update;
+    captureReceipt = null;
+    $('#undoCapture').hidden = true;
     clearRecordUndo();
     if (deferred) {
       pendingRefresh = true;
@@ -353,10 +360,15 @@ function renderList() {
   $('#title').textContent = q?ui('Search results'):direction||ui(labels[view]);
   $('#date').textContent = fmt(new Date(),{weekday:'long',month:'long',day:'numeric'});
   $('#plan').hidden = !!q || !!direction || view!=='today';
-  const matches = q ? state.deck.tasks.filter(t=>!t.deletedAt &&
-    [t.title,t.notes,t.direction,...t.subtasks.map(s=>s.title)].some(s=>s.toLowerCase().includes(q))) :
-    tasksFor(state.deck,view).filter(t=>!direction||t.direction===direction);
   const now = new Date();
+  const matches = searchTasks(state.deck,{query:q, view, direction, limitToList},now);
+  $('#searchScope').hidden = !q;
+  $('#globalScope').textContent = tr('Everywhere','全局');
+  $('#limitedScope').textContent = tr('Within ', '仅限 ') + (direction || ui(labels[view]));
+  $('#globalScope').setAttribute('aria-pressed',String(!limitToList));
+  $('#limitedScope').setAttribute('aria-pressed',String(limitToList));
+  $('#undoCapture').hidden = !captureReceipt;
+  $('#captureActions').hidden = locked;
   const tasks = matches.filter(t=>matchesTaskFilters(t, priorityFilter, dateFilter, now));
   const applied = [priorityFilter !== 'all' && ui(priorityFilters[priorityFilter]), dateFilter !== 'all' && ui(dateFilters[dateFilter])].filter(Boolean);
   $('#clearFilters').hidden = !applied.length;
@@ -899,10 +911,14 @@ function filterEditor() {
     if (localStorage.getItem(viewsKey) !== original) throw new Error('Views changed elsewhere. Close and reopen Filters.');
     localStorage.setItem(viewsKey, raw);
   }, limitedStorage);
-  const scope = saved => saved.query ? ui('Search “{0}”', saved.query) : saved.direction || ui(labels[saved.view]);
+  const scope = saved => {
+    const current = saved.direction || ui(labels[saved.view]);
+    if (!saved.query) return current;
+    return (saved.limitToList ? current : tr('Everywhere','全局')) + ' · ' + ui('Search “{0}”', saved.query);
+  };
   const options = (items, value) => Object.entries(items)
     .map(([key, title]) => `<option value="${key}"${key === value ? ' selected' : ''}>${ui(title)}</option>`).join('');
-  const current = {view, direction, query:$('#query').value.trim(), sort};
+  const current = {view, direction, query:$('#query').value.trim(), sort, limitToList};
   const form = dialog(ui('Filters and saved views'), `
     <p class="viewScope">${esc(scope(current))}</p>
     <div class="pair viewControls">
@@ -936,6 +952,7 @@ function filterEditor() {
     control.onclick = () => {
       const item = views[Number(control.dataset.recall)];
       ({view, direction, sort, priority:priorityFilter, date:dateFilter} = item);
+      limitToList = item.limitToList === true;
       $('#query').value = item.query;
       slotMinutes = null;
       modal.close();
@@ -1011,6 +1028,8 @@ document.addEventListener('click',async e=>{
   }
 });
 $('#query').oninput=()=>{renderNav();renderList();};
+$('#globalScope').onclick=()=>{limitToList=false;renderList();};
+$('#limitedScope').onclick=()=>{limitToList=true;renderList();};
 $('#sort').onchange=e=>{sort=e.target.value;renderList();};
 $('#slotToggle').onclick = () => showSlots($('#slotOptions').hidden);
 for (const event of ['click', 'focusin']) {
@@ -2769,7 +2788,9 @@ function openBatchEditor() {
   const candidates = [...batchCandidates];
   if (!candidates.length) return;
   const fields = {dueAt:tr('Reschedule', '改期'), direction:ui('Direction'), priority:ui('Priority')};
+  const scope = query() && !limitToList ? tr('Everywhere','全局') : direction || ui(labels[view]);
   const form = dialog(ui('Batch edit'), `
+    <p id="batchScope" aria-live="polite"></p>
     <label>${tr('Edit field', '修改字段')}
       <select id="batchField" name="field">${Object.entries(fields).map(([key,label])=>option(key,label,'dueAt')).join('')}</select>
     </label>
@@ -2837,6 +2858,7 @@ function openBatchEditor() {
   function update() {
     const total = checkboxes.filter(input=>input.checked).length;
     $('#formError').textContent = '';
+    $('#batchScope').textContent = scope + ' · ' + total + ' / ' + candidates.length + tr(' selected',' 已选');
     $('#batchAll').textContent = total === candidates.length ? tr('Clear','清空') : tr('Select all','全选');
     $('#batchList').hidden = $('#batchAll').parentElement.hidden = field.parentElement.hidden = !!preview;
     $('#batchPreview').hidden = $('#batchBack').hidden = !preview;
@@ -3406,3 +3428,116 @@ function fileMergeDialog(preview, file, handle) {
   updateTotals();
   form.querySelector('footer [data-action=close]').focus();
 }
+
+$('#pasteTasks').onclick = () => captureDialog();
+quickField.addEventListener('paste',event=>{
+  const lines = event.clipboardData?.getData('text/plain');
+  if (!lines || !/[\r\n\u0085\u2028\u2029]/u.test(lines.trim()) || composing) return;
+  event.preventDefault();
+  captureDialog(lines);
+});
+
+function captureDialog(seed = '') {
+  const sources = state.deck.tasks.filter(task=>!task.deletedAt);
+  let preview;
+  const form = dialog(ui('Paste tasks'),`
+    <div id="captureInput">
+      <label>${tr('Add from','录入方式')}
+        <select name="source">
+          <option value="">${tr('Text · One task per line','粘贴文本 · 一行一项')}</option>
+          <optgroup label="${tr('Copy a task into Inbox','复制任务到收件箱')}">
+            ${sources.map(t=>option(t.id,t.title+' · '+(t.direction||ui('Uncategorized')),'')).join('')}
+          </optgroup>
+        </select>
+      </label>
+      <label id="captureLines">${tr('Up to 100 lines · Undated tasks go to Inbox','最多 100 行 · 没有时间的任务存入收件箱')}
+        <textarea name="lines" rows="7" autofocus></textarea>
+      </label>
+      <label id="captureName" hidden>${tr('New title, or blank for original','新标题，留空保留原名')}
+        <input name="copyTitle" autocomplete="off">
+        <small>${tr('Copy notes, estimate, direction, priority and unchecked steps. Dates, reminders and timers stay behind.',
+        '复制备注、估时、方向、优先级和未勾选的步骤。不带日期、提醒或计时。')}</small>
+      </label>
+    </div>
+    <div id="captureRows" class="batchRows" hidden></div>
+    <p>${tr('Only the latest batch can be undone in this tab, before editing, tracking or reloading.',
+      '仅可在当前标签页撤销最近一批。请在编辑、计时或刷新之前撤销。')}</p>`,
+    tr('Preview','预览'), async data => {
+      if (pendingRefresh) { error(draftWarning); return false; }
+      if (preview) {
+        let receipt;
+        const ok = await change(deck=>{ receipt = applyCapture(deck,preview,data.getAll('include')); });
+        if (!ok) return false;
+        captureReceipt = receipt;
+        scheduleUndo = null;
+        $('#undoCapture').hidden = false;
+        toast(tr(`Added ${receipt.length} tasks. Undated tasks are in Inbox.`,`已添加 ${receipt.length} 项任务，没有时间的任务在收件箱内。`));
+        return true;
+      }
+      const templateID = data.get('source');
+      try {
+        preview = previewCapture(state.deck,data.get(templateID?'copyTitle':'lines'),{templateID,direction});
+        rows.innerHTML = preview.rows.map(({task,duplicate})=>{
+          const fields = [
+            task.dueAt ? dayKey(task.dueAt)+' '+time(task.dueAt) : ui('Inbox'),
+            minutes(task.estimatedMinutes),task.direction || ui('Uncategorized'),ui(task.priority),
+            task.recurrence !== 'none' && ui(task.recurrence[0].toUpperCase()+task.recurrence.slice(1)),
+            task.deadlineDay && ui('Deadline')+' '+task.deadlineDay,
+            task.reminderAt && ui('Reminder')+' '+dayKey(task.reminderAt)+' '+time(task.reminderAt),
+            !!task.subtasks.length && tr(task.subtasks.length+' steps',task.subtasks.length+' 个步骤')
+          ].filter(Boolean);
+          return `<label class="inline">
+            <input type="checkbox" name="include" value="${task.id}" ${!duplicate||preview.usesTemplate?'checked':''}>
+            <span><strong>${esc(task.title)}</strong>
+              <span>${esc(fields.join(' · '))}</span>
+              ${duplicate?`<span class="isLate">${tr('Possible duplicate · Same title','可能重复 · 标题相同')}</span>`:''}
+            </span>
+          </label>`;
+        }).join('');
+        rows.scrollTop = 0;
+        update();
+      } catch(err) { preview = undefined; error(err.message); }
+      return false;
+    },`<button type="button" class="small" id="captureBack" hidden>${tr('Back','返回')}</button>`);
+  const {lines,source,copyTitle} = form.elements;
+  const submit = form.querySelector('[type=submit]');
+  const rows = $('#captureRows');
+  lines.value = seed;
+  function update() {
+    const copying = !!source.value;
+    $('#formError').textContent = '';
+    $('#captureLines').hidden = copying;
+    $('#captureName').hidden = !copying;
+    $('#captureInput').hidden = !!preview;
+    rows.hidden = $('#captureBack').hidden = !preview;
+    const selected = rows.querySelectorAll('input:checked').length;
+    submit.disabled = preview ? !selected : !copying && !lines.value.trim();
+    submit.textContent = preview ? tr(`Add ${selected} tasks`,`添加 ${selected} 项`) : tr('Preview','预览');
+  }
+  $('#captureBack').onclick = () => {
+    preview = undefined;
+    rows.replaceChildren();
+    update();
+    (source.value ? copyTitle : lines).focus();
+  };
+  rows.onchange = update;
+  source.onchange = update;
+  lines.oninput = update;
+  update();
+}
+
+$('#undoCapture').onclick = () => {
+  const receipt = captureReceipt;
+  if (!receipt) return;
+  dialog(ui('Undo last batch'), `<p>${tr(`Move all ${receipt.length} tasks to Trash? Edited or tracked tasks protect the whole batch.`,
+    `将上批 ${receipt.length} 项任务移到回收站？已编辑或计时的条目会阻止整批撤销。`)}</p>`,ui('Move to Trash'),async()=>{
+      if (pendingRefresh || receipt !== captureReceipt) { error(draftWarning); return false; }
+      const ok = await change(deck=>undoCapture(deck,receipt));
+      if (ok) {
+        captureReceipt = null;
+        $('#undoCapture').hidden = true;
+        toast(ui('Moved to Trash'));
+      }
+      return ok;
+    });
+};

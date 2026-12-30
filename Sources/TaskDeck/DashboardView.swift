@@ -30,6 +30,7 @@ struct DashboardView: View {
     @State private var editingTask: TaskItem?
     @State private var highlightedTaskID: UUID?
     @State private var searchText = ""
+    @State private var limitToList = false
     @State private var priorityFilter: TaskPriorityFilter = .all
     @State private var dateFilter: TaskDateFilter = .all
     @State private var slotMinutes: Int?
@@ -64,6 +65,7 @@ struct DashboardView: View {
 
                     SearchFilterBar(
                         searchText: $searchText,
+                        limitToList: $limitToList,
                         priorityFilter: $priorityFilter,
                         dateFilter: $dateFilter,
                         slotMinutes: $slotMinutes,
@@ -73,6 +75,7 @@ struct DashboardView: View {
                         onRecall: { saved in
                             selectFilter(saved.list, direction: saved.direction)
                             searchText = saved.query
+                            limitToList = saved.limitToList == true
                             priorityFilter = saved.priority
                             dateFilter = saved.date
                         }
@@ -89,6 +92,7 @@ struct DashboardView: View {
                             filter: filter,
                             direction: selectedDirection,
                             searchText: searchText,
+                            limitToList: limitToList,
                             priorityFilter: priorityFilter,
                             dateFilter: dateFilter,
                             slotMinutes: $slotMinutes,
@@ -373,6 +377,7 @@ private struct OnboardingView: View {
 private struct SearchFilterBar: View {
     @EnvironmentObject private var language: LanguageStore
     @Binding var searchText: String
+    @Binding var limitToList: Bool
     @Binding var priorityFilter: TaskPriorityFilter
     @Binding var dateFilter: TaskDateFilter
     @Binding var slotMinutes: Int?
@@ -406,7 +411,7 @@ private struct SearchFilterBar: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused(searchFocus)
-                    .accessibilityLabel(language.text("全局搜索", "Global search"))
+                    .accessibilityLabel(limitToList ? language.text("范围内搜索", "Search current list") : language.text("全局搜索", "Global search"))
                     .accessibilityHint(language.text("搜索任务名称、大方向、备注和子任务", "Search task titles, directions, notes, and subtasks"))
                 Text("⌘F").keyHint()
             }
@@ -416,6 +421,18 @@ private struct SearchFilterBar: View {
             .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(searchFocus.wrappedValue ? DeckTheme.cyan : DeckTheme.border))
 
+            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let current = direction ?? list.title(in: language.current)
+                let global = language.text("全局", "Everywhere")
+                choice(limitToList ? language.text("当前范围", "Current") : global,
+                       name: language.text("搜索范围", "Search scope"), symbol: "scope", active: limitToList) {
+                    Picker(language.text("搜索范围", "Search scope"), selection: $limitToList) {
+                        Text(global).tag(false)
+                        Text(current).tag(true)
+                    }.pickerStyle(.inline).labelsHidden()
+                }
+                .help(limitToList ? current : global)
+            }
             choice(priorityFilter == .all ? language.text("优先级", "Priority") : priorityFilter.title(in: language.current),
                    name: language.text("优先级筛选", "Priority filter"), symbol: "flag", active: priorityFilter != .all) {
                 Picker(language.text("优先级", "Priority"), selection: $priorityFilter) {
@@ -456,7 +473,7 @@ private struct SearchFilterBar: View {
                 }
                 .help(language.text("按可用时间推荐任务", "Suggest tasks that fit your time"))
             }
-            SavedViewsButton(list: list, direction: direction, query: searchText,
+            SavedViewsButton(list: list, direction: direction, query: searchText, limitToList: limitToList,
                              priority: priorityFilter, date: dateFilter, onRecall: onRecall)
 
             if isFiltering {
@@ -508,6 +525,7 @@ private struct SavedViewsButton: View {
     let list: TaskFilter
     let direction: String?
     let query: String
+    let limitToList: Bool
     let priority: TaskPriorityFilter
     let date: TaskDateFilter
     let onRecall: (SavedTaskView) -> Void
@@ -520,11 +538,13 @@ private struct SavedViewsButton: View {
 
     private var current: SavedTaskView {
         SavedTaskView(name: name, list: list, direction: direction, query: query,
-                      priority: priority, date: date)
+                      priority: priority, date: date, limitToList: limitToList)
     }
 
     private func summary(_ view: SavedTaskView) -> String {
-        let scope = view.query.isEmpty ? (view.direction ?? view.list.title(in: language.current)) : language.text("搜索“\(view.query)”", "Search “\(view.query)”")
+        let current = view.direction ?? view.list.title(in: language.current)
+        let range = view.limitToList == true ? current : language.text("全局", "Everywhere")
+        let scope = view.query.isEmpty ? current : range + " · “" + view.query + "”"
         return [scope, view.priority.title(in: language.current), view.date.title(in: language.current)]
             .joined(separator: " · ")
     }
@@ -770,6 +790,7 @@ private struct CommandHeader: View {
     let showCommands: () -> Void
     let showPlanner: () -> Void
     let showDesktop: () -> Void
+    @State private var showingCapture = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -809,6 +830,14 @@ private struct CommandHeader: View {
             .buttonStyle(.plain)
             .help(language.text("打开置顶任务板", "Open the compact always-on-top task board") + "  ⇧⌘D")
 
+            Button { showingCapture = true } label: {
+                Label(language.text("批量添加", "Add multiple tasks"), systemImage: "doc.on.clipboard")
+                    .labelStyle(.iconOnly).headerButton()
+            }
+            .buttonStyle(.plain)
+            .help(language.text("粘贴多行、复制清单或撤销最近一批", "Paste lines, copy a checklist or undo the last batch"))
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .sheet(isPresented: $showingCapture) { CaptureSheet(direction: selectedDirection ?? "") }
             Button(action: onAdd) {
                 HStack(spacing: 7) {
                     Image(systemName: "plus").fontWeight(.bold)
@@ -1224,6 +1253,180 @@ struct WindowAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
             if let window = nsView.window { configure(window) }
+        }
+    }
+}
+
+private struct CaptureSheet: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var notifications: NotificationManager
+    @Environment(\.dismiss) private var dismiss
+    let direction: String
+    @State private var copying = false
+    @State private var templateID: UUID?
+    @State private var draft = ""
+    @State private var title = ""
+    @State private var preview: CapturePreview?
+    @State private var selected = Set<UUID>()
+    @State private var issue = ""
+    @State private var saved = 0
+    @State private var confirmingUndo = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(language.text("批量添加", "Add multiple tasks")).font(.headline)
+                Spacer()
+                if preview == nil && store.undoCaptureCount > 0 {
+                    Button(language.format("撤销上一批（%d 项）", "Undo last batch (%d)", store.undoCaptureCount)) {
+                        confirmingUndo = true
+                    }
+                }
+            }
+            if saved > 0 {
+                Spacer()
+                Label(language.format("已添加 %d 项任务", "Added %d tasks", saved), systemImage: "checkmark.circle")
+                    .font(.headline).foregroundStyle(DeckTheme.lime)
+                Text(language.text("没有计划时间的任务在收件箱内。", "Tasks without a plan are in Inbox."))
+                Spacer()
+            } else if let preview {
+                review(preview)
+            } else {
+                editor
+            }
+            if !issue.isEmpty {
+                Text(issue).foregroundStyle(DeckTheme.warning).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button(saved > 0 ? language.text("完成", "Done") : language.text("取消", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if let preview {
+                    Button(language.text("返回修改", "Back to edit")) { self.preview = nil; issue = "" }
+                    Button(language.format("添加 %d 项", "Add %d tasks", selected.count)) { commit(preview) }
+                        .disabled(selected.isEmpty)
+                } else if saved == 0 {
+                    Button(language.text("预览", "Preview")) { prepare() }
+                        .disabled(copying ? templateID == nil : draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 540, height: min(490, (NSScreen.main?.visibleFrame.height ?? 660) - 100))
+        .background(DeckTheme.void)
+        .foregroundStyle(DeckTheme.text)
+        .environment(\.colorScheme, .dark)
+        .alert(language.format("将上批 %d 项移到回收站？", "Move the previous %d tasks to Trash?", store.undoCaptureCount),
+               isPresented: $confirmingUndo) {
+            Button(language.text("取消", "Cancel"), role: .cancel) {}
+            Button(language.text("撤销", "Undo"), role: .destructive) {
+                do {
+                    try store.undoCapture()
+                    notifications.reconcileTaskReminders()
+                    if saved > 0 { dismiss() } else { issue = "" }
+                } catch {
+                    issue = language.text("整批保留。请检查条目是否有修改、已计时或无法保存。",
+                                          "Nothing removed. Check for edits, timers or a save error.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
+        Picker(language.text("添加方式", "Input"), selection: $copying) {
+            Text(language.text("粘贴多行", "Paste lines")).tag(false)
+            Text(language.text("复制任务", "Copy task")).tag(true)
+        }.pickerStyle(.segmented).labelsHidden()
+        if copying {
+            Picker(language.text("模板任务", "Source task"), selection: $templateID) {
+                Text(language.text("选择任务", "Choose task")).tag(nil as UUID?)
+                ForEach(store.activeTasks) { task in
+                    Text(task.title + " · " + task.displayDirection(in: language.current)).tag(Optional(task.id))
+                }
+            }
+            TextField(language.text("新标题，留空保留原名", "New title, or blank for original"), text: $title)
+            Text(language.text("复制备注、估时、方向、优先级和未勾选的步骤。新任务存入收件箱，不带日期、提醒或计时。",
+                               "Copy notes, estimate, direction, priority and unchecked steps into Inbox. Dates, reminders and timers stay behind."))
+                .foregroundStyle(DeckTheme.muted)
+            Spacer()
+        } else {
+            Text(language.text("一行一项，最多 100 项，每行最多 1024 个字符。没有时间的任务存入收件箱。",
+                               "One task per line, up to 100 lines of 1,024 characters. Undated tasks go to Inbox."))
+                .foregroundStyle(DeckTheme.muted)
+            TextEditor(text: $draft)
+                .font(.body).padding(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(DeckTheme.border))
+                .accessibilityLabel(language.text("任务文本", "Task lines"))
+        }
+        Text(language.text("只可撤销本次运行中最后一批未修改、未计时的任务。",
+                           "Undo covers only the last unchanged, untracked batch in this session."))
+            .font(.caption).foregroundStyle(DeckTheme.muted)
+    }
+
+    private func review(_ plan: CapturePreview) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(language.format("已选 %d / %d 项", "%d of %d selected", selected.count, plan.rows.count))
+                .foregroundStyle(DeckTheme.cyan)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(plan.rows) { row in
+                        Toggle(isOn: Binding(get: { selected.contains(row.id) }, set: { on in
+                            if on { selected.insert(row.id) } else { selected.remove(row.id) }
+                        })) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.task.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                                Text(detail(row.task)).font(.caption).foregroundStyle(DeckTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if row.duplicate {
+                                    Text(language.text("可能重复 · 标题相同", "Possible duplicate · Same title"))
+                                        .font(.caption).foregroundStyle(DeckTheme.warning)
+                                }
+                            }
+                        }.toggleStyle(.checkbox)
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+
+    private func detail(_ task: TaskItem) -> String {
+        func stamp(_ date: Date) -> String {
+            date.formatted(.dateTime.year().month().day().hour().minute().locale(language.current.locale))
+        }
+        var fields = [task.dueAt.map(stamp) ?? TaskFilter.inbox.title(in: language.current),
+                      task.displayDirection(in: language.current), DailyPlan.duration(task.estimatedMinutes),
+                      task.priority.title(in: language.current)]
+        if let day = task.deadlineDay { fields.append(language.text("截止 ", "Due ") + day) }
+        if let reminder = task.reminderAt { fields.append(language.text("提醒 ", "Reminder ") + stamp(reminder)) }
+        if task.recurrence != .none { fields.append(task.recurrence.title(in: language.current)) }
+        if !task.subtasks.isEmpty { fields.append(language.format("%d 个步骤", "%d steps", task.subtasks.count)) }
+        return fields.joined(separator: " · ")
+    }
+
+    private func prepare() {
+        do {
+            let plan = try CapturePreview(state: store.batchState(), text: copying ? title : draft,
+                                          direction: direction, templateID: copying ? templateID : nil)
+            selected = Set(plan.rows.filter { plan.usesTemplate || !$0.duplicate }.map(\.id))
+            issue = ""
+            preview = plan
+        } catch CapturePreview.Issue.invalidLines {
+            issue = language.text("请检查行数、长度和标题。", "Check line count, length and titles.")
+        } catch {
+            issue = language.text("无法载入任务，请重新检查。", "Could not load the tasks. Check again.")
+        }
+    }
+
+    private func commit(_ plan: CapturePreview) {
+        do {
+            saved = try store.applyCapture(plan, ids: selected)
+            notifications.reconcileTaskReminders()
+            preview = nil
+            issue = ""
+        } catch {
+            issue = language.text("任务已变更或无法保存，请返回重新预览。", "Tasks changed or save failed. Go back and preview again.")
         }
     }
 }

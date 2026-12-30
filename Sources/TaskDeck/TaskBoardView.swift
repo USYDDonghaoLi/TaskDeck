@@ -6,6 +6,7 @@ struct TaskBoardView: View {
     let filter: TaskFilter
     let direction: String?
     let searchText: String
+    let limitToList: Bool
     let priorityFilter: TaskPriorityFilter
     let dateFilter: TaskDateFilter
     @Binding var slotMinutes: Int?
@@ -17,6 +18,7 @@ struct TaskBoardView: View {
             for: filter,
             direction: direction,
             searchText: searchText,
+            limitToList: limitToList,
             priorityFilter: priorityFilter,
             dateFilter: dateFilter
         )
@@ -47,7 +49,9 @@ struct TaskBoardView: View {
                     }
                     let showPicks = filter == .today && priorityFilter == .all && dateFilter == .all &&
                         searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    DailyActions(showPicks: showPicks, visible: groups.flatMap { $0.1 }.filter { !$0.isDeleted && !$0.isCompleted })
+                    let global = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !limitToList
+                    let scope = global ? language.text("全局", "Everywhere") : (direction ?? filter.title(in: language.current))
+                    DailyActions(showPicks: showPicks, scope: scope, visible: groups.flatMap { $0.1 }.filter { !$0.isDeleted && !$0.isCompleted })
                     if slotMinutes != nil && (filter == .today || (filter == .allTasks && direction != nil))
                         && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         TimeSlotSuggestions(minutes: $slotMinutes, direction: direction,
@@ -113,6 +117,7 @@ private struct DailyActions: View {
     @EnvironmentObject private var experience: FocusExperienceController
     @EnvironmentObject private var language: LanguageStore
     let showPicks: Bool
+    let scope: String
     let visible: [TaskItem]
     @State private var reviewing = false
     @State private var editing = false
@@ -171,7 +176,7 @@ private struct DailyActions: View {
             .font(.system(size: 12, weight: .medium))
             .buttonStyle(.plain)
             .sheet(isPresented: $reviewing) { DailyReviewView() }
-            .sheet(isPresented: $editing) { BatchEditor(visible: visible) }
+            .sheet(isPresented: $editing) { BatchEditor(visible: visible, scope: scope) }
         }
     }
 
@@ -195,6 +200,7 @@ private struct BatchEditor: View {
     @EnvironmentObject private var language: LanguageStore
     @Environment(\.dismiss) private var dismiss
     let visible: [TaskItem]
+    let scope: String
     @State private var snapshot: TaskDatabase.ScheduleState?
     @State private var choices: [TaskItem] = []
     @State private var selected = Set<UUID>()
@@ -218,6 +224,7 @@ private struct BatchEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(language.text("批量编辑", "Batch edit")).font(.headline)
+                Text(scope).foregroundStyle(DeckTheme.muted).lineLimit(1).help(scope)
                 Spacer()
                 Text(language.format("已选 %d 项", "%d selected", selected.count)).monospacedDigit()
             }
@@ -261,8 +268,16 @@ private struct BatchEditor: View {
                 let state = try store.batchState()
                 snapshot = state
                 let tasks = Dictionary(uniqueKeysWithValues: state.tasks.map { ($0.id, $0) })
-                choices = visible.compactMap { tasks[$0.id] }.filter {
-                    $0.id != state.active?.taskID && !$0.isDeleted && !$0.isCompleted
+                // Do not silently substitute a newer task that no longer matches
+                // the list, direction, keyword or date filters shown on the board.
+                choices = visible.compactMap { shown in
+                    guard let item = tasks[shown.id], item.id != state.active?.taskID,
+                          !item.isDeleted, !item.isCompleted, item.direction == shown.direction,
+                          item.title == shown.title, item.notes == shown.notes, item.priority == shown.priority,
+                          item.subtasks.map(\.title) == shown.subtasks.map(\.title),
+                          item.deadlineDay == shown.deadlineDay, item.dueAt == shown.dueAt,
+                          item.plannedBlocks == shown.plannedBlocks else { return nil }
+                    return item
                 }
             } catch { issue = language.text("无法加载任务。", "Could not load tasks.") }
         }

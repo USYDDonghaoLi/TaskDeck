@@ -98,6 +98,10 @@
             <option value="newest">Newest first</option>
           </select><span data-icon="down"></span></label>
         </div>
+        <div id="searchScope" hidden>
+          <button type="button" class="small" id="globalScope" aria-pressed="true"></button>
+          <button type="button" class="small" id="limitedScope" aria-pressed="false"></button>
+        </div>
         <div id="slotResults" role="region" aria-label="Suggested tasks" aria-live="polite" hidden></div>
         <div id="list"></div>
         <form id="quick">
@@ -113,6 +117,10 @@
             <button id="quickToggle" type="button" class="small">Use as typed</button>
           </div>
         </form>
+        <div id="captureActions">
+          <button type="button" class="small" id="pasteTasks" aria-haspopup="dialog"><span data-icon="plus"></span>Paste tasks</button>
+          <button type="button" class="small" id="undoCapture" aria-haspopup="dialog" hidden>Undo last batch</button>
+        </div>
       </section>
       <aside class="insights" aria-label="Focus and activity">
         <section id="focus" aria-label="Focus timer"></section>
