@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.8.0 (Build 39) - Calendar availability and local iCalendar files
+
+Smart scheduling avoids calendar conflicts. On Mac, allow access and choose calendars. On the web, import an .ics file up to 2 MB. Unsupported recurrence rules are reported. Export day or week blocks in iCalendar format, with titles hidden by default.
+
 ## 3.7.0 (Build 38) - Natural quick entry and custom repeats
 
 Quick entry recognizes local phrases such as “tomorrow at 3pm team meeting 1h” and lets you use the original line. Save up to 20 local templates and recalculate relative dates on reuse. Repeat on selected weekdays or the last Monday–Friday day of each month. The next three dates assume on-time completion and ignore holidays.

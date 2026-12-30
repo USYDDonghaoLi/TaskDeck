@@ -7,6 +7,7 @@ import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, t
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
   visibleStart, displayMinutes, deadlineReference,
+  calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
@@ -1407,6 +1408,71 @@ function renderPlannerRail(rail, entries, inbox, context) {
   };
 }
 
+// Busy times are scoped to this page, never to the portable deck or preferences.
+let calendarIntervals = [];
+
+function calendarPanel(context) {
+  const days = plannerDays(context.day,context.week);
+  const bounds = {start:plannerBounds(days[0]).start, end:plannerBounds(days.at(-1)).end};
+  const form = dialog(tr('Calendar availability','日历忙时'), `
+    <p>${tr('Import a local .ics to avoid busy times in Smart schedule. Only anonymous times remain in this tab until you reload or clear them.',
+            '导入本地 .ics 后，智能排期会避开忙时。仅在当前页面保留匿名时段，刷新或清除后即移除。')}</p>
+    <label>${tr('iCalendar file · up to 2 MB','日历文件 · 最大 2 MB')}<input type="file" accept=".ics,text/calendar" id="calendarUpload"></label>
+    <p id="calendarPreview" role="status"></p>
+    <button type="button" class="primary" id="useCalendar" disabled>${tr('Replace busy times','替换忙时')}</button>
+    <button type="button" class="secondary" id="clearCalendar" ${calendarIntervals.length ? '' : 'disabled'}>${tr('Clear busy times','清除忙时')} · ${calendarIntervals.length}</button>
+    <div class="sectionTitle">${tr('Export open task blocks','导出待办时段')}</div>
+    <p>${days[0]} – ${days.at(-1)} · ${tr('Includes complete overnight blocks. No external events.','跨天时段完整导出，不含外部事件。')}</p>
+    <label class="inline"><input type="checkbox" name="calendarTitles">${tr('Include task titles','包含任务标题')}</label>
+    <button type="button" class="secondary" id="exportCalendar">${tr('Export plan as .ics','导出计划为 .ics')}</button>
+    <button type="button" class="secondary" id="calendarBack">${tr('Back to Planner','返回日程')}</button>`);
+  const upload = $('#calendarUpload'), preview = $('#calendarPreview'), use = $('#useCalendar');
+  let pending, read = 0;
+  upload.onchange = async () => {
+    const sequence = ++read;
+    const file = upload.files[0];
+    use.disabled = true;
+    pending = null;
+    preview.textContent = '';
+    if (!file) return;
+    try {
+      if (file.size > calendarFileLimit) throw new Error('Choose an iCalendar file up to 2 MB.');
+      const source = await file.text();
+      if (sequence !== read || !form.isConnected) return;
+      const {busy,skipped} = parseCalendar(source);
+      pending = busy;
+      const range = busy.length ? ' · '+dayKey(busy[0].startAt)+' – '+dayKey(busy.at(-1).endAt) : '';
+      preview.textContent = busy.length + tr(busy.length === 1 ? ' busy interval' : ' busy intervals',' 个忙时段') + range +
+        (skipped ? ' · '+skipped+tr(' unsupported events or series skipped. Review your calendar before applying.',
+                                    ' 条无法识别的事件或重复系列已跳过，应用前请核对日历。') : '');
+      preview.classList.toggle('late',skipped > 0);
+      use.disabled = !busy.length;
+    } catch (e) { if (sequence === read) preview.textContent = ui(e.message); }
+    finally { if (sequence === read) upload.value = ''; }
+  };
+  use.onclick = () => {
+    if (!pending?.length) return;
+    calendarIntervals = pending;
+    planner(context);
+  };
+  $('#clearCalendar').onclick = () => { calendarIntervals = []; planner(context); };
+  $('#calendarBack').onclick = () => planner(context);
+  $('#exportCalendar').onclick = () => {
+    const text = exportCalendar(state.deck,bounds,form.elements.calendarTitles.checked);
+    if (!text) return error(tr('No blocks to export in this view.','当前视图没有可导出的时段。'));
+    download('TaskDeck-'+days[0]+'.ics',text,'text/calendar;charset=utf-8');
+  };
+}
+
+function busyLayer(bounds) {
+  return calendarBusy(calendarIntervals,bounds).map(({startAt,endAt}) => {
+    const top = plannerY(Date.parse(startAt) - bounds.start);
+    const height = Math.max(2,plannerY(Date.parse(endAt) - Date.parse(startAt)));
+    const label = tr('Busy','忙碌')+' · '+plannerTime(startAt)+' – '+plannerTime(endAt);
+    return `<div class="plannerBusy" style="top:${top}px;height:${height}px" aria-label="${esc(label)}">${esc(label)}</div>`;
+  }).join('');
+}
+
 function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKey(), week: false}) {
   const form = dialog(ui('Planner'), `
     <div id="plannerBar">
@@ -1420,6 +1486,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
       </div>
       <input id="plannerDate" type="date" aria-label="${ui('Planner date')}" min="1583-01-01" max="9999-12-31" required>
       <button type="button" class="secondary" data-action="smart">${tr('Smart schedule','智能排期')}</button>
+      <button type="button" class="secondary" id="availability">${tr('Calendar','日历')}${calendarIntervals.length ? ' · '+calendarIntervals.length : ''}</button>
       <p id="plannerCount" role="status"></p>
     </div>
     <div id="plannerContent">
@@ -1432,6 +1499,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
     </div>`);
   const timeline = $('#timeline'), rail = $('#plannerRail'), input = $('#plannerDate');
   const status = $('#plannerStatus');
+  $('#availability').onclick = () => calendarPanel(context);
   const previous = $('#previousDate'), next = $('#nextDate');
   let showGroup;
   const open = taskID => {
@@ -1478,7 +1546,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
         .map(i => `<small style="top:${i * pixelsPerHour}px">${plannerTime(bounds.start + i * 3600000)}</small>`).join('');
       const line = day === today ? `<div class="plannerNow" style="top:${plannerY(now - bounds.start)}px"></div>` : '';
       return `<div class="plannerDay${day === today ? ' today' : ''}" data-lane="${day}" style="height:${hours * pixelsPerHour}px">
-        ${adjusted}${plannerLane(blocks, bounds)}${line}
+        ${adjusted}${busyLayer(bounds)}${plannerLane(blocks, bounds)}${line}
       </div>`;
     }).join('');
     timeline.innerHTML = `<div class="plannerCanvas" style="--days:${days.length};--hour:${pixelsPerHour}px;--grid-width:${days.length > 1 ? days.length * 115 + 52 : 0}px">
@@ -1699,18 +1767,20 @@ function placementEditor(context, task, dropped) {
       return;
     }
     const conflicts = plannerConflicts(state.deck, task, start);
+    const busy = calendarBusy(calendarIntervals,{start:Date.parse(start),end:Date.parse(start)+task.estimatedMinutes*60000}).length;
     const warning = deadlineWarning(task.deadlineDay, dayKey(start));
     preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
+      ${busy ? `<p class="deadline late">${tr('Overlaps calendar busy time','与日历忙时重叠')}</p>` : ''}
       ${repeatedDay(start) ? `<p>${ui('New times use the first occurrence of a repeated hour.')}</p>` : ''}
       ${Date.parse(start) < Date.now() ? `<p class="deadline late">${ui('This start is in the past.')}</p>` : ''}
       ${task.deadlineDay ? `<p class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${task.deadlineDay}${warning ? ' · ' + warning : ''}</p>` : ''}
       ${conflicts.length ? `<p class="deadline late">${ui(conflicts.length > 1 ? '{0} conflicts' : '{0} conflict', conflicts.length)}</p>
         <ul>${conflicts.map(other => `<li>${esc(other.title)}<p>${esc(planRange(other))}</p></li>`).join('')}</ul>`
-        : `<p>${ui('No conflicts')}</p>`}
+        : busy ? '' : `<p>${ui('No conflicts')}</p>`}
       ${start === task.dueAt ? `<p>${ui('Choose a different start time.')}</p>` : ''}`;
     if (start === task.dueAt) return;
     approved = {start, conflicts};
-    save.textContent = conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
+    save.textContent = busy || conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
     save.disabled = false;
   }
   form.oninput = form.onchange = update;
@@ -2079,6 +2149,7 @@ function openSmartPlan(preselected = []) {
       <label>${tr('Max','最长')}<select name="maximum">${lengths('maximum')}</select></label>
     </div>
     <p>${tr('Higher priorities first. Timed tasks are excluded. Locks save immediately.','优先安排高优先级任务，排除正在计时的任务。锁定时间立即保存。')}</p>
+    ${calendarIntervals.length ? `<p>${tr('Avoiding imported busy times','已避开导入的忙时')} · ${calendarIntervals.length}</p>` : ''}
     <div class="smartChoices">${eligible.map(t => `<div><label class="inline"><input type="checkbox" name="task" value="${esc(t.id)}" ${t.scheduleLocked?'disabled':selectedIDs.has(t.id)?'checked':''}>
       <span>${esc(t.title)} · ${minutes(t.estimatedMinutes)}<small>${t.dueAt ? dayKey(t.dueAt)+' '+time(t.dueAt) : tr('Inbox','收件箱')}${t.deadlineDay ? ' · '+tr('Due ','截止 ')+esc(t.deadlineDay) : ''}</small></span></label>
       ${t.dueAt ? `<button type="button" class="small" data-lock="${t.id}" aria-pressed="${t.scheduleLocked}">${lockText(t)}</button>` : ''}</div>`).join('') ||
@@ -2147,6 +2218,7 @@ function openSmartPlan(preselected = []) {
     try {
       const options = Object.fromEntries(Object.entries(scheduleDefaults).map(([k,v]) =>
         [k, typeof v === 'boolean' ? form.elements[k].checked : Number(form.elements[k].value)]));
+      options.busy = calendarIntervals;
       const rows = smartPreview(state.deck,ids,day,startMinute,endMinute,new Date(),options);
       const moves = rows.filter(scheduleMoves);
       const changed = new Map(moves.map(r => [r.task.id,{...r.task,dueAt:r.start,plannedBlocks:r.plannedBlocks}]));

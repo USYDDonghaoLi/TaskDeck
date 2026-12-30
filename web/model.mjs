@@ -1586,3 +1586,175 @@ export function quickTemplates(lines) {
   const valid = lines.filter(line => typeof line === 'string' && line.length <= 1024 && line.trim());
   return [...new Set(valid.map(line => line.trim()))].slice(0, 20);
 }
+
+// Keep only busy times. Never process alarms, links, attendees or descriptions.
+export const calendarFileLimit = 2 * 1024 * 1024;
+const calendarLimit = 10000;
+
+export function calendarBusy(intervals, bounds) {
+  const result = [];
+  for (const span of intervals.slice().sort((a,b) => a.startAt.localeCompare(b.startAt))) {
+    const start = Math.max(bounds.start, Date.parse(span.startAt));
+    const end = Math.min(bounds.end, Date.parse(span.endAt));
+    if (!(start < end)) continue;
+    const previous = result.at(-1);
+    if (previous && Date.parse(previous.endAt) >= start) {
+      if (Date.parse(previous.endAt) < end) previous.endAt = iso(new Date(end));
+    } else result.push({startAt:iso(new Date(start)), endAt:iso(new Date(end))});
+  }
+  return result;
+}
+
+function calendarLine(value) {
+  const encoder = new TextEncoder();
+  let bytes = 0, result = '';
+  for (const ch of value) {
+    const size = encoder.encode(ch).length;
+    if (bytes + size > 75) { result += '\r\n '; bytes = 1; }
+    result += ch;
+    bytes += size;
+  }
+  return result;
+}
+
+export function exportCalendar(deck, bounds, titles = false, now = new Date()) {
+  const stamp = value => iso(value).replaceAll('-','').replaceAll(':','');
+  const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//TaskDeck//Plan//EN','CALSCALE:GREGORIAN'];
+  let count = 0;
+  for (const task of deck.tasks.filter(scheduled)) {
+    for (const part of scheduleParts(task)) {
+      const {from,to} = spanOf(part);
+      if (from >= bounds.end || to <= bounds.start || from < Date.UTC(1583,0,1) || to >= 253402300800000) continue;
+      const summary = titles ? task.title.replace(/([\\;,])/g,'\\$1').replace(/\r\n?|\n/g,'\\n')
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g,'') : 'TaskDeck';
+      lines.push('BEGIN:VEVENT','UID:'+newID()+'@taskdeck.local','DTSTAMP:'+stamp(now),
+        'DTSTART:'+stamp(part.startAt),'DTEND:'+stamp(new Date(to)),'SUMMARY:'+summary,'END:VEVENT');
+      count++;
+    }
+  }
+  if (!count) return null;
+  lines.push('END:VCALENDAR');
+  return lines.map(calendarLine).join('\r\n')+'\r\n';
+}
+
+function calendarWall(field) {
+  const match = /^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)(Z)?)?$/.exec(field.value);
+  if (!match || Number(match[1]) < 1583) throw new RangeError();
+  const [,year,month,day,hour,minute,second,utc] = match;
+  const label = year+'-'+month+'-'+day+'T'+(hour ? hour+':'+minute+':'+second : '00:00:00')+'Z';
+  const stamp = Date.parse(label);
+  if (!Number.isFinite(stamp) || iso(new Date(stamp)) !== label) throw new RangeError();
+  const allDay = hour == null;
+  if ((field.type && field.type !== (allDay ? 'DATE' : 'DATE-TIME')) ||
+      (field.zone && (allDay || utc))) throw new RangeError();
+  return {stamp, allDay, zone:field.zone, utc:!!utc};
+}
+
+// Resolve named zones without changing the computer's time zone. Check both
+// adjacent offsets on transition days and take the first repeated minute.
+function calendarInstant(wall, days, formats) {
+  const stamp = wall.stamp + days * 86400000;
+  const target = new Date(stamp);
+  if (!Number.isFinite(stamp) || target.getUTCFullYear() > 9999) throw new RangeError();
+  if (wall.utc) return stamp;
+  if (!wall.zone) {
+    const local = new Date(iso(target).slice(0,-1));
+    if (+local - local.getTimezoneOffset()*minuteMS !== stamp) throw new RangeError();
+    return +local;
+  }
+  if (!formats.has(wall.zone)) {
+    if (formats.size >= 64) throw new RangeError();
+    formats.set(wall.zone, new Intl.DateTimeFormat('en-GB', {
+      timeZone:wall.zone, year:'numeric', month:'2-digit', day:'2-digit',
+      hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+    }));
+  }
+  function projected(instant) {
+    const parts = Object.fromEntries(formats.get(wall.zone).formatToParts(instant).map(p => [p.type,p.value]));
+    return Date.UTC(+parts.year,+parts.month-1,+parts.day,+parts.hour,+parts.minute,+parts.second);
+  }
+  for (const sample of [stamp - 86400000,stamp,stamp + 86400000]) {
+    const instant = stamp - (projected(sample) - sample);
+    if (projected(instant) === stamp) return instant;
+  }
+  throw new RangeError();
+}
+
+function calendarOccurrences(event, formats, budget) {
+  if (event.EXDATE || event.RDATE || event['RECURRENCE-ID'] || event.invalid || !event.DTSTART ||
+      (event.DTEND && event.DURATION)) throw new RangeError();
+  const start = calendarWall(event.DTSTART);
+  const finish = event.DTEND && calendarWall(event.DTEND);
+  if (finish && finish.allDay !== start.allDay) throw new RangeError();
+  let extraDays = start.allDay ? 1 : 0, seconds = 0;
+  if (event.DURATION) {
+    const match = /^P(?:(\d{1,5})W|(?:(\d{1,5})D)?(?:T(?:(\d{1,5})H)?(?:(\d{1,5})M)?(?:(\d{1,5})S)?)?)$/.exec(event.DURATION.value);
+    if (!match) throw new RangeError();
+    extraDays = Number(match[1] || 0)*7 + Number(match[2] || 0);
+    seconds = Number(match[3] || 0)*3600 + Number(match[4] || 0)*60 + Number(match[5] || 0);
+    if (start.allDay && seconds) throw new RangeError();
+  }
+  let count = 1, step = 1, until = Infinity;
+  if (event.RRULE) {
+    const fields = event.RRULE.value.toUpperCase().split(';').map(v => v.split('='));
+    const rule = Object.fromEntries(fields);
+    if (fields.length !== Object.keys(rule).length || fields.some(([k]) => !['FREQ','INTERVAL','COUNT','UNTIL'].includes(k)) ||
+        !['DAILY','WEEKLY'].includes(rule.FREQ) || !!rule.COUNT === !!rule.UNTIL) throw new RangeError();
+    step = Number(rule.INTERVAL ?? 1) * (rule.FREQ === 'DAILY' ? 1 : 7);
+    count = Number(rule.COUNT ?? 1001);
+    if (!Number.isSafeInteger(step) || step < 1 || !Number.isSafeInteger(count) || count < 1 || count > 1001) throw new RangeError();
+    if (rule.UNTIL) until = calendarInstant(calendarWall({value:rule.UNTIL}),0,formats);
+  }
+  const result = [];
+  for (let n = 0; n < count; n++) {
+    if (--budget.left < 0) throw new RangeError();
+    const offset = n * step;
+    const from = calendarInstant(start,offset,formats);
+    if (from > until) break;
+    const to = finish ? calendarInstant(finish,offset,formats)
+      : calendarInstant(start,offset + extraDays,formats) + seconds * 1000;
+    if (!(to > from) || to >= 253402300800000 || n === 1000) throw new RangeError();
+    result.push({startAt:iso(new Date(from)), endAt:iso(new Date(to))});
+  }
+  return result;
+}
+
+export function parseCalendar(source) {
+  check(typeof source === 'string' && new TextEncoder().encode(source).length <= calendarFileLimit,
+    'Choose an iCalendar file up to 2 MB.');
+  const lines = source.replace(/^\uFEFF/,'').replace(/\r\n?|\n/g,'\n').replace(/\n[ \t]/g,'').trim().split('\n');
+  const invalid = 'Choose a valid iCalendar file.';
+  check(lines[0]?.toUpperCase() === 'BEGIN:VCALENDAR' && lines.at(-1)?.toUpperCase() === 'END:VCALENDAR',invalid);
+  const formats = new Map(), intervals = [], budget = {left:calendarLimit};
+  let event, skipped = 0, nested = 0;
+  for (const line of lines) {
+    const divider = line.indexOf(':');
+    if (divider <= 0) continue;
+    const [key,...params] = line.slice(0,divider).split(';');
+    const name = key.toUpperCase(), value = line.slice(divider+1);
+    if (name === 'BEGIN' && value.toUpperCase() === 'VEVENT') {
+      check(!event, invalid);
+      event = Object.create(null);
+      continue;
+    }
+    if (!event) continue;
+    if (name === 'BEGIN') { nested++; continue; }
+    if (name === 'END' && nested) { nested--; continue; }
+    if (nested) continue;
+    if (name === 'END' && value.toUpperCase() === 'VEVENT') {
+      if (event.STATUS?.value.toUpperCase() !== 'CANCELLED' && event.TRANSP?.value.toUpperCase() !== 'TRANSPARENT') {
+        try { intervals.push(...calendarOccurrences(event,formats,budget)); }
+        catch { skipped++; }
+      }
+      check(budget.left >= 0, 'Too many calendar events. Export a shorter range.');
+      event = null;
+      continue;
+    }
+    if (!['DTSTART','DTEND','DURATION','TRANSP','STATUS','RRULE','EXDATE','RDATE','RECURRENCE-ID'].includes(name)) continue;
+    if (event[name]) event.invalid = true;
+    const param = prefix => params.find(p => p.toUpperCase().startsWith(prefix))?.slice(prefix.length).replace(/^"|"$/g,'');
+    event[name] = {value,zone:param('TZID='), type:param('VALUE=')?.toUpperCase()};
+  }
+  check(!event, invalid);
+  return {busy:calendarBusy(intervals, {start:-Infinity,end:Infinity}), skipped};
+}

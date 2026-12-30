@@ -407,3 +407,79 @@ enum SmartSchedule {
         return fill(0, minutes) ? result : []
     }
 }
+
+// External events are reduced to anonymous half-open intervals. They never
+// enter the task store, archive, notification queue or widget.
+enum CalendarExchange {
+    static func busy(_ spans: [DateInterval], within bounds: DateInterval) -> [DateInterval] {
+        var result = [DateInterval]()
+        for span in spans.sorted(by: { $0.start < $1.start }) {
+            let start = max(bounds.start, span.start)
+            let end = min(bounds.end, span.end)
+            guard start < end else { continue }
+            if let last = result.last, last.end >= start {
+                result[result.count - 1] = DateInterval(start: last.start, end: max(last.end, end))
+            } else {
+                result.append(DateInterval(start: start, end: end))
+            }
+        }
+        return result
+    }
+
+    // Export a whole booking once even if it crosses midnight. Event UIDs
+    // contain neither task identifiers nor calendar identifiers.
+    static func export(tasks: [TaskItem], within bounds: DateInterval, titles: Bool,
+                       now: Date = Date()) -> String? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = DayStamp.gregorian(.gmt)
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let stamp = formatter.string(from: now)
+        var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TaskDeck//Plan//EN", "CALSCALE:GREGORIAN"]
+        var count = 0
+        for task in tasks where !task.isCompleted && !task.isDeleted {
+            for part in task.scheduleParts where part.startAt < bounds.end && part.end > bounds.start {
+                guard DayStamp.supportsReminder(part.startAt), DayStamp.supportsReminder(part.end) else { continue }
+                count += 1
+                let title = titles ? escape(task.title) : "TaskDeck"
+                lines += ["BEGIN:VEVENT", "UID:\(UUID().uuidString)@taskdeck.local", "DTSTAMP:\(stamp)",
+                          "DTSTART:\(formatter.string(from: part.startAt))",
+                          "DTEND:\(formatter.string(from: part.end))",
+                          "SUMMARY:\(title)", "END:VEVENT"]
+            }
+        }
+        guard count > 0 else { return nil }
+        lines.append("END:VCALENDAR")
+        return lines.map(fold).joined(separator: "\r\n") + "\r\n"
+    }
+
+    private static func escape(_ value: String) -> String {
+        let text = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var result = ""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\n": result += "\\n"
+            case "\\", ";", ",": result += "\\" + String(scalar)
+            default:
+                if !CharacterSet.controlCharacters.contains(scalar) { result.unicodeScalars.append(scalar) }
+            }
+        }
+        return result
+    }
+
+    private static func fold(_ line: String) -> String {
+        var result = ""
+        var octets = 0
+        for scalar in line.unicodeScalars {
+            let length = scalar.utf8.count
+            if octets + length > 75 {
+                result += "\r\n "
+                octets = 1
+            }
+            result.unicodeScalars.append(scalar)
+            octets += length
+        }
+        return result
+    }
+}

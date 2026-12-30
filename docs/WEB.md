@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.7.0 (Build 38) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.8.0 (Build 39) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.8.0 · Calendar availability and local iCalendar files
+
+Smart scheduling avoids calendar conflicts. On Mac, allow access and choose calendars. On the web, import an .ics file up to 2 MB. Unsupported recurrence rules are reported. Export day or week blocks in iCalendar format, with titles hidden by default.
 
 ### 3.7.0 · Natural quick entry and custom repeats
 

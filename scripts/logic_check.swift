@@ -24,6 +24,7 @@ struct LogicCheck {
         try checkPlannerMoves()
         checkSmartScheduleSlots()
         try checkSplitSchedule()
+        checkCalendarExchange()
         try checkSmartScheduleTransactions()
         try checkDailyReview()
         checkQuickEntry()
@@ -550,6 +551,31 @@ struct LogicCheck {
         precondition(first.moveBlock(moved, to: Date(timeIntervalSince1970: .infinity)) == nil)
         let persisted = try TaskDatabase(url: url).loadTasks()
         precondition(persisted.first { $0.id == task.id } == moved)
+    }
+
+    private static func checkCalendarExchange() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ minute: Int) -> Date { date.addingTimeInterval(Double(minute * 60)) }
+        let bounds = DateInterval(start: date, end: at(120))
+        let spans = [DateInterval(start: at(25), end: at(40)), DateInterval(start: at(-5), end: at(25)),
+                     DateInterval(start: at(105), end: at(165)), DateInterval(start: at(120), end: at(150))]
+        let busy = CalendarExchange.busy(spans, within: bounds)
+        precondition(busy == [DateInterval(start: date, end: at(40)), DateInterval(start: at(105), end: at(120))])
+        let title = "Demo; task, with \\ slash\nBEGIN:VEVENT" + String(repeating: "😀", count: 20)
+        let task = TaskItem(direction: "Private", title: title, notes: "Secret", estimatedMinutes: 45,
+                            dueAt: at(-10), plannedBlocks: [ScheduledPart(startAt: at(-10), minutes: 15),
+                                                          ScheduledPart(startAt: at(90), minutes: 30)])
+        var done = TaskItem(direction: "", title: "Done", estimatedMinutes: 5, dueAt: date)
+        done.completedAt = date
+        precondition(CalendarExchange.export(tasks: [done], within: bounds, titles: false) == nil)
+        let text = CalendarExchange.export(tasks: [task,done], within: bounds, titles: false, now: date)!
+        precondition(!text.contains("Demo") && !text.contains(task.id.uuidString))
+        precondition(text.components(separatedBy: "SUMMARY:TaskDeck\r\n").count == 3)
+        precondition(text.contains("DTSTART:20270115T075000Z") && text.contains("DTEND:20270115T080500Z"))
+        let named = CalendarExchange.export(tasks: [task], within: bounds, titles: true, now: date)!
+        precondition(named.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
+        precondition(!named.contains("Private") && !named.contains("Secret"))
+        precondition(named.contains("Demo\\; task\\, with \\\\ slash\\nBEGIN:VEVENT"))
     }
 
     @MainActor

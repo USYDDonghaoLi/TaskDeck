@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+Mac 仅在点击授权后通过 EventKit 读取所选日历的忙时。macOS 14 及以上读取需要“完全访问”，TaskDeck 不写入系统日历。Web 在当前页面内解析 .ics，只保留忙时，刷新即清空。导出的 .ics 含计划时间，任务标题为可选。
+
 快速录入在设备内解析。只有手动保存的模板保留原文，模板不随任务备份导出。
 
 每日重点和顺延选项只保存在本机。Mac 小组件快照可包含重点任务标题和进度。
@@ -69,6 +71,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+On Mac, calendar access is opt-in. macOS 14 and later require Full Access for reading. TaskDeck reads selected calendars without writing events. Web imports retain only busy intervals in page memory until reload. Exports include scheduled times and optionally task titles.
 
 Quick entry is parsed on-device. Saved template text stays on the current device and is excluded from task exports.
 

@@ -1,5 +1,7 @@
 import AppKit
 import SwiftUI
+import EventKit
+import UniformTypeIdentifiers
 
 private enum PlannerText {
     static func clock(_ date: Date, calendar: Calendar) -> String {
@@ -107,6 +109,163 @@ private struct PlannerPreview {
     var end: Date { start.addingTimeInterval(Double(task.estimatedMinutes) * 60) }
 }
 
+// No calendar is read before the person opens the picker, grants access and
+// selects a source. Keep only its ID and a short-lived cache of busy intervals.
+@MainActor
+private final class CalendarAvailability: ObservableObject {
+    static let shared = CalendarAvailability()
+    @Published private(set) var selected = Set<String>()
+    @Published private(set) var requesting = false
+    @Published private(set) var denied = false
+    @Published private(set) var revision = 0
+    private var source: EKEventStore?
+    private var cached: (bounds: DateInterval, busy: [DateInterval])?
+
+    var connected: Bool {
+        guard source != nil else { return false }
+        let status = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14, *) { return status == .fullAccess }
+        return status == .authorized
+    }
+
+    var calendars: [EKCalendar] {
+        connected ? source?.calendars(for: .event) ?? [] : []
+    }
+
+    func request() {
+        guard !requesting else { return }
+        guard Bundle.main.object(forInfoDictionaryKey: "NSCalendarsUsageDescription") != nil,
+              Bundle.main.object(forInfoDictionaryKey: "NSCalendarsFullAccessUsageDescription") != nil else {
+            denied = true
+            return
+        }
+        let eventStore = source ?? EKEventStore()
+        source = eventStore
+        requesting = true
+        let response: @Sendable (Bool, Error?) -> Void = { [weak self] granted, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.requesting = false
+                self.denied = !granted
+                self.refresh()
+            }
+        }
+        if #available(macOS 14, *) {
+            eventStore.requestFullAccessToEvents(completion: response)
+        } else {
+            eventStore.requestAccess(to: .event, completion: response)
+        }
+    }
+
+    func set(_ id: String, enabled: Bool) {
+        if enabled { selected.insert(id) } else { selected.remove(id) }
+        refresh()
+    }
+
+    func clear() {
+        selected.removeAll()
+        source = nil
+        denied = false
+        refresh()
+    }
+
+    func refresh() {
+        cached = nil
+        revision &+= 1
+    }
+
+    func intervals(in bounds: DateInterval, fresh: Bool = false) -> [DateInterval]? {
+        guard !selected.isEmpty else { return [] }
+        guard let source, connected else { return nil }
+        if !fresh, let cached, cached.bounds == bounds { return cached.busy }
+        let sources = calendars.filter { selected.contains($0.calendarIdentifier) }
+        guard sources.count == selected.count else { return nil }
+        let predicate = source.predicateForEvents(withStart: bounds.start, end: bounds.end, calendars: sources)
+        let events = source.events(matching: predicate)
+        let spans = events.compactMap { event -> DateInterval? in
+            guard event.availability != .free, event.status != .canceled,
+                  let start = event.startDate, let end = event.endDate, start < end else { return nil }
+            return DateInterval(start: start, end: end)
+        }
+        let busy = CalendarExchange.busy(spans, within: bounds)
+        cached = (bounds, busy)
+        return busy
+    }
+}
+
+private struct CalendarSettings: View {
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var store: TaskStore
+    @ObservedObject private var availability = CalendarAvailability.shared
+    @State private var titles = false
+    @State private var message = ""
+    let bounds: DateInterval
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(language.text("日历忙时", "Calendar availability"), systemImage: "calendar")
+                .font(.headline)
+            Text(language.text("系统读取权限名称为“完全访问”。仅查询所选日历的忙时，不写入日历。选择仅保留到退出应用。",
+                               "macOS calls read access Full Access. TaskDeck uses busy times only and never writes to calendars. Selections last until you quit."))
+                .font(.callout).foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if availability.connected {
+                let calendars = availability.calendars
+                if calendars.isEmpty {
+                    Text(language.text("没有可用的日历", "No calendars available"))
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 9) {
+                            ForEach(calendars, id: \.calendarIdentifier) { calendar in
+                                let id = calendar.calendarIdentifier
+                                Toggle(calendar.title, isOn: Binding(
+                                    get: { availability.selected.contains(id) },
+                                    set: { availability.set(id, enabled: $0) }
+                                )).toggleStyle(.checkbox)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: min(135, CGFloat(calendars.count * 30)))
+                }
+            } else {
+                Button(language.text("选择系统日历…", "Choose calendars…")) { availability.request() }
+                    .disabled(availability.requesting)
+                if availability.denied || !availability.selected.isEmpty {
+                    Text(language.text("请在系统设置的隐私与安全性中检查日历权限，或清除选择。",
+                                       "Check Calendar access in Privacy & Security or clear the selection."))
+                        .foregroundStyle(DeckTheme.warning)
+                }
+            }
+            if availability.connected || !availability.selected.isEmpty {
+                Button(language.text("清除选择并停止读取", "Clear selection and stop reading")) { availability.clear() }
+                    .disabled(availability.requesting)
+            }
+            Divider()
+            Text(language.text("导出当前视图内未完成的任务时段。跨天时段会完整导出，不含外部事件。",
+                               "Export open task blocks in this view. Overnight blocks stay whole. External events are excluded."))
+                .font(.callout).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Toggle(language.text("包含任务标题", "Include task titles"), isOn: $titles)
+            Button(language.text("导出计划为 .ics…", "Export plan as .ics…")) { exportPlan() }
+            if !message.isEmpty { Text(message).foregroundStyle(DeckTheme.warning) }
+        }
+        .padding(16).frame(width: 330)
+    }
+
+    private func exportPlan() {
+        message = ""
+        guard let text = CalendarExchange.export(tasks: store.pendingTasks, within: bounds, titles: titles) else {
+            message = language.text("当前视图没有可导出的时段。", "No blocks to export in this view.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
+        panel.nameFieldStringValue = "TaskDeck-\(DayStamp.string(bounds.start, calendar: .current)).ics"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try text.write(to: url, atomically: true, encoding: .utf8) }
+        catch { message = language.text("日历文件保存失败。", "Could not save the calendar file.") }
+    }
+}
+
 struct PlannerView: View {
     @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var store: TaskStore
@@ -115,6 +274,8 @@ struct PlannerView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var calendar = DayStamp.gregorian(.current)
+    @ObservedObject private var availability = CalendarAvailability.shared
+    @State private var showCalendars = false
     @State private var anchor = Date()
     @State private var week = false
     @State private var inbox = false
@@ -126,14 +287,21 @@ struct PlannerView: View {
     var body: some View {
         let tasks = store.pendingTasks
         let range = PlannerRange(containing: anchor, week: week, tasks: tasks, calendar: calendar)
+        let bounds = DateInterval(start: range.days.first?.date ?? anchor, end: range.days.last?.end ?? anchor)
+        let busy = availability.intervals(in: bounds)
         let unscheduled = tasks.filter { $0.dueAt == nil }
         let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1_020, height: 710)
         VStack(spacing: 0) {
-            toolbar
+            toolbar(bounds)
+            if busy == nil {
+                Text(language.text("无法读取所选日历，请检查权限或清除选择。",
+                                   "Selected calendars unavailable. Check access or clear your selection."))
+                    .foregroundStyle(DeckTheme.warning)
+            }
             Rectangle().fill(DeckTheme.border).frame(height: 1)
             HStack(spacing: 0) {
                 PlannerTimeline(
-                    range: range, anchor: anchor, calendar: calendar, selection: draft?.task,
+                    range: range, anchor: anchor, calendar: calendar, busy: busy ?? [], selection: draft?.task,
                     preview: preview, showDay: { anchor = $0; week = false },
                     select: { select($0) }, propose: propose
                 )
@@ -166,9 +334,12 @@ struct PlannerView: View {
         .environment(\.timeZone, calendar.timeZone)
         .fontDesign(.default)
         .environment(\.locale, language.current.locale)
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in availability.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in availability.refresh() }
+        .onAppear { availability.refresh() }
     }
 
-    private var toolbar: some View {
+    private func toolbar(_ bounds: DateInterval) -> some View {
         HStack(spacing: 10) {
             Label(language.text("日程", "Planner"), systemImage: "calendar")
                 .font(.system(size: 16, weight: .semibold))
@@ -190,6 +361,12 @@ struct PlannerView: View {
             Button { step(1) } label: { Image(systemName: "chevron.right") }
                 .accessibilityLabel(week ? language.text("下一周", "Next week") : language.text("后一天", "Next day"))
             Spacer()
+            Button { showCalendars = true } label: {
+                Image(systemName: availability.selected.isEmpty ? "calendar.badge.plus" : "calendar.badge.checkmark")
+            }
+            .help(language.text("日历忙时与导出", "Calendar availability and export"))
+            .accessibilityLabel(language.text("日历忙时与导出", "Calendar availability and export"))
+            .popover(isPresented: $showCalendars) { CalendarSettings(bounds: bounds) }
             SmartScheduleButton { day in
                 anchor = day
                 draft = nil
@@ -384,6 +561,9 @@ struct PlannerView: View {
                         if let interval = calendar.dateInterval(of: .day, for: start), interval.duration > 86_400 {
                             Text(language.text("遇到重复的本地时间时，采用第一次出现的时间。", "New times use the first occurrence of a repeated hour."))
                                 .foregroundStyle(DeckTheme.muted)
+                        }
+                        if availability.intervals(in: DateInterval(start: start, end: end))?.isEmpty == false {
+                            notice(language.text("与日历忙时重叠。", "Overlaps calendar busy time."))
                         }
                         if start == task.dueAt {
                             Text(language.text("请选择其他时间。", "Choose a different time.")).foregroundStyle(DeckTheme.muted)
@@ -815,6 +995,8 @@ struct SmartScheduleView: View {
     @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var notifications: NotificationManager
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var availability = CalendarAvailability.shared
+    @State private var previewBusy = [DateInterval]()
     @AppStorage(SmartSchedule.startKey) private var start = SmartSchedule.defaultStart
     @AppStorage(SmartSchedule.endKey) private var end = SmartSchedule.defaultEnd
     @AppStorage("TaskDeck.scheduleDays") private var days = 1
@@ -874,6 +1056,7 @@ struct SmartScheduleView: View {
         .environment(\.locale, language.current.locale)
         .environment(\.calendar, calendar)
         .onAppear { if !ids.isEmpty { review() } }
+        .onChange(of: availability.selected) { _ in invalidate() }
         .onChange(of: options) { _ in invalidate() }
         .onChange(of: start) { _ in invalidate() }
         .onChange(of: end) { _ in invalidate() }
@@ -891,6 +1074,10 @@ struct SmartScheduleView: View {
                 Label(language.text("智能排期", "Smart schedule"), systemImage: "calendar.badge.clock")
                     .font(.system(size: 16, weight: .semibold))
                 Spacer()
+                if !availability.selected.isEmpty {
+                    Label(language.text("避开日历忙时", "Avoid calendar events"), systemImage: "calendar")
+                        .font(.caption).foregroundStyle(DeckTheme.cyan)
+                }
                 Text(language.text("工作时间保存在这台 Mac 上", "Work hours are saved on this Mac."))
                     .font(.system(size: 12))
                     .foregroundStyle(DeckTheme.muted)
@@ -1183,15 +1370,30 @@ struct SmartScheduleView: View {
         message = ""
     }
 
+    private func calendarBusy() throws -> [DateInterval] {
+        let from = calendar.startOfDay(for: day)
+        guard let to = calendar.date(byAdding: .day, value: days, to: from), to > from,
+              let busy = availability.intervals(in: DateInterval(start: from, end: to), fresh: true) else {
+            throw CalendarError.unavailable
+        }
+        return busy
+    }
+
+    private enum CalendarError: Error { case unavailable }
+
     private func review() {
         do {
-            preview = try store.previewSchedule(ids: ids, day: day, startMinute: start, endMinute: end, budgetMinutes: budget, options: options)
+            previewBusy = try calendarBusy()
+            var applied = options
+            applied.busy = previewBusy
+            preview = try store.previewSchedule(ids: ids, day: day, startMinute: start, endMinute: end, budgetMinutes: budget, options: applied)
             message = ""
         } catch { showError(error) }
     }
 
     private func apply(_ plan: SmartSchedulePreview) {
         do {
+            guard try calendarBusy() == previewBusy else { throw SmartScheduleError.stale }
             try store.applySchedule(plan)
             didApply(plan.day)
             finish(language.format("已移动 %d 项任务。", "Moved %d tasks.", plan.moves.count))
@@ -1219,6 +1421,11 @@ struct SmartScheduleView: View {
         ids.formIntersection(candidates.map(\.id))
         preview = nil
         failed = true
+        if error is CalendarError {
+            message = language.text("日历忙时不可用，请在日程中检查权限或清除选择。",
+                                    "Calendar unavailable. Check access or clear the selection in Planner.")
+            return
+        }
         switch error as? SmartScheduleError {
         case .cannotUndo:
             message = language.text("任务已变更、正在专注或原时段已被占用，无法撤销。",
@@ -1245,6 +1452,7 @@ private struct PlannerTimeline: View {
     let range: PlannerRange
     let anchor: Date
     let calendar: Calendar
+    let busy: [DateInterval]
     let selection: TaskItem?
     let preview: PlannerPreview?
     let showDay: (Date) -> Void
@@ -1341,7 +1549,7 @@ private struct PlannerTimeline: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if range.planned.isEmpty && selection == nil {
+        if range.planned.isEmpty && busy.isEmpty && selection == nil {
             VStack(spacing: 8) {
                 Image(systemName: "calendar.badge.plus")
                     .font(.title2).foregroundStyle(DeckTheme.cyan)
@@ -1478,6 +1686,7 @@ private struct PlannerTimeline: View {
 
     private func dayContent(_ day: PlannerDay, width: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
+            busyBackground(day, width: width)
             ForEach(day.blocks, id: \.renderID) { block in
                 let lane = width / CGFloat(max(1, block.columnCount))
                 let blockWidth = max(1, lane - 3)
@@ -1516,6 +1725,22 @@ private struct PlannerTimeline: View {
             }
         }
         .frame(width: width, height: CGFloat(day.minutes), alignment: .topLeading)
+    }
+
+    private func busyBackground(_ day: PlannerDay, width: CGFloat) -> some View {
+        let spans = CalendarExchange.busy(busy, within: DateInterval(start: day.date, end: day.end))
+        return ForEach(spans, id: \.start) { span in
+            let label = language.text("忙碌", "Busy") + " · " + PlannerText.clock(span.start, calendar: calendar)
+                + " – " + PlannerText.clock(span.end, calendar: calendar)
+            Rectangle().fill(DeckTheme.muted.opacity(0.18))
+                .overlay(alignment: .topLeading) {
+                    Text(label).font(.caption2).foregroundStyle(DeckTheme.muted).lineLimit(1).padding(3)
+                }
+                .overlay(alignment: .leading) { Rectangle().fill(DeckTheme.muted).frame(width: 2) }
+                .frame(width: width, height: max(2, day.offset(span.end) - day.offset(span.start)))
+                .clipped().accessibilityLabel(label).allowsHitTesting(false)
+                .offset(y: day.offset(span.start))
+        }
     }
 
     private func blockView(_ block: PlanBlock, width: CGFloat, height: CGFloat, continued: Bool) -> some View {

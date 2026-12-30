@@ -39,6 +39,10 @@
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>TaskDeck reads busy times from calendars you select to avoid scheduling conflicts. It never writes to your calendars. 仅读取所选日历的忙碌时段，用于排期避让，不写入日历。</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>TaskDeck reads busy times from calendars you select to avoid scheduling conflicts. It never writes to your calendars. 仅读取所选日历的忙碌时段，用于排期避让，不写入日历。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>

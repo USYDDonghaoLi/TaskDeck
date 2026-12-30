@@ -383,6 +383,7 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
 .plannerDay{position:relative;min-width:0;border-left:1px solid #2b3844;background-color:#111b26;
   background-image:repeating-linear-gradient(180deg,#30404d 0 1px,transparent 1px calc(var(--hour) / 2),#20303b calc(var(--hour) / 2) calc(var(--hour) / 2 + 1px),transparent calc(var(--hour) / 2 + 1px) var(--hour))}
 .plannerDay.today{background-color:#12232b}
+.plannerBusy{position:absolute;inset-inline:1px;border-left:2px solid var(--muted);padding:2px 4px;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:11px;background:repeating-linear-gradient(135deg,#a9bad419 0 6px,#a9bad42b 6px 10px)}
 .plannerBlock,.plannerGhost{position:absolute;border-radius:6px;overflow:hidden;overflow:clip}
 .plannerBlock{display:flex;align-items:stretch;justify-content:flex-start;flex-direction:column;cursor:grab;user-select:none;
   text-align:left;padding:0 8px;color:#ecf5fa;font-size:12px;line-height:16px;border-left:3px solid var(--tone);background:#213c47;
