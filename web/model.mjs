@@ -525,6 +525,19 @@ export function movePlan(deck, original, start, approvedConflicts = []) {
   return task;
 }
 
+// Simulate the entire selection so later moves see earlier reservations.
+export function previewBudgetMoves(deck, ids, target) {
+  const copy = structuredClone(deck);
+  const proposals = [];
+  for (const id of ids) {
+    const task = structuredClone(findTask(copy, id));
+    const conflicts = structuredClone(plannerConflicts(copy, task, target));
+    movePlan(copy, task, target, conflicts);
+    proposals.push({task, conflicts});
+  }
+  return proposals;
+}
+
 // Select tasks by completion period, but compare against all their recorded work.
 export function estimateReview(completed, sessions) {
   const seconds = lifetimeFocusByTask(sessions);
@@ -833,6 +846,27 @@ export function undoFocusRecord(deck, change) {
   return {before: after, after: before};
 }
 
+// A slot goal lives beside the local workspace, outside the portable deck.
+export function matchingSlotGoal(deck, goal) {
+  const active = deck.activeFocus;
+  if (!active || !goal || goal.taskID !== active.taskID || goal.initiatedAt !== active.initiatedAt ||
+      !Number.isInteger(goal.seconds) || goal.seconds <= 0 || goal.seconds > 3600 * 60) return undefined;
+  return {taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: goal.seconds};
+}
+
+export function startSlotFocus(deck, id, minutes, now = new Date()) {
+  const choice = slotSuggestions(deck, minutes, now).find(item => item.task.id === id);
+  check(choice, 'This task no longer fits. Choose another suggestion.');
+  const active = focusStart(deck, id, now);
+  return {taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: choice.remainingSeconds};
+}
+
+export function focusTimerTarget(deck, slotGoal, mode, fixedMinutes, estimate) {
+  const remaining = matchingSlotGoal(deck, slotGoal)?.seconds;
+  if (remaining) return {limit: remaining, countdown: true};
+  return {limit: (mode === 'task' && estimate ? estimate : fixedMinutes) * 60, countdown: mode !== 'stopwatch'};
+}
+
 export function focusStart(deck, id, now = new Date()) {
   const task = findTask(deck, id);
   check(!task.completedAt && !task.deletedAt, 'Select an open task to start focus.');
@@ -923,4 +957,114 @@ export function focusedSeconds(deck, key = dayKey(), now = new Date()) {
     total += Math.max(0, Math.floor(live / 1000));
   }
   return total;
+}
+
+// The recovery point belongs to this browser, never to an exported TaskDeck archive.
+// Keep exactly one level, so restoring it swaps the two workspaces without nesting.
+function workspacePayload({deck, samples, slotGoal}) {
+  return {deck: JSON.parse(serializeDeck(deck)), samples, slotGoal};
+}
+
+export function encodeWorkspace(workspace) {
+  return JSON.stringify({...workspacePayload(workspace), recovery: workspace.recovery, revision: newID()});
+}
+
+function readPayload(data) {
+  const deck = parseDeck(JSON.stringify(data.deck));
+  const samples = Array.isArray(data.samples) ? data.samples.map(uuid) : [];
+  return {deck, samples, slotGoal: data.slotGoal};
+}
+
+export function decodeWorkspace(raw) {
+  const data = JSON.parse(raw);
+  // Defer validation of the recovery point. A bad snapshot must not lock a healthy workspace.
+  return {...readPayload(data), recovery: data.recovery};
+}
+
+export function previewWorkspaceImport(current, source) {
+  const deck = parseDeck(source);
+  const legacy = /^\s*\[/.test(source);
+  let samples = [];
+  if (legacy) {
+    check(!current.deck.activeFocus, 'Stop the running or paused timer before importing a task list.');
+    deck.focusSessions = current.deck.focusSessions;
+    deck.budgetMinutes = current.deck.budgetMinutes;
+    // Keep the old demo history excluded from personal exports and removable as sample data.
+    const history = new Set(deck.focusSessions.map(record => record.taskID));
+    const incoming = new Set(deck.tasks.map(task => task.id));
+    samples = current.samples.filter(id => history.has(id) && !incoming.has(id));
+  }
+  return {legacy, replacement: {deck, samples, slotGoal: undefined}};
+}
+
+export function previewWorkspaceRestore(current) {
+  check(current.recovery, 'No recovery point is available.');
+  return readPayload(current.recovery);
+}
+
+export function replaceWorkspace(current, replacement) {
+  check(!current.deck.activeFocus, 'Stop the running or paused timer before importing or restoring a workspace.');
+  return {...replacement, recovery: workspacePayload(current)};
+}
+
+export function discardRecovery(workspace) {
+  delete workspace.recovery;
+}
+
+export function workspaceUpdate(storage, key, expected, editing) {
+  const latest = storage.getItem(key);
+  if (latest === expected) return null;
+  return {latest, deferred: editing || latest === null};
+}
+
+// The callback runs synchronously inside the lock, including the final stale check and setItem.
+// On older engines, an overlapping readwrite transaction is also exclusive across same-origin tabs.
+// The IndexedDB store holds no user data. If neither API is available we still check the last read.
+export async function withStorageLock(key, write, limited, platform = globalThis) {
+  let entered = false;
+  try {
+    if (platform.navigator?.locks?.request) {
+      return await platform.navigator.locks.request(key, () => {
+        entered = true;
+        return write();
+      });
+    }
+  } catch (error) {
+    // A denied API may fall back. A failed write must never be retried outside its lock.
+    if (entered || error.name !== 'SecurityError') throw error;
+  }
+  return new Promise((resolve, reject) => {
+    function fallback() {
+      try { limited(); resolve(write()); } catch (e) { reject(e); }
+    }
+    let open;
+    try { open = platform.indexedDB.open('taskdeck.coordination.v1', 1); }
+    catch { return fallback(); }
+    open.onupgradeneeded = () => open.result.createObjectStore('locks');
+    open.onerror = fallback;
+    open.onsuccess = () => {
+      const database = open.result;
+      try {
+        const transaction = database.transaction('locks', 'readwrite');
+        transaction.onabort = () => reject(new Error('Could not coordinate this save. Try again.'));
+        transaction.objectStore('locks').get(key).onsuccess = () => {
+          try { resolve(write()); } catch (e) { reject(e); }
+        };
+      } catch (e) { reject(e); }
+      finally { database.close(); }
+    };
+  });
+}
+
+export function saveWorkspace(storage, key, expected, workspace, replacing = false) {
+  const raw = encodeWorkspace(workspace);
+  if (storage.getItem(key) !== expected) return null;
+  // A single atomic setItem commits the new deck and its recovery point together.
+  try { storage.setItem(key, raw); }
+  catch {
+    throw new Error(replacing
+      ? 'Could not save the workspace and its recovery point. Check available storage. Nothing was replaced.'
+      : 'Could not save. Check browser storage and export a backup.');
+  }
+  return raw;
 }

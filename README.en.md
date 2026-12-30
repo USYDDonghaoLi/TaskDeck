@@ -10,6 +10,12 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 The web interface is in English. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.1.1 updates
+
+Review the before and after counts before replacing data. Legacy lists replace tasks only and preserve focus history and budget. Finish any running or paused timer at the destination before importing or restoring. A full backup can still bring a timer from another device. Mac backs up locally. Web keeps one recovery point in Settings, serializes writes across supported tabs and rejects stale saves. If storage is full, replacement fails without overwriting the old workspace.
+
+Starting a time suggestion uses the remaining time as the session goal without editing the estimate. Budget moves warn about conflicts and late plans before saving.
+
 ## The 3.1.0 workspace
 
 Both clients use a dark workspace with fine separators and monospaced timers. **Today** shows the completion count, planned time and remaining budget in one line. Click the summary for details. Start focus with the play button. The active row stays highlighted and shows a `+` when a countdown runs over.
@@ -223,6 +229,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.1.0 (Build 30).
+The current version is TaskDeck 3.1.1 (Build 31).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

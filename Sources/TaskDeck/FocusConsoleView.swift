@@ -11,6 +11,7 @@ struct FocusConsoleView: View {
         if let active = focus.active {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let elapsed = focus.elapsed(at: context.date)
+                let target = focus.goalSeconds(for: active)
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Button {
@@ -43,11 +44,11 @@ struct FocusConsoleView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .frame(width: 80, alignment: .trailing)
-                        Text("/ " + DailyPlan.duration(active.estimatedMinutes))
+                        Text("/ " + (target % 60 == 0 ? DailyPlan.duration(target / 60) : Self.formatDuration(target)))
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(DeckTheme.muted)
                             .fixedSize()
-                            .accessibilityLabel(language.format("目标 %d 分钟", "Goal %d minutes", active.estimatedMinutes))
+                            .accessibilityLabel(Self.goalLabel(target, language: language))
 
                         FocusFinishButton(variant: .console)
 
@@ -71,8 +72,8 @@ struct FocusConsoleView: View {
                         ZStack(alignment: .leading) {
                             Rectangle().fill(DeckTheme.panelRaised)
                             Rectangle()
-                                .fill(elapsed >= Double(active.estimatedMinutes * 60) ? DeckTheme.lime : DeckTheme.cyan)
-                                .frame(width: geometry.size.width * min(1, elapsed / Double(max(60, active.estimatedMinutes * 60))))
+                                .fill(elapsed >= Double(target) ? DeckTheme.lime : DeckTheme.cyan)
+                                .frame(width: geometry.size.width * min(1, elapsed / Double(max(1, target))))
                         }
                     }
                     .frame(height: 2)
@@ -80,6 +81,12 @@ struct FocusConsoleView: View {
                 .background(DeckTheme.panel.opacity(0.88))
             }
         }
+    }
+
+    static func goalLabel(_ seconds: Int, language: LanguageStore) -> String {
+        if seconds < 60 { return language.format("目标 %d 秒", "Goal %d seconds", seconds) }
+        if seconds % 60 == 0 { return language.format("目标 %d 分钟", "Goal %d minutes", seconds / 60) }
+        return language.format("目标 %d 分 %d 秒", "Goal %dm %ds", seconds / 60, seconds % 60)
     }
 
     static func formatDuration(_ seconds: Int) -> String {

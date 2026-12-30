@@ -657,6 +657,7 @@ final class TaskStore: ObservableObject {
         guard backup.isValid, let database else {
             throw TaskDatabaseError(operation: "Restore backup", message: "The backup is unavailable or invalid")
         }
+        guard try database.loadActiveFocus() == nil else { throw TaskDeckImportError.destinationTimer }
         try database.restoreBackup(at: backup.url)
         focusStore.clearRecordUndo()
         lastDeletedTask = nil
@@ -667,20 +668,22 @@ final class TaskStore: ObservableObject {
         #endif
     }
 
-    func importArchive(_ data: Data, focusStore: FocusStore) throws {
+    func previewImport(_ data: Data) throws -> TaskDeckImportPreview {
         guard let database else {
             throw TaskDatabaseError(operation: "Import JSON", message: "Database is unavailable")
         }
-        switch try TaskDeckArchiveCodec.decode(data) {
-        case let .archive(archive):
-            try database.replaceAll(
-                tasks: archive.tasks,
-                sessions: archive.focusSessions,
-                active: archive.activeFocus
-            )
-        case let .legacyTasks(importedTasks):
-            try database.replaceTasks(importedTasks, reason: "legacy-json-import", replacingWorkspace: true)
+        return try database.previewImport(data)
+    }
+
+    func importArchive(_ data: Data, focusStore: FocusStore) throws {
+        try importArchive(previewImport(data), focusStore: focusStore)
+    }
+
+    func importArchive(_ preview: TaskDeckImportPreview, focusStore: FocusStore) throws {
+        guard let database else {
+            throw TaskDatabaseError(operation: "Import JSON", message: "Database is unavailable")
         }
+        try database.applyImport(preview)
         focusStore.clearRecordUndo()
         lastDeletedTask = nil
         refreshFromDisk()

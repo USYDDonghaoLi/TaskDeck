@@ -1,6 +1,12 @@
 # TaskDeck Web
 
-TaskDeck Web 3.1.0 (Build 30) is an English-language trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.1.1 (Build 31) is an English-language trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.1.1 · Safer imports and scheduling
+
+Review the before and after counts before replacing data. Legacy lists replace tasks only and preserve focus history and budget. Finish any running or paused timer at the destination before importing or restoring. A full backup can still bring a timer from another device. Mac backs up locally. Web keeps one recovery point in Settings, serializes writes across supported tabs and rejects stale saves. If storage is full, replacement fails without overwriting the old workspace.
+
+Starting a time suggestion uses the remaining time as the session goal without editing the estimate. Budget moves warn about conflicts and late plans before saving.
 
 ## Try it locally
 

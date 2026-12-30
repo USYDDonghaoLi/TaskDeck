@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var statusMessage = ""
     @State private var statusIsError = false
     @State private var backups: [DatabaseBackupInfo] = []
+    @State private var showAllBackups = false
 
     var body: some View {
         ZStack {
@@ -237,13 +238,19 @@ struct SettingsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(DeckTheme.muted)
                 } else {
-                    ForEach(backups.prefix(10)) { backup in
+                    ForEach(backups.prefix(showAllBackups ? backups.count : 10)) { backup in
                         HStack(spacing: 10) {
                             Image(systemName: backup.isValid ? "externaldrive.fill.badge.checkmark" : "externaldrive.badge.xmark")
                                 .foregroundStyle(backup.isValid ? DeckTheme.lime : DeckTheme.warning)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(backup.createdAt.formatted(date: .abbreviated, time: .standard))
-                                    .font(.system(size: 12, weight: .medium))
+                                HStack(spacing: 8) {
+                                    Text(backup.createdAt.formatted(date: .abbreviated, time: .standard))
+                                    if backup.url.lastPathComponent.contains("-json-import-") {
+                                        Text(language.text("导入前", "Before import"))
+                                            .foregroundStyle(DeckTheme.cyan)
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .medium))
                                 Text(backupDescription(backup))
                                     .font(.system(size: 11))
                                     .foregroundStyle(DeckTheme.muted)
@@ -257,6 +264,14 @@ struct SettingsView: View {
                                 .disabled(!backup.isValid)
                         }
                         .padding(.vertical, 3)
+                    }
+                    if backups.count > 10 {
+                        Button(showAllBackups ? language.text("收起", "Show fewer")
+                               : language.text("显示全部备份", "Show all backups")) {
+                            showAllBackups.toggle()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(DeckTheme.cyan)
                     }
                 }
             }
@@ -477,29 +492,72 @@ struct SettingsView: View {
 
         do {
             let data = try Data(contentsOf: url)
-            _ = try TaskDeckArchiveCodec.decode(data)
-            guard confirmImport() else { return }
-            try store.importArchive(data, focusStore: focus)
+            let preview = try store.previewImport(data)
+            guard confirmImport(preview) else { return }
+            try store.importArchive(preview, focusStore: focus)
             notifications.reconcileTaskReminders()
             refreshBackups()
             showStatus(
-                language.format("导入完成：%d 个任务。修改前数据库已备份。", "Import complete: %d tasks. The previous database was backed up.", store.activeTasks.count),
+                language.text("导入完成。可从「数据库备份」恢复导入前的内容。",
+                              "Import complete. Restore the previous workspace from Database backups."),
                 isError: false
             )
         } catch {
-            showStatus(language.text("导入失败：", "Import failed: ") + error.localizedDescription, isError: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = language.text("未导入，原数据已保留", "Import stopped. Your data is unchanged.")
+            alert.informativeText = importErrorMessage(error)
+            alert.addButton(withTitle: language.text("知道了", "OK"))
+            alert.runModal()
         }
     }
 
-    private func confirmImport() -> Bool {
+    private func importErrorMessage(_ error: Error) -> String {
+        guard let failure = error as? TaskDeckImportError else { return error.localizedDescription }
+        switch failure {
+        case .destinationTimer:
+            return language.text("请先结束本机正在运行或暂停的专注，再导入或恢复。", failure.localizedDescription)
+        case .invalidTimerTask:
+            return language.text("备份中的计时必须对应同一文件内未完成且未移入回收站的任务。", failure.localizedDescription)
+        case .stalePreview:
+            return language.text("预览后本机数据已变更，请重新选择文件并核对。", failure.localizedDescription)
+        case let .backupFailed(reason):
+            return language.text("无法保存导入前的数据库备份。\n" + reason, failure.localizedDescription)
+        }
+    }
+
+    private func timerDescription(_ timer: ActiveFocus?) -> String {
+        guard let timer else { return language.text("无", "None") }
+        let state = timer.isPaused ? language.text("已暂停", "Paused") : language.text("计时中", "Running")
+        let title = timer.taskTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let shortTitle = title.count > 24 ? String(title.prefix(23)) + "…" : title
+        return state + " · " + shortTitle
+    }
+
+    private func confirmImport(_ preview: TaskDeckImportPreview) -> Bool {
+        let before = preview.before
+        let after = preview.after
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = language.text("确认导入？", "Import this file?")
-        alert.informativeText = language.text(
-            "导入会替换相应数据。TaskDeck 会先自动备份当前数据库，旧 JSON 文件也不会被删除。",
-            "Imported content replaces the corresponding data. TaskDeck backs up the current database first and never deletes legacy JSON files."
-        )
-        alert.addButton(withTitle: language.text("导入", "Import"))
+        alert.messageText = preview.isLegacy
+            ? language.text("用旧版任务列表替换本机任务？", "Replace tasks with a legacy list?")
+            : language.text("用完整备份替换本机数据？", "Replace this workspace with a full backup?")
+        let scope = preview.isLegacy
+            ? language.text("仅替换任务和回收站，保留专注记录与本机预算。",
+                            "Only tasks and Trash change. Focus history and the Mac budget stay intact.")
+            : language.text("替换任务、回收站、专注记录和计时。本机预算不变。",
+                            "Tasks, Trash, focus history and the timer will be replaced. The Mac budget stays unchanged.")
+        let rows = [
+            language.text("当前 → 导入后", "Current → After import"),
+            language.format("任务　%d → %d", "Tasks   %d → %d", before.taskCount, after.taskCount),
+            language.format("回收站　%d → %d", "Trash   %d → %d", before.trashCount, after.trashCount),
+            language.format("专注记录　%d → %d", "Focus records   %d → %d", before.sessions.count, after.sessions.count),
+            language.text("计时　", "Timer   ") + timerDescription(before.active) + " → " + timerDescription(after.active)
+        ]
+        let recovery = language.text("替换前会自动备份。可在「设置 → 数据库备份」中恢复标有「导入前」的备份。",
+                                     "TaskDeck backs up first. Restore a “Before import” copy in Settings → Database backups.")
+        alert.informativeText = [scope, rows.joined(separator: "\n"), recovery].joined(separator: "\n\n")
+        alert.addButton(withTitle: language.text("替换并导入", "Replace and import")).hasDestructiveAction = true
         alert.addButton(withTitle: language.text("取消", "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -571,7 +629,7 @@ struct SettingsView: View {
             refreshBackups()
             showStatus(language.text("数据库恢复完成；恢复前状态也已备份。", "Database restored; the pre-restore state was also backed up."), isError: false)
         } catch {
-            showStatus(language.text("恢复失败：", "Restore failed: ") + error.localizedDescription, isError: true)
+            showStatus(language.text("恢复失败：", "Restore failed: ") + importErrorMessage(error), isError: true)
         }
     }
 

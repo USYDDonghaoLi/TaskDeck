@@ -27,6 +27,55 @@ enum TaskDeckImport {
     case legacyTasks([TaskItem])
 }
 
+enum TaskDeckImportError: LocalizedError {
+    case destinationTimer
+    case invalidTimerTask
+    case stalePreview
+    case backupFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .destinationTimer:
+            return "Finish the running or paused timer before importing or restoring a workspace."
+        case .invalidTimerTask:
+            return "The backup timer must refer to an open task in the same file."
+        case .stalePreview:
+            return "The workspace changed. Review the file again before importing."
+        case let .backupFailed(reason):
+            return "Could not save the pre-import backup. " + reason
+        }
+    }
+}
+
+struct TaskDeckImportState: Equatable {
+    let tasks: [TaskItem]
+    let sessions: [FocusSession]
+    let active: ActiveFocus?
+
+    var trashCount: Int { tasks.lazy.filter(\.isDeleted).count }
+    var taskCount: Int { tasks.count - trashCount }
+}
+
+// Decode once so legacy tasks without IDs keep the same generated values on confirmation.
+struct TaskDeckImportPreview {
+    let before: TaskDeckImportState
+    let after: TaskDeckImportState
+    let isLegacy: Bool
+
+    init(data: Data, before: TaskDeckImportState) throws {
+        self.before = before
+        switch try TaskDeckArchiveCodec.decode(data) {
+        case let .archive(archive):
+            isLegacy = false
+            after = TaskDeckImportState(tasks: archive.tasks, sessions: archive.focusSessions, active: archive.activeFocus)
+        case let .legacyTasks(tasks):
+            guard before.active == nil else { throw TaskDeckImportError.destinationTimer }
+            isLegacy = true
+            after = TaskDeckImportState(tasks: tasks, sessions: before.sessions, active: nil)
+        }
+    }
+}
+
 // JSON and SQLite share the same duration bounds, including explicit zeroes.
 extension FocusSession {
     var hasSupportedTiming: Bool {
@@ -57,6 +106,10 @@ enum TaskDeckArchiveCodec {
         if let archive = try? decoder.decode(TaskDeckArchive.self, from: data) {
             try validate(tasks: archive.tasks, sessions: archive.focusSessions)
             try validateTimer(archive.activeFocus)
+            if let active = archive.activeFocus,
+               !archive.tasks.contains(where: { $0.id == active.taskID && !$0.isDeleted && !$0.isCompleted }) {
+                throw TaskDeckImportError.invalidTimerTask
+            }
             return .archive(archive)
         }
 

@@ -217,7 +217,7 @@ private struct TimeSlotSuggestions: View {
         let now = Date()
         guard !focusBlocked, store.persistenceError == nil, focus.persistenceError == nil, focus.active == previous,
               let choice = matches(for: minutes, now: now).first(where: { $0.task.id == id }),
-              focus.switchTo(choice.task, now: now) else {
+              focus.switchTo(choice, now: now) else {
             couldNotStart = true
             return
         }
@@ -228,6 +228,14 @@ private struct TimeSlotSuggestions: View {
 }
 
 private struct TodayPulse: View {
+    private struct BudgetMove {
+        let task: TaskItem
+        let start: Date
+        let conflicts: [TaskItem]
+        let late: Bool
+    }
+    @State private var proposal: BudgetMove?
+    @State private var moveFailed = false
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var focus: FocusStore
@@ -271,6 +279,37 @@ private struct TodayPulse: View {
         .padding(.horizontal, 12)
         .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeckTheme.border))
+        .alert(language.text("确认改期", "Review move"), isPresented: Binding(
+            get: { proposal != nil }, set: { if !$0 { proposal = nil } }
+        ), presenting: proposal) { item in
+            Button(language.text("取消", "Cancel"), role: .cancel) {}
+            Button(language.text("仍然移动", "Move anyway")) { apply(item) }
+        } message: { item in
+            let names = item.conflicts.map(\.title).joined(separator: ", ")
+            Text([item.task.title + " · " + item.start.formatted(date: .abbreviated, time: .shortened),
+                  names.isEmpty ? "" : language.text("时间冲突 · ", "Conflicts · ") + names,
+                  item.late ? language.text("计划晚于截止日", "Planned after deadline") : ""]
+                .filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
+        .alert(language.text("改期未保存，请重新检查日程。", "Move not saved. Review the schedule again."),
+               isPresented: $moveFailed) { Button("OK") {} }
+    }
+
+    private func propose(_ task: TaskItem) {
+        let start = TaskSchedule.tomorrowMorning()
+        let late = task.deadlineDay.map { $0 < DayStamp.string(start, calendar: .current) } ?? false
+        let conflicts = Planner.conflicts(for: task, at: start, tasks: store.tasks)
+        let item = BudgetMove(task: task, start: start, conflicts: conflicts, late: late)
+        if conflicts.isEmpty && !late { apply(item) } else { proposal = item }
+    }
+
+    private func apply(_ item: BudgetMove) {
+        guard let moved = store.moveBlock(item.task, to: item.start, accepting: item.conflicts) else {
+            moveFailed = true
+            return
+        }
+        notifications.cancel(for: item.task)
+        notifications.schedule(for: moved)
     }
 
     private var separator: some View {
@@ -350,10 +389,7 @@ private struct TodayPulse: View {
                     Menu {
                         ForEach(plan.pending) { task in
                             Button("\(DailyPlan.duration(task.estimatedMinutes))  ·  \(task.title)") {
-                                if let moved = store.reschedule(task, to: TaskSchedule.tomorrowMorning()) {
-                                    notifications.cancel(for: task)
-                                    notifications.schedule(for: moved)
-                                }
+                                propose(task)
                             }
                         }
                     } label: {
@@ -733,7 +769,7 @@ private struct TaskRow: View {
         }
         if let active = focus.active, active.taskID == task.id {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                let remaining = active.estimatedMinutes * 60 - Int(focus.elapsed(at: context.date))
+                let remaining = focus.goalSeconds(for: active) - Int(focus.elapsed(at: context.date))
                 let value = (remaining < 0 ? "+" : "") + FocusConsoleView.formatDuration(abs(remaining))
                 Label(value, systemImage: active.isPaused ? "pause.circle" : "hourglass")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))

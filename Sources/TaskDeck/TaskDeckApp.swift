@@ -812,6 +812,7 @@ private struct FocusHUDView: View {
     private func activeHUD(_ active: ActiveFocus) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let elapsed = focus.elapsed(at: context.date)
+            let target = focus.goalSeconds(for: active)
             VStack(spacing: 0) {
                 HStack(spacing: 11) {
                     Button {
@@ -926,7 +927,7 @@ private struct FocusHUDView: View {
                             .font(.system(size: 17, weight: .black))
                             .foregroundStyle(DeckTheme.text)
                             .monospacedDigit()
-                        Text(language.format("目标 %d 分钟", "TARGET %d MIN", active.estimatedMinutes))
+                        Text(FocusConsoleView.goalLabel(target, language: language))
                             .font(.system(size: 6, weight: .bold))
                             .foregroundStyle(DeckTheme.muted)
                     }
@@ -940,8 +941,8 @@ private struct FocusHUDView: View {
                     ZStack(alignment: .leading) {
                         Rectangle().fill(DeckTheme.panelRaised)
                         Rectangle()
-                            .fill(elapsed >= Double(active.estimatedMinutes * 60) ? DeckTheme.lime : DeckTheme.cyan)
-                            .frame(width: geometry.size.width * progress(elapsed, targetMinutes: active.estimatedMinutes))
+                            .fill(elapsed >= Double(target) ? DeckTheme.lime : DeckTheme.cyan)
+                            .frame(width: geometry.size.width * min(1, elapsed / Double(max(1, target))))
                     }
                 }
                 .frame(height: 2)
@@ -1053,10 +1054,6 @@ private struct FocusHUDView: View {
     private var activeTask: TaskItem? {
         guard let taskID = focus.active?.taskID else { return nil }
         return store.activeTasks.first { $0.id == taskID }
-    }
-
-    private func progress(_ elapsed: TimeInterval, targetMinutes: Int) -> Double {
-        min(1, elapsed / Double(max(60, targetMinutes * 60)))
     }
 
     private func formatDuration(_ seconds: Int) -> String {

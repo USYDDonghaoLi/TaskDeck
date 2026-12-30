@@ -288,7 +288,7 @@ final class TaskDatabase {
             // BEGIN IMMEDIATE a separate reader can copy the committed state
             // while another writer cannot slip in between validation and save.
             try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-            try withConnection(readOnly: true) { source in
+            _ = try withConnection(readOnly: true) { source in
                 try copyBackup(from: source, reason: "focus-record")
             }
             try writeRecord(change, in: database)
@@ -409,6 +409,48 @@ final class TaskDatabase {
             try stepDone(database, statement: deleteSessions)
             try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1")
             return true
+        }
+    }
+
+    func previewImport(_ data: Data) throws -> TaskDeckImportPreview {
+        let before = try withConnection(readOnly: true) { database in
+            try execute(database, sql: "BEGIN DEFERRED TRANSACTION")
+            defer { try? execute(database, sql: "ROLLBACK") }
+            return try readImportState(database)
+        }
+        return try TaskDeckImportPreview(data: data, before: before)
+    }
+
+    private func readImportState(_ database: OpaquePointer) throws -> TaskDeckImportState {
+        try TaskDeckImportState(
+            tasks: readTasks(database), sessions: readFocusSessions(database), active: readActiveFocus(database)
+        )
+    }
+
+    func applyImport(_ preview: TaskDeckImportPreview) throws {
+        try modify(reason: nil) { database in
+            let current = try readImportState(database)
+            if current.active != nil { throw TaskDeckImportError.destinationTimer }
+            guard current == preview.before else { throw TaskDeckImportError.stalePreview }
+
+            // The writer lock freezes the reviewed workspace. Back up its committed
+            // state through a second, read-only connection before replacing any rows.
+            let reason = preview.isLegacy ? "legacy-json-import" : "json-import"
+            do {
+                try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+                let backup = try withConnection(readOnly: true) { source in
+                    try copyBackup(from: source, reason: reason)
+                }
+                try validateDatabase(at: backup)
+            } catch {
+                throw TaskDeckImportError.backupFailed(error.localizedDescription)
+            }
+            try syncTasks(preview.after.tasks, in: database, replacingAll: !preview.isLegacy)
+            if preview.isLegacy {
+                try resetFocusWorkspace(database)
+            } else {
+                try writeFocus(sessions: preview.after.sessions, active: preview.after.active, in: database)
+            }
         }
     }
 
@@ -1054,7 +1096,8 @@ final class TaskDatabase {
         try copyBackup(from: source, reason: reason)
     }
 
-    private func copyBackup(from source: OpaquePointer, reason: String) throws {
+    @discardableResult
+    private func copyBackup(from source: OpaquePointer, reason: String) throws -> URL {
         let timestamp = Self.backupDateFormatter.string(from: Date())
         let safeReason = reason.replacingOccurrences(
             of: "[^A-Za-z0-9_-]",
@@ -1088,6 +1131,7 @@ final class TaskDatabase {
             throw TaskDatabaseError(operation: "Create backup", message: "SQLite backup failed")
         }
         try pruneBackups()
+        return destinationURL
     }
 
     private func backupInfo(for backupURL: URL) -> DatabaseBackupInfo {

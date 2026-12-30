@@ -31,11 +31,13 @@ struct LogicCheck {
         try checkEstimateAndTimingArchive()
         try checkSubtasksSearchAndFilters()
         try checkSharedWriteCoordination()
+        try checkSlotFocusGoal()
         try checkFocusLifecycle()
         try checkFocusRecordEditing()
         try checkFocusRecordCoordination()
         try checkFocusRecordBackup()
         try checkArchiveRoundTrip()
+        try checkImportPreviewAndRecovery()
         try checkCompletionStreak()
         checkLanguagePreference()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
@@ -1637,6 +1639,60 @@ struct LogicCheck {
     }
 
     @MainActor
+    private static func checkSlotFocusGoal() throws {
+        let root = temporaryRoot("TaskDeckSlotGoal")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let suite = "TaskDeckSlotGoalCheck-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing isolated preferences") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let base = Date(timeIntervalSince1970: 1_788_200_000.125)
+        func at(_ seconds: Int) -> Date { base.addingTimeInterval(Double(seconds)) }
+        let draft = TaskItem(direction: "Writing", title: "Draft", estimatedMinutes: 60)
+        let note = TaskItem(direction: "Writing", title: "Note", estimatedMinutes: 1)
+        let database = try TaskDatabase(url: url)
+        try database.replaceTasks([draft, note], reason: "slot-goal")
+        let focus = FocusStore(databaseURL: url, goalDefaults: defaults)
+        precondition(focus.beginOrToggle(draft, now: at(0)))
+        precondition(focus.finish(now: at(3_019))?.durationSeconds == 3_019)
+        precondition(focus.beginOrToggle(note, now: at(3_020)))
+        precondition(focus.finish(now: at(3_073))?.durationSeconds == 53)
+
+        let slots = SlotSuggestion.matches(tasks: [draft, note], sessions: focus.sessions,
+                                           activeID: nil, minutes: 15, now: at(3_100))
+        precondition(slots.count == 2 && slots[0].remainingSeconds == 581 && slots[1].remainingSeconds == 7)
+        precondition(focus.switchTo(slots[0], now: at(3_100)))
+        precondition(focus.active?.estimatedMinutes == 60 && focus.goalSeconds(for: focus.active!) == 581)
+        focus.pause(now: at(3_220))
+        let resumed = FocusStore(databaseURL: url, goalDefaults: defaults)
+        precondition(resumed.active?.isPaused == true && resumed.goalSeconds(for: resumed.active!) == 581)
+        precondition(resumed.elapsed(at: at(3_300)) == 120)
+        resumed.resume(now: at(3_300))
+        let running = FocusStore(databaseURL: url, goalDefaults: defaults)
+        precondition(running.goalSeconds(for: running.active!) == 581 && running.elapsed(at: at(3_765)) == 585)
+        precondition(running.switchTo(slots[1], now: at(3_765)))
+        precondition(running.seconds(for: draft.id) == 3_604)
+        precondition(running.goalSeconds(for: running.active!) == 7 && running.active?.estimatedMinutes == 1)
+        precondition(!running.switchTo(slots[0], now: at(3_766)))
+        precondition(running.switchTo(draft, now: at(3_770)))
+        precondition(running.goalSeconds(for: running.active!) == 3_600 && running.seconds(for: note.id) == 58)
+        _ = running.finish(now: at(3_800))
+        precondition(running.beginOrToggle(note, now: at(3_801)))
+        precondition(running.goalSeconds(for: running.active!) == 60)
+        running.discardActive()
+
+        let last = SlotSuggestion(task: note, remainingSeconds: 2)
+        precondition(running.switchTo(last, now: at(3_810)))
+        precondition(running.goalSeconds(for: running.active!) == 2)
+        try database.replaceFocus(sessions: running.sessions, active: running.active)
+        running.refreshFromDatabase()
+        precondition(running.goalSeconds(for: running.active!) == 60)
+        let tasks = try database.loadTasks()
+        precondition(tasks.first { $0.id == draft.id }?.estimatedMinutes == 60)
+    }
+
+    @MainActor
     private static func checkFocusLifecycle() throws {
         let root = temporaryRoot("TaskDeckFocusLifecycle")
         let databaseURL = root.appendingPathComponent("TaskDeck/taskdeck.sqlite3")
@@ -2006,6 +2062,109 @@ struct LogicCheck {
         precondition(targetTasks.tasks.first?.id == legacyTask.id)
         precondition(targetTasks.tasks.first?.title == legacyTask.title)
         precondition(targetFocus.sessions.count == 1)
+    }
+
+    @MainActor
+    private static func checkImportPreviewAndRecovery() throws {
+        let root = temporaryRoot("TaskDeckImportPreview")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let db = try TaskDatabase(url: url)
+        let now = Date(timeIntervalSince1970: 1_788_200_000)
+        let task = TaskItem(direction: "Review", title: "Local", estimatedMinutes: 30, createdAt: now)
+        let trash = TaskItem(direction: "", title: "Removed", estimatedMinutes: 10,
+                             createdAt: now.addingTimeInterval(1), deletedAt: now.addingTimeInterval(2))
+        let record = FocusSession(taskID: task.id, taskTitle: task.title, direction: task.direction,
+                                  startedAt: now.addingTimeInterval(-30), endedAt: now, durationSeconds: 30)
+        try db.replaceAll(tasks: [task, trash], sessions: [record], active: nil, reason: "seed")
+        let store = TaskStore(databaseURL: url)
+        let focus = FocusStore(databaseURL: url)
+        let legacy = Data(#"[{"title":"Imported"}]"#.utf8)
+        let backups = try store.listBackups().count
+        let list = try store.previewImport(legacy)
+        precondition(list.isLegacy && list.before.taskCount == 1 && list.before.trashCount == 1)
+        precondition(list.after.taskCount == 1 && list.after.trashCount == 0 && list.after.sessions == [record])
+        let countAfterPreview = try store.listBackups().count
+        precondition(backups == countAfterPreview && store.tasks == [task, trash])
+
+        // Another window starts a timer while the confirmation is open.
+        var localTimer = ActiveFocus(taskID: task.id, taskTitle: task.title, direction: task.direction,
+                                     initiatedAt: now, estimatedMinutes: 30, runningSince: now, accumulatedSeconds: 0)
+        for running in [true, false] {
+            localTimer.runningSince = running ? now : nil
+            try db.replaceFocus(sessions: [record], active: localTimer)
+            let beforeCount = try db.listBackups().count
+            do {
+                try store.importArchive(list, focusStore: focus)
+                preconditionFailure("A timer started after preview must block a legacy import")
+            } catch TaskDeckImportError.destinationTimer {}
+            do {
+                try store.importArchive(legacy, focusStore: focus)
+                preconditionFailure("Legacy import displaced an active timer")
+            } catch TaskDeckImportError.destinationTimer {}
+            let active = try db.loadActiveFocus()
+            let afterCount = try db.listBackups().count
+            precondition(active == localTimer && beforeCount == afterCount)
+        }
+
+        let incoming = TaskItem(direction: "Test", title: "New", estimatedMinutes: 20, createdAt: now)
+        let timer = ActiveFocus(taskID: incoming.id, taskTitle: incoming.title, direction: incoming.direction,
+                                initiatedAt: now, estimatedMinutes: 20, runningSince: now, accumulatedSeconds: 0)
+        var completed = incoming
+        completed.completedAt = now
+        var removed = incoming
+        removed.deletedAt = now
+        for invalid in [[], [completed], [removed]] {
+            let bad = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: invalid, focusSessions: [], activeFocus: timer))
+            do {
+                _ = try store.previewImport(bad)
+                preconditionFailure("A backup timer must refer to an open task")
+            } catch TaskDeckImportError.invalidTimerTask {}
+        }
+        let full = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [incoming], focusSessions: [], activeFocus: timer))
+        do {
+            try store.importArchive(full, focusStore: focus)
+            preconditionFailure("A full import must not replace a paused timer")
+        } catch TaskDeckImportError.destinationTimer {}
+        try db.replaceFocus(sessions: [record], active: nil)
+        let previous = try store.previewImport(full)
+        precondition(!previous.isLegacy && previous.before.active == nil && previous.after.active == timer)
+        precondition(previous.before.sessions == [record] && previous.after.sessions.isEmpty)
+        var edited = task
+        edited.title = "Changed after preview"
+        try db.replaceTasks([edited, trash])
+        do {
+            try store.importArchive(previous, focusStore: focus)
+            preconditionFailure("An edit with unchanged counts must invalidate an import preview")
+        } catch TaskDeckImportError.stalePreview {}
+
+        // A file occupying the backup directory must abort before any replacement.
+        let blocked = root.appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        let unwritable = try TaskDatabase(url: url, backupDirectory: blocked)
+        let reviewed = try store.previewImport(full)
+        do {
+            try unwritable.applyImport(reviewed)
+            preconditionFailure("No backup means no import")
+        } catch TaskDeckImportError.backupFailed {}
+        let preserved = try store.previewImport(full)
+        precondition(preserved.before == reviewed.before && preserved.before.tasks == [edited, trash])
+        try store.importArchive(reviewed, focusStore: focus)
+        precondition(store.tasks == [incoming] && focus.active == timer && focus.sessions.isEmpty)
+        let backup = try store.listBackups().first { $0.url.lastPathComponent.contains("-json-import-") }!
+        precondition(backup.isValid)
+        do {
+            try store.restoreBackup(backup, focusStore: focus)
+            preconditionFailure("Database restore displaced an active timer")
+        } catch TaskDeckImportError.destinationTimer {}
+        _ = focus.finish(now: now.addingTimeInterval(60))
+        try store.restoreBackup(backup, focusStore: focus)
+        precondition(store.tasks == [edited, trash] && focus.active == nil && focus.sessions == [record])
+
+        let confirmed = try store.previewImport(legacy)
+        try store.importArchive(confirmed, focusStore: focus)
+        precondition(store.tasks.map(\.id) == confirmed.after.tasks.map(\.id))
+        precondition(focus.sessions == [record] && focus.active == nil)
     }
 
     @MainActor

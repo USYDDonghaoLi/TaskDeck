@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+网页在同一站点存储中保留一份导入或恢复前的工作区副本，可能包含已替换的任务、备注和专注记录。恢复副本不写入导出的 JSON。浏览器可使用本地锁协调多个标签页，协调机制不向服务器传输数据。空档专注目标只保存在本机。
+
 Mac 和网页版的 Planner 仅用本地任务计算时间块和冲突。两端都不读取系统日历，不需要日历权限。
 
 自定义提醒时间随任务一起备份。网页在当前标签页的会话存储中暂存待提醒任务的编号和时间，用于恢复未读提醒。提醒仅在网页内显示，无需开启浏览器推送。Mac 系统通知可能显示任务标题和方向，预览可在系统设置中管理。
@@ -53,6 +55,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+The browser stores one pre-import or pre-restore workspace locally. It can include replaced tasks, notes and focus records. JSON exports exclude this recovery copy. Browser locks coordinate tabs locally without sending data to a server. A suggested focus goal is local to the device.
 
 Planner calculates time blocks and overlaps from local tasks on both Mac and Web. Neither client reads system calendars or requests calendar access.
 

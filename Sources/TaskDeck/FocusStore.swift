@@ -12,6 +12,40 @@ final class FocusStore: ObservableObject {
     private var database: TaskDatabase?
     private var sharedChangeObserver: NSObjectProtocol?
 
+    // A recommendation sets a local goal for one run, never a task estimate or an archive field.
+    private struct SlotGoal: Codable {
+        static let key = "TaskDeck.slotGoal.v1"
+        let workspace: String?
+        let taskID: UUID
+        let initiatedAt: Date
+        let seconds: Int
+
+        func matches(_ active: ActiveFocus?, in workspace: String?) -> Bool {
+            guard let active, self.workspace == workspace, taskID == active.taskID,
+                  seconds > 0, seconds <= TaskItem.maximumEstimatedMinutes * 60 else { return false }
+            return abs(initiatedAt.timeIntervalSince(active.initiatedAt)) < 0.000_001
+        }
+    }
+    private let goalDefaults: UserDefaults?
+    private var workspace: String?
+    @Published private var slotGoal: SlotGoal?
+
+    func goalSeconds(for active: ActiveFocus) -> Int {
+        if let slotGoal, slotGoal.matches(active, in: workspace) { return slotGoal.seconds }
+        return active.estimatedMinutes * 60
+    }
+
+    private func restoreGoal(in workspace: String?) {
+        self.workspace = workspace
+        if let goalDefaults {
+            slotGoal = goalDefaults.data(forKey: SlotGoal.key).flatMap { try? JSONDecoder().decode(SlotGoal.self, from: $0) }
+        }
+        if let slotGoal, !slotGoal.matches(active, in: workspace) {
+            self.slotGoal = nil
+            goalDefaults?.removeObject(forKey: SlotGoal.key)
+        }
+    }
+
     var canUndoRecordChange: Bool { recordUndo != nil }
 
     func clearRecordUndo() {
@@ -45,6 +79,7 @@ final class FocusStore: ObservableObject {
             active = result.active
             persistenceError = nil
             if let change = result.change {
+                restoreGoal(in: change.workspace)
                 if case .undo = request { clearRecordUndo() } else { recordUndo = change }
                 TaskDeckShared.notifyDataChanged()
             }
@@ -57,10 +92,12 @@ final class FocusStore: ObservableObject {
     init(
         databaseURL: URL? = nil,
         legacyDirectory: URL? = nil,
-        calendar: Calendar = .autoupdatingCurrent
+        calendar: Calendar = .autoupdatingCurrent,
+        goalDefaults: UserDefaults? = nil
     ) {
         self.databaseURL = databaseURL ?? TaskDeckShared.databaseURL()
         self.calendar = calendar
+        self.goalDefaults = goalDefaults ?? (databaseURL == nil ? .standard : nil)
         do {
             let database = try TaskDatabase(url: self.databaseURL)
             if databaseURL == nil || legacyDirectory != nil {
@@ -118,6 +155,19 @@ final class FocusStore: ObservableObject {
             accumulatedSeconds: 0
         )
         return persistActive(started, matching: nil, reason: "focus-start")
+    }
+
+    @discardableResult
+    func switchTo(_ suggestion: SlotSuggestion, now: Date = Date()) -> Bool {
+        let task = suggestion.task
+        guard task.id != active?.taskID, suggestion.remainingSeconds > 0,
+              suggestion.remainingSeconds == task.estimatedMinutes * 60 - seconds(for: task.id),
+              switchTo(task, now: now), let active, active.taskID == task.id else { return false }
+        let goal = SlotGoal(workspace: workspace, taskID: task.id, initiatedAt: active.initiatedAt,
+                            seconds: suggestion.remainingSeconds)
+        slotGoal = goal
+        if let data = try? JSONEncoder().encode(goal) { goalDefaults?.set(data, forKey: SlotGoal.key) }
+        return true
     }
 
     @discardableResult
@@ -301,6 +351,7 @@ final class FocusStore: ObservableObject {
         let state = try database.loadFocusState()
         sessions = state.sessions
         active = state.active
+        restoreGoal(in: state.workspace)
         if let recordUndo, state.workspace != recordUndo.workspace {
             clearRecordUndo()
         }

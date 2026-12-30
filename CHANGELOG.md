@@ -2,6 +2,12 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.1.1 (Build 31) - Safer imports and scheduling
+
+Review the before and after counts before replacing data. Legacy lists replace tasks only and preserve focus history and budget. End active or paused timers before importing such a list. Mac backs up locally. Web keeps one recovery point in Settings, serializes writes across supported tabs and rejects stale saves. If storage is full, replacement fails without overwriting the old workspace.
+
+Starting a time suggestion uses the remaining time as the session goal without editing the estimate. Budget moves warn about conflicts and late plans before saving.
+
 ## 3.1.0 (Build 30) - Mac and Web workspace refresh
 
 - Put tasks first with a single Add task button, fine row separators and a compact Today summary. Expand the summary to see the daily budget and actual focus time.

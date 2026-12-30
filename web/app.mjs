@@ -1,9 +1,12 @@
-import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+import {newDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+  decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
+  workspaceUpdate, withStorageLock, saveWorkspace,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
+  startSlotFocus, matchingSlotGoal, focusTimerTarget,
   focusRecords, focusRecordDirection, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
-  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan,
+  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -88,30 +91,37 @@ const storageKey = 'taskdeck.web.v1';
 const reminderKey = 'taskdeck.reminders.v1';
 let reminderCheckpoint = [], lastCheckpoint = '', shownReminders = [], remindersSuspended = false;
 let reminderLabels = [];
-let saved = null, state, locked = false;
-const encode = data => JSON.stringify({deck:JSON.parse(serializeDeck(data.deck)),samples:data.samples});
+let saved = null, state, locked = false, pendingRefresh = false;
 function decode(raw) {
-  const data = JSON.parse(raw);
-  return {deck:parseDeck(JSON.stringify(data.deck)), samples:Array.isArray(data.samples)?data.samples:[]};
+  const data = decodeWorkspace(raw);
+  data.slotGoal = matchingSlotGoal(data.deck, data.slotGoal);
+  return data;
 }
 function warn(message) {
   $('#warning').textContent = message;
   $('#warning').hidden = false;
 }
+function limitedStorage() {
+  warn('This browser cannot coordinate saves across tabs. Edit TaskDeck in one tab at a time.');
+}
 try {
   saved = localStorage.getItem(storageKey);
-  state = saved ? decode(saved) : demo();
-  if (saved) {
+  if (saved === null) {
+    await withStorageLock(storageKey, () => {
+      if (localStorage.getItem(storageKey) === null) {
+        state = demo();
+        saveWorkspace(localStorage, storageKey, null, state);
+      }
+    }, limitedStorage);
+    saved = localStorage.getItem(storageKey);
+  }
+  if (saved !== null) {
+    state = decode(saved);
     try { reminderCheckpoint = JSON.parse(sessionStorage.getItem(reminderKey)); }
     catch { /* A fresh tab starts with only future reminders. */ }
-  }
-  if (!saved) {
-    const raw = encode(state);
-    localStorage.setItem(storageKey,raw);
-    saved = raw;
-  }
+  } else throw new Error('Storage unavailable.');
 } catch {
-  if (saved) {
+  if (saved !== null) {
     locked = true;
     state = {deck:newDeck(),samples:[]};
     warn('This workspace could not be read. Editing is disabled. Download the original data in Settings.');
@@ -140,41 +150,65 @@ function error(message) {
   if (modal.open) $('#formError').textContent = message;
   else toast(message);
 }
-function change(mutate, replaceWorkspace = false) {
+async function change(mutate, replacing = false) {
   try {
     if (locked) throw new Error('Workspace unavailable. Check Settings.');
+    if (replacing && saved === null) throw new Error('Enable browser storage to save a recovery point before importing.');
+    const expected = saved;
     const copy = structuredClone(state);
     if (mutate(copy.deck,copy) === false) return true;
+    copy.slotGoal = matchingSlotGoal(copy.deck, copy.slotGoal);
     if (saved !== null) {
-      const raw = encode(copy);
-      if (localStorage.getItem(storageKey)!==saved) {
-        clearRecordUndo();
-        suspendReminders();
-        throw new Error('This workspace changed in another tab. Reload before editing.');
+      const written = await withStorageLock(storageKey, () => {
+        if (saved !== expected) return false;
+        const raw = saveWorkspace(localStorage, storageKey, expected, copy, replacing);
+        if (raw === null) return false;
+        saved = raw;
+        state = copy;
+        return true;
+      }, limitedStorage);
+      if (!written) {
+        refreshWorkspace();
+        throw new Error(modal.open ? draftWarning : 'Workspace changed. Review the latest tasks and try again.');
       }
-      try { localStorage.setItem(storageKey,raw); }
-      catch { throw new Error('Could not save. Check browser storage and export a backup.'); }
-      saved = raw;
-    }
-    state = copy;
-    if (replaceWorkspace) reminderCheckpoint = [];
+    } else state = copy;
+    if (replacing) reminderCheckpoint = [];
     remindersSuspended = false;
     render();
     return true;
   } catch (e) { error(e.message); return false; }
 }
-window.addEventListener('storage', e => {
-  if ((e.key!==storageKey && e.key!==null) || e.newValue===saved) return;
-  clearRecordUndo();
-  if (modal.open || !e.newValue) {
+const draftWarning = 'Another tab changed this workspace. Your changes were not saved. Copy any draft before closing this dialog to load the latest data.';
+function refreshWorkspace() {
+  if (locked || saved === null) return;
+  try {
+    // Storage events can arrive late or out of order. Only use the current value.
+    const update = workspaceUpdate(localStorage, storageKey, saved, modal.open);
+    if (!update) return;
+    const {latest, deferred} = update;
+    clearRecordUndo();
+    if (deferred) {
+      pendingRefresh = true;
+      suspendReminders();
+      if (modal.open) error(draftWarning);
+      return warn(latest === null ? 'This workspace was cleared elsewhere. Export a copy before reloading.' : draftWarning);
+    }
+    state = decode(latest);
+    saved = latest;
+    if (pendingRefresh) $('#warning').hidden = true;
+    pendingRefresh = false;
+    remindersSuspended = false;
+    render();
+  } catch {
     suspendReminders();
-    const message = 'The workspace changed in another tab. Reload before saving.';
-    if (modal.open) error(message);
-    return warn(message);
+    warn('Could not load changes from another tab. Export a copy before reloading.');
   }
-  try { state = decode(e.newValue); saved = e.newValue; remindersSuspended = false; render(); }
-  catch { suspendReminders(); warn('Could not load changes from another tab.'); }
+}
+window.addEventListener('storage', e => {
+  if (e.key === storageKey || e.key === null) refreshWorkspace();
 });
+window.addEventListener('pageshow', refreshWorkspace);
+modal.addEventListener('close', () => { if (pendingRefresh) refreshWorkspace(); });
 function complete(deck,copy,id) {
   const next = toggleTask(deck,id).generatedNextTaskID;
   if (next && copy.samples.includes(id) && !copy.samples.includes(next)) copy.samples.push(next);
@@ -409,8 +443,7 @@ function syncRowClock() {
 function tick() {
   const sec = elapsed(state.deck);
   const active = state.deck.activeFocus;
-  const limit = (clockMode==='task' ? taskByID(selected)?.estimatedMinutes || goal : goal)*60;
-  const countdown = clockMode!=='stopwatch';
+  const {limit, countdown} = focusTimerTarget(state.deck, state.slotGoal, clockMode, goal, taskByID(selected)?.estimatedMinutes);
   const left = countdown ? Math.abs(limit-sec) : sec;
   const over = countdown && sec>limit;
   const display = (over?'+':'')+pad(Math.floor(left/60))+':'+pad(left%60);
@@ -420,8 +453,10 @@ function tick() {
   syncRowClock();
   $('#arc').style.strokeDashoffset=String(100*Math.min(1,sec/limit));
   $('#jump strong').textContent = display + ' · ' + $('#clockLabel').textContent;
-  if (active && countdown && sec>=limit && announced!==active.initiatedAt) {
-    announced = active.initiatedAt;
+  const run = active ? active.taskID + ':' + active.initiatedAt : '';
+  if (!active) announced = '';
+  if (active && countdown && sec>=limit && announced!==run) {
+    announced = run;
     toast('Focus goal reached. Finish your session or keep going.');
   }
 }
@@ -447,31 +482,49 @@ function dialog(title,body,save,onSubmit,extra='') {
     ${body}<p role="alert" id="formError"></p>
     ${save?`<footer>${extra}<button type="button" data-action="close" class="secondary">Cancel</button><button type="submit" class="primary">${save}</button></footer>`:''}</form>`;
   const form=$('#modal form');
-  form.onsubmit=e=>{
+  form.onsubmit=async e=>{
     e.preventDefault();
-    if (onSubmit?.(new FormData(form))===true) modal.close();
+    if (form.inert || !onSubmit) return;
+    const data = new FormData(form);
+    form.inert = true;
+    try {
+      if (await onSubmit(data) === true && form.isConnected) modal.close();
+    } finally { form.inert = false; }
   };
+  modal.oncancel = event => { if (form.inert) event.preventDefault(); };
   if(!modal.open) modal.showModal();
   modal.scrollTop=0;
   $('#modal [autofocus]')?.focus();
   return form;
 }
 
-function finish(next='', fromSuggestion=false) {
+async function play(id, slot) {
+  if (id && state.deck.activeFocus && state.deck.activeFocus.taskID !== id) return finish(id, slot);
+  const target = id || selected;
+  const success = await change((deck, copy) => {
+    if (slot) copy.slotGoal = startSlotFocus(deck, target, slot);
+    else focusStart(deck, target);
+  });
+  if (success && slot) clearSlots();
+}
+
+function finish(next='', slot=null) {
   const active=state.deck.activeFocus;
   if(!active) return;
   const others=openTasks().filter(t=>t.id!==active.taskID);
   dialog('Finish focus',`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
     <label>Outcome<textarea name="note" placeholder="What did you get done?" rows="3"></textarea></label>
     <label class="inline"><input type="checkbox" name="complete">Complete this task</label>
-    <label>Up next<select name="next">${option('','Stop focusing',next)}${taskOptions(others,next)}</select></label>`,'Finish',data=>{
-    const success = change((deck,copy)=>{
+    <label>Up next<select name="next">${option('','Stop focusing',next)}${taskOptions(others,next)}</select></label>`,'Finish',async data=>{
+    const success = await change((deck,copy)=>{
       const now=new Date();
       focusStop(deck,now,data.get('note'));
       if(data.has('complete')) complete(deck,copy,active.taskID);
-      if(data.get('next')) focusStart(deck,data.get('next'),now);
+      const chosen = data.get('next');
+      if (slot && chosen === next) copy.slotGoal = startSlotFocus(deck, chosen, slot, now);
+      else if (chosen) focusStart(deck, chosen, now);
     });
-    if (success && fromSuggestion && data.get('next')) clearSlots();
+    if (success && slot && data.get('next')) clearSlots();
     return success;
   });
 }
@@ -479,7 +532,7 @@ function timerSettings() {
   const form=dialog('Timer settings',`<label>Timer mode<select name="mode">
     ${option('countdown','Fixed focus goal',clockMode)}${option('task','Use task estimate',clockMode)}${option('stopwatch','Stopwatch',clockMode)}
     </select></label><label>Focus goal (minutes)<input type="number" min="1" max="3600" name="goal" value="${goal}" required></label>
-    <p>The timer keeps recording after your goal until you pause or finish.</p>`,'Save',data=>{
+    <p>Starting a suggestion counts down its remaining time for that session only. The timer keeps recording until you pause or finish.</p>`,'Save',data=>{
       goal=Number(data.get('goal')||goal);
       clockMode=data.get('mode');
       try {localStorage.setItem('taskdeck.timer.v1',JSON.stringify({goal,clockMode}));} catch {toast('Timer settings only apply to this tab.');}
@@ -503,41 +556,87 @@ function download(filename,text,type='text/plain') {
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 }
+function workspaceSummary(title, deck) {
+  const trash = deck.tasks.filter(task => task.deletedAt).length;
+  const done = deck.tasks.filter(task => task.completedAt && !task.deletedAt).length;
+  const active = deck.activeFocus;
+  return `<div class="recordSummary"><strong>${title}</strong>
+    <p>${deck.tasks.length - trash - done} open · ${done} done · ${trash} in Trash</p>
+    <p>${deck.focusSessions.length} focus records · ${minutes(deck.budgetMinutes)} daily budget</p>
+    <p>${active ? (active.runningSince ? 'Running' : 'Paused') + ' · ' + esc(active.taskTitle) : 'No active timer'}</p></div>`;
+}
+function confirmWorkspace(replacement, mode) {
+  const restore = mode === 'restore';
+  const legacy = mode === 'legacy';
+  const scope = legacy
+    ? 'Legacy task list. Only tasks, including Trash, will be replaced. Focus history and daily budget stay here.'
+    : 'Tasks, Trash, focus history, timer and daily budget will be replaced.';
+  const form = dialog(restore ? 'Restore previous workspace?' : 'Replace workspace?', `
+    <p>${scope}</p>
+    <div class="pair">
+      ${workspaceSummary('Current', state.deck)}
+      ${workspaceSummary(restore ? 'After restore' : 'After import', replacement.deck)}
+    </div>
+    <p>The current workspace, including samples, will become your only recovery point in this browser.</p>
+    <button type="button" class="secondary" data-action="backup">Back up current data</button>`,
+    restore ? 'Restore' : legacy ? 'Replace tasks' : 'Replace workspace', async () => {
+      const ok = await change((deck, copy) => {
+        Object.assign(copy, replaceWorkspace(copy, replacement));
+      }, true);
+      if (ok) {
+        clearRecordUndo();
+        navigate('today');
+        toast(restore ? 'Workspace restored.' : 'Backup imported. Restore the previous workspace in Settings.');
+      }
+      return ok;
+    });
+  form.querySelector('footer [data-action=close]').focus();
+}
 function dataDialog() {
   if(locked) {
     dialog('Recover workspace','<p>The saved data could not be read. Download a copy before clearing your browser storage.</p><button type="button" class="secondary" data-action="backup">Download original data</button>');
     return;
   }
-  const form=dialog('Workspace settings',`<p>Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data. Import replaces this workspace.</p>
+  const point = state.recovery;
+  const form=dialog('Workspace settings',`<p>Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data.</p>
     <div class="shortcuts"><button type="button" class="secondary" data-action="budget">Daily budget</button>
     <button type="button" class="secondary" data-action="timer">Timer settings</button></div>
     ${state.samples.length?`<p>Sample tasks and their focus history are excluded from backups.</p><button class="small" type="button" data-action="clear">Remove sample data</button>`:''}
     <button type="button" class="primary" data-action="backup">${icon('data')} Export JSON</button>
+    ${point ? `<div class="sectionTitle">Recovery point</div>
+      <p>Saved before the last import or restore. Only available in this browser.</p>
+      <div class="shortcuts"><button type="button" class="secondary" id="restoreWorkspace">Restore previous workspace</button>
+      <button type="button" class="small" id="discardRecovery">Delete recovery point</button></div>` : ''}
     <label>Import a TaskDeck JSON backup<input type="file" id="upload" accept=".json,application/json"></label>`);
+  if (point) {
+    $('#restoreWorkspace').onclick = () => {
+      try { confirmWorkspace(previewWorkspaceRestore(state), 'restore'); }
+      catch { error('This recovery point could not be read. Your current workspace was not changed.'); }
+    };
+    $('#discardRecovery').onclick = () => {
+      dialog('Delete recovery point?', '<p>The previous workspace will be permanently deleted. Current tasks and history will stay.</p>',
+        'Delete recovery point', () => change((deck, copy) => discardRecovery(copy)));
+    };
+  }
   $('#upload').onchange=async e=>{
     const file=e.target.files[0];
     if(!file) return;
     try {
       if(file.size>50*1024*1024) throw new Error('File exceeds 50 MB.');
-      const incoming=parseDeck(await file.text());
+      const {legacy, replacement} = previewWorkspaceImport(state, await file.text());
       if(!modal.open || !form.isConnected) return;
-      dialog('Replace workspace?',`<p>Import ${incoming.tasks.length} tasks and ${incoming.focusSessions.length} focus records? This replaces all tasks, history and the running timer in this browser.</p>
-        <button type="button" class="secondary" data-action="backup">Back up current data</button>`,'Replace workspace',()=>{
-        const ok=change((deck,copy)=>{copy.deck=incoming;copy.samples=[];}, true);
-        if(ok) {clearRecordUndo();navigate('today');toast('Backup imported.');}
-        return ok;
-      });
-    } catch {
+      confirmWorkspace(replacement, legacy ? 'legacy' : 'archive');
+    } catch (err) {
       if(form.isConnected) {
-        error('Could not read this TaskDeck backup. Check the format and size (up to 50 MB).');
+        error(err.message.startsWith('Stop the running') ? err.message : 'Could not read this TaskDeck backup. Check the format and size (up to 50 MB).');
         e.target.value='';
       }
     }
   };
 }
 function confirmClear() {
-  dialog('Remove sample data?',`<p>This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.</p>`,'Remove samples',()=>{
-    const ok=change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
+  dialog('Remove sample data?',`<p>This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.</p>`,'Remove samples',async ()=>{
+    const ok=await change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
     if(ok) {clearRecordUndo();navigate('today');}
     return ok;
   });
@@ -550,12 +649,12 @@ function filterEditor() {
   } catch {
     views = null;
   }
-  const storeViews = next => {
+  const storeViews = next => withStorageLock(viewsKey, () => {
     const raw = JSON.stringify(next);
     parseSavedViews(raw);
     if (localStorage.getItem(viewsKey) !== original) throw new Error('Views changed elsewhere. Close and reopen Filters.');
     localStorage.setItem(viewsKey, raw);
-  };
+  }, limitedStorage);
   const scope = saved => saved.query ? `Search “${saved.query}”` : saved.direction || labels[saved.view];
   const options = (items, value) => Object.entries(items)
     .map(([key, title]) => `<option value="${key}"${key === value ? ' selected' : ''}>${title}</option>`).join('');
@@ -573,10 +672,10 @@ function filterEditor() {
     ${(views ?? []).map((item, i) => `<div class="savedView">
       <button type="button" data-recall="${i}">${esc(item.name)}<small>${esc(scope(item))} · ${priorityFilters[item.priority]} · ${dateFilters[item.date]}</small></button>
       <button type="button" class="small" data-remove="${i}" aria-label="Remove ${esc(item.name)}">Remove</button>
-    </div>`).join('')}`, 'Apply', fd => {
+    </div>`).join('')}`, 'Apply', async fd => {
     const next = {...current, priority:fd.get('priority'), date:fd.get('date'), name:(fd.get('viewName') || '').trim()};
     if (next.name) {
-      try { storeViews([...views, next]); }
+      try { await storeViews([...views, next]); }
       catch (err) { error(err.message); return false; }
     }
     priorityFilter = next.priority;
@@ -605,8 +704,8 @@ function filterEditor() {
       const index = Number(control.dataset.remove);
       const item = views[index];
       dialog('Remove saved view?',`<p class="viewScope">Remove “${esc(item.name)}”? All tasks will stay.</p>`,
-        'Remove', () => {
-          try { storeViews(views.filter(entry => entry !== item)); }
+        'Remove', async () => {
+          try { await storeViews(views.filter(entry => entry !== item)); }
           catch (err) { error(err.message); return false; }
           filterEditor();
           return false;
@@ -621,7 +720,7 @@ function drawer(open) {
   if(open) $('#sidebar button').focus();
 }
 $('#shade').onclick=()=>drawer(false);
-document.addEventListener('click',e=>{
+document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-action]');
   if(!el) return;
   const id=el.closest('[data-id]')?.dataset.id;
@@ -636,22 +735,17 @@ document.addEventListener('click',e=>{
     case 'direction': navigate('all',el.dataset.name);break;
     case 'new': editor();break;
     case 'edit': case 'reopenEdit': editor(taskByID(id));break;
-    case 'restore': if(change(deck=>restoreTask(deck,id))) toast('Task restored.');break;
+    case 'restore': if(await change(deck=>restoreTask(deck,id))) toast('Task restored.');break;
     case 'toggle': change((deck,copy)=>complete(deck,copy,id));break;
     case 'schedule': change(deck=>saveTask(deck,{id,dueAt:dateAt(0)}));break;
     case 'skip':
-      if (change(deck => skipOccurrence(deck, id))) {
+      if (await change(deck => skipOccurrence(deck, id))) {
         const next = taskByID(id);
         toast(`Skipped once · Next plan ${dayKey(next.dueAt)} ${time(next.dueAt)}`);
       }
       break;
     case 'budget': budgetEditor();break;
-    case 'play': {
-      const fromSuggestion = el.classList.contains('slotMatch');
-      if(id && state.deck.activeFocus && state.deck.activeFocus.taskID!==id) finish(id, fromSuggestion);
-      else if (change(deck=>focusStart(deck,id||selected)) && fromSuggestion) clearSlots();
-      break;
-    }
+    case 'play': play(id, el.classList.contains('slotMatch') ? slotMinutes : null);break;
     case 'pause': change(deck=>focusPause(deck));break;
     case 'stop': finish();break;
     case 'jump':
@@ -684,7 +778,7 @@ $('#slotPicker').onclick = e => {
   renderSlots();
   $('#slotToggle').focus({preventScroll:true});
 };
-$('#focus').onchange=e=>{
+$('#focus').onchange=async e=>{
   const input=e.target;
   if(input.id==='choose') {
     if(state.deck.activeFocus) {
@@ -695,7 +789,7 @@ $('#focus').onchange=e=>{
   } else if(input.hasAttribute('data-step')) {
     const subtasks=structuredClone(taskByID(selected).subtasks);
     subtasks[Number(input.dataset.step)].completedAt=input.checked?new Date():null;
-    if(!change(deck=>saveTask(deck,{id:selected,subtasks}))) input.checked=!input.checked;
+    if(!await change(deck=>saveTask(deck,{id:selected,subtasks}))) input.checked=!input.checked;
   }
 };
 const quickField = $('#quick input');
@@ -742,11 +836,12 @@ $('#quickToggle').onclick = () => {
   renderQuickPreview();
   quickField.focus({preventScroll: true});
 };
-$('#quick').onsubmit = event => {
+$('#quick').onsubmit = async event => {
   event.preventDefault();
   if (composing) return;
+  const draft = quickField.value;
   const {task, hasTokens, schedule} = quickDraft();
-  if (change(deck => saveTask(deck, task))) {
+  if (await change(deck => saveTask(deck, task)) && quickField.value === draft && !composing) {
     if (hasTokens) toast(`Task added · ${schedule}`);
     quickField.value = '';
     renderQuickPreview();
@@ -985,46 +1080,63 @@ function editor(t) {
       }
     }
   });
-  if (t) form.querySelector('[data-trash]').onclick = event => {
+  if (t) form.querySelector('[data-trash]').onclick = async event => {
     event.stopPropagation();
-    if (change(deck => trashTask(deck, t.id))) {
-      modal.close();
+    if (await change(deck => trashTask(deck, t.id))) {
+      if (form.isConnected) modal.close();
       toast('Moved to Trash');
     }
   };
 }
 
 function budgetEditor() {
+  const target = dateAt(1);
+  let proposal = [];
   const { planned } = budget(state.deck);
   const open = tasksFor(state.deck, 'today').filter(t => !t.completedAt);
   const body = `
     <label>Daily budget (min)<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
     <p aria-live="polite" data-summary></p>
     <p class="deadline late" data-move-warning role="status"></p>
+    <label class="inline" data-approve hidden><input type="checkbox" name="approve">Move despite the warnings</label>
     <div data-replan hidden>
       <div class="sectionTitle">Move to tomorrow at 9 AM</div>
       ${open.map(t => `<label class="inline"><input type="checkbox" name="move" value="${esc(t.id)}">${esc(t.title)} · ${minutes(t.estimatedMinutes)}</label>`).join('')}
     </div>`;
   const form = dialog('Daily budget', body, 'Save plan', data => change(deck => {
     deck.budgetMinutes = Number(data.get('budget'));
-    const tomorrow = dateAt(1);
-    for (const id of data.getAll('move')) saveTask(deck, {id, dueAt: tomorrow});
+    if (dayKey(dateAt(1)) !== dayKey(target)) throw new Error('The day changed. Reopen the daily budget.');
+    for (const {task, conflicts} of proposal) movePlan(deck, task, target, conflicts);
   }));
   function preview() {
     const limit = form.elements.budget.valueAsNumber;
     const selected = new Set(new FormData(form).getAll('move'));
     const moved = open.reduce((total, t) => total + (selected.has(t.id) ? t.estimatedMinutes : 0), 0);
     const remaining = limit - planned + moved;
-    const tomorrow = dayKey(dateAt(1));
+    const tomorrow = dayKey(target);
     const late = open.filter(t => selected.has(t.id) && t.deadlineDay && t.deadlineDay < tomorrow);
-    form.querySelector('[data-move-warning]').textContent = late.length
-      ? 'Planned after deadline · ' + late.map(t => t.title).join(', ') : '';
+    const warnings = late.length ? ['Planned after deadline · ' + late.map(t => t.title).join(', ')] : [];
+    const save = form.querySelector('[type=submit]');
+    save.disabled = false;
+    try {
+      proposal = previewBudgetMoves(state.deck, selected, target);
+      for (const {task, conflicts} of proposal) {
+        if (conflicts.length) warnings.push(task.title + ' conflicts with ' + conflicts.map(t => t.title).join(', '));
+      }
+    } catch (e) {
+      warnings.push(e.message);
+      save.disabled = true;
+    }
+    form.querySelector('[data-move-warning]').textContent = warnings.join(' · ');
+    form.querySelector('[data-approve]').hidden = !warnings.length || save.disabled;
+    form.elements.approve.required = warnings.length > 0 && !save.disabled;
+    form.elements.approve.checked = false;
     form.querySelector('[data-replan]').hidden = !open.length || (planned <= limit && !selected.size);
     form.querySelector('[data-summary]').textContent = Number.isFinite(limit)
       ? `${minutes(planned - moved)} planned today · ${minutes(Math.abs(remaining))} ${remaining < 0 ? 'over budget' : 'left'}`
       : `${minutes(planned - moved)} planned today`;
   }
-  form.addEventListener('input', preview);
+  form.addEventListener('input', event => { if (event.target.name !== 'approve') preview(); });
   preview();
 }
 
@@ -1429,13 +1541,13 @@ function placementEditor(context, task, dropped) {
     ${task.reminderAt ? `<p>Custom reminder stays at ${esc(reminderLabel(task.reminderAt))}.</p>` :
       task.reminderEnabled ? '<p>Reminder follows the new plan.</p>' : ''}
     ${state.deck.activeFocus?.taskID === task.id ? '<p>Your current timer will continue unchanged.</p>' : ''}`,
-    'Move task', () => {
+    'Move task', async () => {
       if (!approved || selectedStart() !== approved.start) {
         update();
         error('Review the selected time before saving.');
         return;
       }
-      if (!change(deck => movePlan(deck, task, approved.start, approved.conflicts))) return;
+      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts))) return;
       planner({day: dayKey(approved.start), week: context.week, landing: task.id,
         message: 'Plan saved · ' + planRange(task, approved.start)});
     });
@@ -1566,8 +1678,8 @@ function focusHistory(context = {period: 'all', query: '', limit: 25}, message =
     list.children[firstNew]?.querySelector('button')?.focus();
   };
   $('#addRecord').onclick = () => recordEditor(context);
-  if (recordUndo) $('#undoRecord').onclick = () => {
-    if (change(deck => undoFocusRecord(deck, recordUndo))) {
+  if (recordUndo) $('#undoRecord').onclick = async () => {
+    if (await change(deck => undoFocusRecord(deck, recordUndo))) {
       clearRecordUndo();
       focusHistory(context, 'Last change undone.');
     }
@@ -1576,9 +1688,9 @@ function focusHistory(context = {period: 'all', query: '', limit: 25}, message =
 }
 
 // Commit undo information only after the workspace has actually been saved.
-function saveRecordChange(context, operation, message) {
+async function saveRecordChange(context, operation, message) {
   let result;
-  if (!change(deck => {
+  if (!await change(deck => {
     result = operation(deck);
     return result !== null;
   })) return;
@@ -1674,7 +1786,7 @@ function recordEditor(context, record) {
     </div>
     <p id="recordPreview" role="status"></p>`, record ? 'Save changes' : 'Add record', data => {
       const fields = fieldsFor(data);
-      saveRecordChange(context, deck => record ? editFocusRecord(deck, record, fields) : addFocusRecord(deck, fields),
+      return saveRecordChange(context, deck => record ? editFocusRecord(deck, record, fields) : addFocusRecord(deck, fields),
         record ? 'Record updated.' : 'Record added.');
     });
   returnToHistory(form, context);
