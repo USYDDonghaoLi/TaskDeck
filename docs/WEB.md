@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.4.1 (Build 35) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.5.0 (Build 36) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.5.0 · Multi-day smart scheduling
+
+Smart scheduling now supports a multi-day horizon, working hours, weekdays, lunch breaks, remaining time and bounded task splits. Lock fixed plans, preview moves and undo a batch. Timelines and budgets use individual blocks.
 
 ### 3.4.1 · Scheduling and backup fixes
 

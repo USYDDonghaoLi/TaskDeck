@@ -400,9 +400,9 @@ private struct TodayPulse: View {
                     .foregroundStyle(overloaded ? DeckTheme.warning : DeckTheme.muted)
                 Spacer(minLength: 3)
                 SmartScheduleButton()
-                if overloaded && plan.completedCount < plan.tasks.count {
+                if overloaded && plan.pending.contains(where: { !$0.scheduleLocked && $0.plannedBlocks.isEmpty }) {
                     Menu {
-                        ForEach(plan.pending) { task in
+                        ForEach(plan.pending.filter { !$0.scheduleLocked && $0.plannedBlocks.isEmpty }) { task in
                             Button("\(DailyPlan.duration(task.estimatedMinutes))  ·  \(task.title)") {
                                 propose(task)
                             }
@@ -723,7 +723,7 @@ private struct TaskRow: View {
                     }
                 }
                 if !task.isCompleted {
-                    if task.dueAt != nil && task.recurrence == .none && (!task.reminderEnabled || task.reminderAt != nil) {
+                    if !task.scheduleLocked && task.plannedBlocks.isEmpty && task.dueAt != nil && task.recurrence == .none && (!task.reminderEnabled || task.reminderAt != nil) {
                         Button(language.text("移到收件箱", "Move to Inbox")) { reschedule(to: nil) }
                     }
                     if canOfferSkip {
@@ -738,6 +738,7 @@ private struct TaskRow: View {
                         Button(language.text("明天 09:00", "Tomorrow 09:00")) { reschedule(to: TaskSchedule.tomorrowMorning()) }
                         Button(language.text("下周一 09:00", "Next Monday 09:00")) { reschedule(to: TaskSchedule.nextMondayMorning(after: Date())) }
                     }
+                    .disabled(task.scheduleLocked || !task.plannedBlocks.isEmpty)
                 }
                 Divider()
                 Button(language.text("移到回收站", "Move to Trash"), role: .destructive) {

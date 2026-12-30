@@ -225,6 +225,28 @@ enum TaskSchedule {
     }
 }
 
+struct ScheduledPart: Codable, Equatable, Sendable, Hashable {
+    let startAt: Date
+    let minutes: Int
+    var end: Date { startAt.addingTimeInterval(Double(minutes) * 60) }
+
+    init(startAt: Date, minutes: Int) {
+        self.startAt = startAt
+        self.minutes = minutes
+    }
+
+    private enum CodingKeys: CodingKey { case startAt, minutes }
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        startAt = try fields.decode(Date.self, forKey: .startAt)
+        minutes = try fields.decode(Int.self, forKey: .minutes)
+        if let stamp = try? fields.decode(String.self, forKey: .startAt), stamp != startAt.ISO8601Format() {
+            throw DecodingError.dataCorruptedError(forKey: .startAt, in: fields,
+                                                   debugDescription: "Expected a UTC date with whole seconds")
+        }
+    }
+}
+
 struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     static let minimumEstimatedMinutes = 1
     static let maximumEstimatedMinutes = 60 * 60
@@ -247,6 +269,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
             recurrenceAnchorDay = nil
         }
     }
+    var plannedBlocks: [ScheduledPart]
+    var scheduleLocked: Bool
     var reminderEnabled: Bool {
         didSet { if !reminderEnabled { reminderAt = nil } }
     }
@@ -286,7 +310,9 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrenceInterval: Int = 1,
         recurrenceFromCompletion: Bool = false,
         reminderAt: Date? = nil,
-        recurrenceAnchorDay: Int? = nil
+        recurrenceAnchorDay: Int? = nil,
+        plannedBlocks: [ScheduledPart] = [],
+        scheduleLocked: Bool = false
     ) {
         self.id = id
         self.direction = direction.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -296,6 +322,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.originalEstimatedMinutes = Self.validOriginalEstimate(originalEstimatedMinutes) ?? self.estimatedMinutes
         self.priority = priority
         self.dueAt = dueAt
+        self.plannedBlocks = plannedBlocks
+        self.scheduleLocked = scheduleLocked
         self.reminderEnabled = reminderEnabled && (dueAt != nil || reminderAt != nil)
         self.reminderAt = reminderEnabled ? reminderAt : nil
         self.recurrence = dueAt == nil ? .none : recurrence
@@ -315,7 +343,39 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var effectiveReminderAt: Date? { reminderEnabled ? (reminderAt ?? dueAt) : nil }
 
     // Skip moves a repeating task in place. An old widget must not finish its next occurrence.
-    var planToken: String { dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled" }
+    var planToken: String {
+        let stamp = dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled"
+        return stamp + (scheduleLocked ? "#locked" : "")
+            + plannedBlocks.map { "#\($0.startAt.timeIntervalSince1970):\($0.minutes)" }.joined()
+    }
+
+    // A single full-length booking stays compatible with the original dueAt model.
+    var scheduleParts: [ScheduledPart] {
+        if !plannedBlocks.isEmpty { return plannedBlocks }
+        guard let dueAt, dueAt.timeIntervalSince1970.isFinite,
+              (Self.minimumEstimatedMinutes...Self.maximumEstimatedMinutes).contains(estimatedMinutes) else { return [] }
+        return [ScheduledPart(startAt: dueAt, minutes: estimatedMinutes)]
+    }
+
+    var hasValidBlocks: Bool {
+        guard !scheduleLocked || dueAt != nil else { return false }
+        guard let first = plannedBlocks.first else { return true }
+        guard first.startAt == dueAt else { return false }
+        var earliest = first.startAt
+        var remaining = estimatedMinutes
+        for part in plannedBlocks {
+            guard part.startAt >= earliest, part.minutes > 0, part.minutes <= remaining,
+                  DayStamp.supportsReminder(part.startAt),
+                  DayStamp.supportsPlan(part.end.addingTimeInterval(-1)) else { return false }
+            earliest = part.end
+            remaining -= part.minutes
+        }
+        return true
+    }
+
+    func plannedMinutes(on day: Date, calendar: Calendar) -> Int {
+        scheduleParts.reduce(0) { $0 + (calendar.isDate($1.startAt, inSameDayAs: day) ? $1.minutes : 0) }
+    }
 
     var hasValidSchedule: Bool {
         DayStamp.supportsPlan(dueAt) && hasValidScheduleFields
@@ -323,7 +383,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     // SQLite can retain legacy plan instants outside the shared JSON range.
     var hasValidScheduleFields: Bool {
-        (deadlineDay.map(DayStamp.isValid) ?? true)
+        hasValidBlocks && (deadlineDay.map(DayStamp.isValid) ?? true)
             && (recurrenceAnchorDay.map { (1...31).contains($0) && recurrence == .monthly && !recurrenceFromCompletion } ?? true)
             && (1...99).contains(recurrenceInterval)
             && (recurrence.supportsInterval || recurrenceInterval == 1)
@@ -350,7 +410,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     /// A day's plan counts only work scheduled for that day. Completing a
     /// different day's task still contributes to reports on the day it was done.
     func isPlanned(on day: Date, calendar: Calendar = .current) -> Bool {
-        guard !isDeleted, let dueAt, calendar.isDate(dueAt, inSameDayAs: day) else { return false }
+        guard !isDeleted, plannedMinutes(on: day, calendar: calendar) > 0 else { return false }
         return completedAt.map { calendar.isDate($0, inSameDayAs: day) } ?? true
     }
 
@@ -383,6 +443,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case originalEstimatedMinutes
         case priority
         case dueAt
+        case plannedBlocks
+        case scheduleLocked
         case reminderEnabled
         case reminderAt
         case recurrence
@@ -413,6 +475,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         originalEstimatedMinutes = Self.validOriginalEstimate(original) ?? estimatedMinutes
         priority = try container.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .normal
         dueAt = try container.decodeIfPresent(Date.self, forKey: .dueAt)
+        plannedBlocks = try container.decodeIfPresent([ScheduledPart].self, forKey: .plannedBlocks) ?? []
+        scheduleLocked = try container.decodeIfPresent(Bool.self, forKey: .scheduleLocked) ?? false
         let custom = try container.decodeIfPresent(Date.self, forKey: .reminderAt)
         if let custom {
             // Archive decoding requires an ISO string. Check its spelling, too, since a
@@ -450,6 +514,10 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         subtasks = (try container.decodeIfPresent([Subtask].self, forKey: .subtasks) ?? [])
             .sorted { $0.position < $1.position }
+        guard hasValidBlocks else {
+            throw DecodingError.dataCorruptedError(forKey: .plannedBlocks, in: container,
+                                                   debugDescription: "Invalid task schedule")
+        }
     }
 
     static func displayOrder(_ lhs: TaskItem, _ rhs: TaskItem) -> Bool {
@@ -568,7 +636,7 @@ struct DailyPlan: Sendable {
     init(tasks: [TaskItem], on day: Date, calendar: Calendar = .current, budgetMinutes: Int = defaultBudget) {
         self.tasks = tasks.filter { $0.isPlanned(on: day, calendar: calendar) }
         self.completedCount = self.tasks.lazy.filter(\.isCompleted).count
-        self.plannedMinutes = self.tasks.reduce(0) { $0 + $1.estimatedMinutes }
+        self.plannedMinutes = self.tasks.reduce(0) { $0 + $1.plannedMinutes(on: day, calendar: calendar) }
         self.budgetMinutes = min(Self.budgetRange.upperBound, max(Self.budgetRange.lowerBound, budgetMinutes))
     }
 

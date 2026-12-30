@@ -183,14 +183,11 @@ struct SmartSchedulePreview {
     let day: Date
     let placements: [SmartPlacement]
     let budget: DailyPlan
+    let otherDays: [(date: Date, plan: DailyPlan)]
 
     var moves: [SmartPlacement] { placements.filter(\.moves) }
     var movedTasks: [TaskItem] {
-        moves.map { placement in
-            var task = placement.task
-            task.dueAt = placement.start
-            return task
-        }
+        moves.map(\.projected)
     }
 }
 
@@ -274,8 +271,7 @@ final class TaskStore: ObservableObject {
             let from = filter == .tomorrow ? calendar.date(byAdding: .day, value: 1, to: start) ?? start : start
             let end = calendar.date(byAdding: .day, value: filter == .tomorrow ? 1 : 7, to: from) ?? from
             return activeTasks.filter { task in
-                guard !task.isCompleted, let date = task.dueAt else { return false }
-                return date >= from && date < end
+                !task.isCompleted && task.scheduleParts.contains { $0.startAt >= from && $0.startAt < end }
             }
         case .allTasks:
             return activeTasks.filter { !$0.isCompleted }
@@ -370,6 +366,10 @@ final class TaskStore: ObservableObject {
             current.direction = task.direction.trimmingCharacters(in: .whitespacesAndNewlines)
             current.title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
             current.notes = task.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            if task.dueAt != current.dueAt || task.estimatedMinutes != current.estimatedMinutes {
+                current.plannedBlocks = []
+                if task.dueAt == nil { current.scheduleLocked = false }
+            }
             current.estimatedMinutes = TaskItem.normalizedEstimatedMinutes(task.estimatedMinutes)
             current.priority = task.priority
             current.dueAt = task.dueAt
@@ -420,6 +420,7 @@ final class TaskStore: ObservableObject {
                 return false
             }
             guard !persistedTasks[index].isCompleted, persistedTasks[index].planToken == task.planToken else { return false }
+            guard !persistedTasks[index].scheduleLocked, persistedTasks[index].plannedBlocks.isEmpty else { return false }
             persistedTasks[index].dueAt = date
             if date == nil {
                 if persistedTasks[index].reminderAt == nil { persistedTasks[index].reminderEnabled = false }
@@ -457,27 +458,41 @@ final class TaskStore: ObservableObject {
         return saved ? moved : nil
     }
 
+    func toggleScheduleLock(_ task: TaskItem) throws {
+        try changeSchedule(reason: "schedule-lock") { current in
+            guard let original = current.tasks.first(where: { $0.id == task.id }),
+                  Self.matchesBlock(original, task), !original.isCompleted, !original.isDeleted,
+                  current.active?.taskID != original.id, original.dueAt != nil else { throw SmartScheduleError.stale }
+            var copy = original
+            copy.scheduleLocked.toggle()
+            return [copy]
+        }
+    }
+
     func previewSchedule(ids: Set<UUID>, day: Date, startMinute: Int, endMinute: Int,
-                         budgetMinutes: Int, now: Date = Date()) throws -> SmartSchedulePreview {
+                         budgetMinutes: Int, now: Date = Date(),
+                         options: ScheduleOptions = ScheduleOptions()) throws -> SmartSchedulePreview {
         guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
         let state = try database.loadScheduleState()
         let local = DayStamp.gregorian(calendar.timeZone)
-        guard !ids.isEmpty, state.active.map({ !ids.contains($0.taskID) }) ?? true,
+        guard !ids.isEmpty, options.valid, state.active.map({ !ids.contains($0.taskID) }) ?? true,
               SmartSchedule.validHours(start: startMinute, end: endMinute) else {
             throw SmartScheduleError.invalidSelection
         }
         let placements = SmartSchedule.preview(tasks: state.tasks, ids: ids, day: day,
                                                 startMinute: startMinute, endMinute: endMinute,
-                                                now: now, calendar: local)
+                                                now: now, calendar: local, options: options, sessions: state.sessions)
         guard placements.count == ids.count else { throw SmartScheduleError.invalidSelection }
-        let dates = Dictionary(uniqueKeysWithValues: placements.filter(\.moves).map { ($0.id, $0.start) })
-        var projected = state.tasks
-        for index in projected.indices {
-            if let start = dates[projected[index].id] { projected[index].dueAt = start }
-        }
+        let changes = Dictionary(uniqueKeysWithValues: placements.filter(\.moves).map { ($0.id, $0.projected) })
+        let projected = state.tasks.map { changes[$0.id] ?? $0 }
         let budget = DailyPlan(tasks: projected, on: day, calendar: local, budgetMinutes: budgetMinutes)
+        let start = local.startOfDay(for: day)
+        let days = Set(changes.values.flatMap { task in
+            task.scheduleParts.map { local.startOfDay(for: $0.startAt) }
+        }).subtracting([start]).sorted()
+        let otherDays = days.map { ($0, DailyPlan(tasks: projected, on: $0, calendar: local, budgetMinutes: budgetMinutes)) }
         return SmartSchedulePreview(original: state, timeZoneID: local.timeZone.identifier, day: day,
-                                    placements: placements, budget: budget)
+                                    placements: placements, budget: budget, otherDays: otherDays)
     }
 
     func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date()) throws {
@@ -514,7 +529,7 @@ final class TaskStore: ObservableObject {
                 let prior = Planner.conflicts(for: task, at: start, tasks: preview.original.tasks)
                 for other in Planner.conflicts(for: task, at: start, tasks: restored) {
                     guard prior.contains(where: { $0.id == other.id && $0.dueAt == other.dueAt
-                        && $0.estimatedMinutes == other.estimatedMinutes }) else {
+                        && $0.estimatedMinutes == other.estimatedMinutes && $0.plannedBlocks == other.plannedBlocks }) else {
                         throw SmartScheduleError.cannotUndo
                     }
                 }
@@ -550,6 +565,7 @@ final class TaskStore: ObservableObject {
               current.notes == expected.notes, current.priority == expected.priority,
               current.estimatedMinutes == expected.estimatedMinutes,
               current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
+              current.plannedBlocks == expected.plannedBlocks, current.scheduleLocked == expected.scheduleLocked,
               current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
               current.recurrenceFromCompletion == expected.recurrenceFromCompletion,
               current.deadlineDay == expected.deadlineDay, current.reminderEnabled == expected.reminderEnabled,
@@ -579,12 +595,15 @@ final class TaskStore: ObservableObject {
                   current.reminderAt?.timeIntervalSince1970 == task.reminderAt?.timeIntervalSince1970,
                   current.priority == task.priority,
                   current.estimatedMinutes == task.estimatedMinutes,
+                  current.plannedBlocks == task.plannedBlocks, current.scheduleLocked == task.scheduleLocked,
                   current.recurrence == task.recurrence, current.recurrenceInterval == task.recurrenceInterval,
                   current.recurrenceFromCompletion == task.recurrenceFromCompletion,
                   current.deadlineDay == task.deadlineDay,
                   let next = current.nextOccurrence(after: now, calendar: calendar, skipping: true) else { return false }
             tasks[index].dueAt = next.dueAt
             tasks[index].recurrenceAnchorDay = current.monthlyAnchor(calendar)
+            tasks[index].plannedBlocks = []
+            tasks[index].scheduleLocked = false
             tasks[index].deadlineDay = next.deadlineDay
             tasks[index].reminderAt = next.reminderAt
             updated = tasks[index]
@@ -845,12 +864,10 @@ final class TaskStore: ObservableObject {
             guard let dueAt = task.dueAt else { return false }
             return !task.isCompleted && dueAt < reference
         case .today:
-            guard let dueAt = task.dueAt else { return false }
-            return calendar.isDate(dueAt, inSameDayAs: reference)
+            return task.plannedMinutes(on: reference, calendar: calendar) > 0
         case .upcoming:
-            guard let dueAt = task.dueAt else { return false }
             let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: reference)) ?? reference
-            return !task.isCompleted && dueAt >= tomorrow
+            return !task.isCompleted && task.scheduleParts.contains { $0.startAt >= tomorrow }
         case .unscheduled:
             return task.dueAt == nil
         case .hasDeadline:

@@ -12,6 +12,8 @@ const [scheduled, inbox] = deck.tasks;
 assert.equal(deck.schemaVersion, 5);
 assert.equal(scheduled.originalEstimatedMinutes, 60);
 assert.equal(scheduled.estimatedMinutes, 25);
+assert.deepEqual(scheduled.plannedBlocks.map(p => p.minutes), [10,15]);
+assert.equal(scheduled.scheduleLocked, true);
 assert.equal(deck.focusSessions.at(-1).durationSeconds, 0);
 assert.equal(inbox.dueAt, null);
 assert.equal(scheduled.recurrence, 'weekly');
@@ -34,6 +36,8 @@ writeFileSync(join(directory, 'copy.json'), serializeDeck(deck, replacement.slot
 const legacy = JSON.parse(source);
 for (const task of legacy.tasks) {
   delete task.originalEstimatedMinutes;
+  delete task.plannedBlocks;
+  delete task.scheduleLocked;
   delete task.deadlineDay;
   delete task.reminderAt;
   delete task.recurrenceInterval;
@@ -55,6 +59,7 @@ assert.equal(deck.tasks.find(task => task.id === scheduled.id).originalEstimated
 saveTask(deck, {
   title: 'Review notes', direction: 'Planning', estimatedMinutes: 15, priority: 'urgent', dueAt:now,
   reminderEnabled:true, reminderAt:new Date(+now + 123_000),
+  plannedBlocks:[{startAt:now,minutes:10}], scheduleLocked:true,
   recurrence:'monthly', deadlineDay:'2027-02-01', recurrenceInterval:2, recurrenceFromCompletion:true
 }, now);
 deck.budgetMinutes = 330;

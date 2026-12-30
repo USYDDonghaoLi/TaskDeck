@@ -20,6 +20,13 @@ private enum PlannerText {
 
     static func span(_ task: TaskItem, calendar: Calendar, language: AppLanguage) -> String {
         guard let start = task.dueAt else { return TaskFilter.inbox.title(in: language) }
+        if !task.plannedBlocks.isEmpty {
+            return task.plannedBlocks.map { part in
+                let finish = calendar.isDate(part.startAt, inSameDayAs: part.end)
+                    ? localTime(part.end, calendar: calendar) : stamp(part.end, calendar: calendar)
+                return "\(stamp(part.startAt, calendar: calendar)) – \(finish)"
+            }.joined(separator: "\n")
+        }
         let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
         let finish = calendar.isDate(start, inSameDayAs: end)
             ? localTime(end, calendar: calendar) : stamp(end, calendar: calendar)
@@ -359,9 +366,12 @@ struct PlannerView: View {
                             .accessibilityHint(language.text("请用 24 小时制，如 09:15:00。", "Use 24-hour time, for example 09:15:00."))
                             .frame(width: 94)
                     }
+                    .disabled(task.scheduleLocked || !task.plannedBlocks.isEmpty)
                     Text(language.text("24 小时制 · HH:mm 或 HH:mm:ss", "24-hour · HH:mm or HH:mm:ss"))
                         .foregroundStyle(DeckTheme.muted)
-                    if stale {
+                    if task.scheduleLocked || !task.plannedBlocks.isEmpty {
+                        notice(language.text("请在智能排期中解锁或调整分段计划。", "Use Smart schedule to unlock or reschedule blocks."))
+                    } else if stale {
                         notice(language.text("任务已变更或结束，请重新选择。", "This task changed or closed. Select it again."))
                     } else if let start, valid {
                         let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
@@ -790,6 +800,19 @@ struct SmartScheduleView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SmartSchedule.startKey) private var start = SmartSchedule.defaultStart
     @AppStorage(SmartSchedule.endKey) private var end = SmartSchedule.defaultEnd
+    @AppStorage("TaskDeck.scheduleDays") private var days = 1
+    @AppStorage("TaskDeck.weekdaysOnly") private var weekdaysOnly = false
+    @AppStorage("TaskDeck.lunch") private var lunch = false
+    @AppStorage("TaskDeck.lunchStart") private var lunchStart = 720
+    @AppStorage("TaskDeck.lunchEnd") private var lunchEnd = 780
+    @AppStorage("TaskDeck.remaining") private var remaining = false
+    @AppStorage("TaskDeck.split") private var split = false
+    @AppStorage("TaskDeck.minimum") private var minimum = 15
+    @AppStorage("TaskDeck.maximum") private var maximum = 120
+    private var options: ScheduleOptions {
+        ScheduleOptions(days: days, weekdaysOnly: weekdaysOnly, lunch: lunch, lunchStart: lunchStart, lunchEnd: lunchEnd,
+                        remaining: remaining, split: split, minimum: minimum, maximum: maximum)
+    }
     @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
     @State private var day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
     @State private var ids = Set<UUID>()
@@ -826,7 +849,7 @@ struct SmartScheduleView: View {
             Divider()
             footer
         }
-        .frame(width: min(748, max(660, size.width - 100)), height: min(526, max(400, size.height - 120)))
+        .frame(width: min(790, max(685, size.width - 100)), height: min(640, max(468, size.height - 120)))
         .font(.system(size: 13))
         .foregroundStyle(DeckTheme.text)
         .background(DeckTheme.void)
@@ -834,6 +857,7 @@ struct SmartScheduleView: View {
         .environment(\.locale, language.current.locale)
         .environment(\.calendar, calendar)
         .onAppear { if !ids.isEmpty { review() } }
+        .onChange(of: options) { _ in invalidate() }
         .onChange(of: start) { _ in invalidate() }
         .onChange(of: end) { _ in invalidate() }
         .onChange(of: day) { _ in invalidate() }
@@ -865,9 +889,50 @@ struct SmartScheduleView: View {
                 Text("–").foregroundStyle(DeckTheme.muted)
                 hourPicker($end, label: language.text("结束时间", "End time"), lower: 15)
             }
+            preferences
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 15)
+    }
+
+    private var preferences: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 14) {
+                Picker(language.text("范围", "Range"), selection: $days) {
+                    ForEach(1...14, id: \.self) { n in
+                        Text(language.format("%d 天", n == 1 ? "%d day" : "%d days", n)).tag(n)
+                    }
+                }
+                .fixedSize()
+                Toggle(language.text("仅周一至周五", "Mon–Fri"), isOn: $weekdaysOnly)
+                Spacer()
+                Toggle(language.text("午休", "Lunch"), isOn: $lunch)
+                hourPicker($lunchStart, label: language.text("午休开始", "Lunch start"), lower: 0).disabled(!lunch)
+                Text("–").foregroundStyle(DeckTheme.muted)
+                hourPicker($lunchEnd, label: language.text("午休结束", "Lunch end"), lower: 15).disabled(!lunch)
+            }
+            HStack(spacing: 14) {
+                Toggle(language.text("仅排剩余工时", "Remaining time only"), isOn: $remaining)
+                    .help(language.text("从估时中扣除已记录的专注时间，向上取整到分钟。",
+                                        "Subtract recorded focus from the estimate, rounding up to whole minutes."))
+                Spacer()
+                Toggle(language.text("允许分段", "Split tasks"), isOn: $split)
+                lengthPicker($minimum, label: language.text("最短", "Min"))
+                lengthPicker($maximum, label: language.text("最长", "Max"))
+            }
+        }
+        .font(.system(size: 12))
+        .toggleStyle(.checkbox)
+    }
+
+    private func lengthPicker(_ value: Binding<Int>, label: String) -> some View {
+        Picker(label, selection: value) {
+            ForEach(1...96, id: \.self) { n in
+                Text(DailyPlan.duration(n * 15)).tag(n * 15)
+            }
+        }
+        .frame(width: 130)
+        .disabled(!split)
     }
 
     private func hourPicker(_ value: Binding<Int>, label: String, lower: Int) -> some View {
@@ -887,7 +952,7 @@ struct SmartScheduleView: View {
         let all = candidates
         let matches = all.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
             || $0.direction.localizedCaseInsensitiveContains(query) }
-        let visible = Set(matches.map(\.id))
+        let visible = Set(matches.filter { !$0.scheduleLocked }.map(\.id))
         let allSelected = visible.isSubset(of: ids)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -916,14 +981,18 @@ struct SmartScheduleView: View {
                             .foregroundStyle(DeckTheme.muted).padding(.vertical, 12)
                     }
                     ForEach(matches) { task in
-                        Toggle(isOn: Binding(get: { ids.contains(task.id) }, set: { selected in
-                            if selected { ids.insert(task.id) } else { ids.remove(task.id) }
-                            invalidate()
-                        })) {
-                            taskLabel(task)
+                        HStack {
+                            Toggle(isOn: Binding(get: { ids.contains(task.id) }, set: { selected in
+                                if selected { ids.insert(task.id) } else { ids.remove(task.id) }
+                                invalidate()
+                            })) {
+                                taskLabel(task)
+                            }
+                            .toggleStyle(.checkbox)
+                            .tint(DeckTheme.cyan)
+                            .disabled(task.scheduleLocked)
+                            if task.dueAt != nil { lockButton(task) }
                         }
-                        .toggleStyle(.checkbox)
-                        .tint(DeckTheme.cyan)
                         .padding(.vertical, 9)
                         Divider()
                     }
@@ -931,6 +1000,24 @@ struct SmartScheduleView: View {
             }
         }
         .padding(16)
+    }
+
+    private func lockButton(_ task: TaskItem) -> some View {
+        let label = task.scheduleLocked ? language.text("解锁时间", "Unlock schedule") : language.text("锁定时间", "Lock schedule")
+        return Button {
+            do {
+                try store.toggleScheduleLock(task)
+                ids.remove(task.id)
+                invalidate()
+            } catch { showError(error) }
+        } label: {
+            Image(systemName: task.scheduleLocked ? "lock.fill" : "lock.open")
+                .foregroundStyle(task.scheduleLocked ? DeckTheme.cyan : DeckTheme.muted)
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label + language.text(" · 立即保存", " · Saved immediately"))
     }
 
     private func taskLabel(_ task: TaskItem) -> some View {
@@ -955,10 +1042,13 @@ struct SmartScheduleView: View {
         if let preview {
             VStack(alignment: .leading, spacing: 10) {
                 Text(language.format("可移动 %d 项", "%d to move", preview.moves.count)).fontWeight(.semibold)
-                budgetSummary(preview.budget)
                 Divider()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        budgetDay(preview.day, plan: preview.budget)
+                        ForEach(preview.otherDays, id: \.date) { other in
+                            budgetDay(other.date, plan: other.plan)
+                        }
                         ForEach(preview.placements) { placement in
                             placementRow(placement)
                             Divider()
@@ -973,8 +1063,8 @@ struct SmartScheduleView: View {
                 budgetSummary(store.dailyPlan(on: day, budgetMinutes: budget))
                 Divider()
                 Text(language.text(
-                    "选择任务后预览。优先安排高优先级、截止日更近的任务，按完整估时寻找空档，每 15 分钟一个起点。",
-                    "Select tasks to preview. Higher priorities and earlier deadlines go first. Each full estimate needs an open slot starting on a quarter hour."
+                    "优先安排高优先级、截止日近的任务。每 15 分钟一个起点。锁定时间立即保存，排期会避开锁定的任务。",
+                    "Higher priorities and earlier deadlines go first. Blocks start on quarter hours. Locks save immediately and protect existing bookings."
                 ))
                 Text(language.text("没有合适空档的任务保留原计划。确认前不会改动任务。",
                                    "Tasks without a slot stay in place. Nothing moves until you confirm."))
@@ -983,6 +1073,15 @@ struct SmartScheduleView: View {
             .foregroundStyle(DeckTheme.muted)
             .padding(16)
         }
+    }
+
+    private func budgetDay(_ day: Date, plan: DailyPlan) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(DayStamp.string(day, calendar: calendar)).font(.caption.monospacedDigit())
+                .foregroundStyle(DeckTheme.muted)
+            budgetSummary(plan)
+            Divider()
+        }.padding(.top, 6)
     }
 
     private func budgetSummary(_ plan: DailyPlan) -> some View {
@@ -999,24 +1098,23 @@ struct SmartScheduleView: View {
 
     private func placementRow(_ placement: SmartPlacement) -> some View {
         let task = placement.task
-        let proposed = placement.start ?? task.dueAt
+        let proposed = placement.projected
         return VStack(alignment: .leading, spacing: 5) {
             Text(task.title).fontWeight(.medium).lineLimit(1).help(task.title)
-            if let start = placement.start {
-                let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
-                let finish = calendar.isDate(start, inSameDayAs: end) ? PlannerText.localTime(end, calendar: calendar) : "24:00"
-                HStack(spacing: 8) {
-                    Text(PlannerText.localTime(start, calendar: calendar) + " – " + finish)
-                        .monospacedDigit()
-                    if !placement.moves { Text(language.text("不变", "Unchanged")) }
-                }
-                .foregroundStyle(placement.moves ? DeckTheme.cyan : DeckTheme.muted)
+            if placement.start != nil {
+                Text(PlannerText.span(proposed, calendar: calendar, language: language.current))
+                    .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(placement.moves ? DeckTheme.cyan : DeckTheme.muted)
+                if !placement.moves { Text(language.text("不变", "Unchanged")) }
             } else {
-                Text(language.text("无合适空档，保留原计划", "No slot available. Kept in place."))
+                Text(placement.fullyTracked
+                     ? language.text("已达到估时，保留原计划", "Estimate reached. Kept in place.")
+                     : language.text("无合适空档，保留原计划", "No slot available. Kept in place."))
                     .foregroundStyle(DeckTheme.muted)
             }
             if let deadline = task.deadlineDay {
-                let late = proposed.map { DayStamp.string($0, calendar: calendar) > deadline } ?? false
+                let last = proposed.scheduleParts.last?.end.addingTimeInterval(-1)
+                let late = last.map { DayStamp.string($0, calendar: calendar) > deadline } ?? false
                 Text((late ? language.text("晚于截止日 ", "After deadline ") : language.text("截止 ", "Due ")) + deadline)
                     .foregroundStyle(late ? DeckTheme.warning : DeckTheme.muted)
             }
@@ -1026,10 +1124,10 @@ struct SmartScheduleView: View {
     }
 
     private var footer: some View {
-        let validHours = SmartSchedule.validHours(start: start, end: end)
+        let validHours = SmartSchedule.validHours(start: start, end: end) && options.valid
         return VStack(alignment: .leading, spacing: 9) {
             if !validHours {
-                Text(language.text("结束时间必须晚于开始时间。", "End time must be later than start time."))
+                Text(language.text("请检查工作时间、午休时间和分段时长。", "Check work hours, lunch and block limits."))
                     .foregroundStyle(DeckTheme.warning)
             } else if !message.isEmpty {
                 Text(message).foregroundStyle(failed ? DeckTheme.warning : DeckTheme.lime)
@@ -1070,7 +1168,7 @@ struct SmartScheduleView: View {
 
     private func review() {
         do {
-            preview = try store.previewSchedule(ids: ids, day: day, startMinute: start, endMinute: end, budgetMinutes: budget)
+            preview = try store.previewSchedule(ids: ids, day: day, startMinute: start, endMinute: end, budgetMinutes: budget, options: options)
             message = ""
         } catch { showError(error) }
     }
@@ -1363,7 +1461,7 @@ private struct PlannerTimeline: View {
 
     private func dayContent(_ day: PlannerDay, width: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
-            ForEach(day.blocks) { block in
+            ForEach(day.blocks, id: \.renderID) { block in
                 let lane = width / CGFloat(max(1, block.columnCount))
                 let blockWidth = max(1, lane - 3)
                 let top = day.offset(block.start)
@@ -1372,7 +1470,8 @@ private struct PlannerTimeline: View {
                 blockView(block, width: blockWidth, height: length, continued: continued)
                     .contentShape(Rectangle())
                     .onTapGesture { select(block.task) }
-                    .gesture(continued ? nil : blockDrag(block, from: day, width: width))
+                    .gesture(continued || block.task.scheduleLocked || !block.task.plannedBlocks.isEmpty
+                             ? nil : blockDrag(block, from: day, width: width))
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { select(block.task) }
                     .offset(x: CGFloat(block.column) * lane + 1.5, y: top)
@@ -1407,7 +1506,7 @@ private struct PlannerTimeline: View {
         let tint = PlannerText.color(task)
         let selected = selection?.id == task.id
         let conflict = block.hasConflicts
-        let late = (task.dueAt ?? block.start) < Date()
+        let late = block.start < Date()
         let title = (continued ? "↳ " : "") + task.title
         let span = PlannerText.span(task, calendar: calendar, language: language.current)
         let clock = width > 260 ? PlannerText.localTime : PlannerText.clock

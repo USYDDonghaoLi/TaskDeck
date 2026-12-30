@@ -217,12 +217,13 @@ final class TaskDatabase {
 
     struct ScheduleState: Equatable {
         let tasks: [TaskItem]
+        let sessions: [FocusSession]
         let active: ActiveFocus?
         let workspace: String?
     }
 
     private func readScheduleState(_ database: OpaquePointer) throws -> ScheduleState {
-        try ScheduleState(tasks: readTasks(database), active: readActiveFocus(database),
+        try ScheduleState(tasks: readTasks(database), sessions: readFocusSessions(database), active: readActiveFocus(database),
                           workspace: readFocusWorkspace(database))
     }
 
@@ -244,13 +245,16 @@ final class TaskDatabase {
             let backup = try backupUnderWriteLock(reason: reason)
             try validateDatabase(at: backup)
             let statement = try prepare(database, sql: """
-                UPDATE tasks SET due_at = ? WHERE id = ? AND completed_at IS NULL AND deleted_at IS NULL
+                UPDATE tasks SET due_at = ?, planned_blocks = ?, schedule_locked = ?, recurrence_anchor_day = ? WHERE id = ? AND completed_at IS NULL AND deleted_at IS NULL
                 """)
             defer { sqlite3_finalize(statement) }
             for task in moved {
                 sqlite3_reset(statement)
                 bind(task.dueAt, to: statement, at: 1)
-                try bind(task.id.uuidString, to: statement, at: 2, database: database)
+                try bindBlocks(task, to: statement, at: 2, database: database)
+                if let anchor = task.recurrenceAnchorDay { sqlite3_bind_int(statement, 4, Int32(anchor)) }
+                else { sqlite3_bind_null(statement, 4) }
+                try bind(task.id.uuidString, to: statement, at: 5, database: database)
                 try stepDone(database, statement: statement)
                 guard sqlite3_changes(database) == 1 else {
                     throw TaskDatabaseError(operation: "Update schedule", message: "Task changed during scheduling")
@@ -573,6 +577,8 @@ final class TaskDatabase {
             recurrence_interval INTEGER NOT NULL DEFAULT 1,
             recurrence_from_completion INTEGER NOT NULL DEFAULT 0,
             reminder_at REAL,
+            planned_blocks TEXT,
+            schedule_locked INTEGER NOT NULL DEFAULT 0,
             recurrence_anchor_day INTEGER
         );
         CREATE INDEX IF NOT EXISTS tasks_due_at_idx ON tasks(due_at);
@@ -629,13 +635,15 @@ final class TaskDatabase {
             ("tasks", "recurrence_interval", "INTEGER NOT NULL DEFAULT 1"),
             ("tasks", "recurrence_from_completion", "INTEGER NOT NULL DEFAULT 0"),
             ("tasks", "reminder_at", "REAL"),
+            ("tasks", "planned_blocks", "TEXT"),
+            ("tasks", "schedule_locked", "INTEGER NOT NULL DEFAULT 0"),
             ("tasks", "recurrence_anchor_day", "INTEGER")
         ]
         let missing = try additions.filter { try !columnExists($0.1, in: $0.0, database: database) }
         let version = try scalarInt(database, sql: "PRAGMA user_version")
-        if missing.isEmpty && version >= 7 { return }
+        if missing.isEmpty && version >= 8 { return }
         if !missing.isEmpty || version > 0 {
-            try createBackup(from: database, reason: "before-schema-v7")
+            try createBackup(from: database, reason: "before-schema-v8")
         }
 
         try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
@@ -652,8 +660,8 @@ final class TaskDatabase {
                 WHERE original_estimated_minutes IS NULL;
                 CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks(deleted_at);
                 """)
-            if try scalarInt(database, sql: "PRAGMA user_version") < 7 {
-                try execute(database, sql: "PRAGMA user_version = 7")
+            if try scalarInt(database, sql: "PRAGMA user_version") < 8 {
+                try execute(database, sql: "PRAGMA user_version = 8")
             }
             try execute(database, sql: "COMMIT")
         } catch {
@@ -667,7 +675,7 @@ final class TaskDatabase {
         let additions = [
             ("deleted_at", "NULL"), ("original_estimated_minutes", "NULL"),
             ("deadline_day", "NULL"), ("recurrence_interval", "1"), ("recurrence_from_completion", "0"),
-            ("reminder_at", "NULL"), ("recurrence_anchor_day", "NULL")
+            ("reminder_at", "NULL"), ("planned_blocks", "NULL"), ("schedule_locked", "0"), ("recurrence_anchor_day", "NULL")
         ]
         let columns = try additions.map { name, fallback in
             try columnExists(name, in: "tasks", database: database) ? name : fallback
@@ -696,20 +704,28 @@ final class TaskDatabase {
                     || (sqlite3_column_type(statement, 14) == SQLITE_TEXT && sqlite3_column_bytes(statement, 14) == 10),
                   sqlite3_column_type(statement, 15) == SQLITE_INTEGER,
                   sqlite3_column_type(statement, 16) == SQLITE_INTEGER,
-                  [SQLITE_NULL, SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(statement, 17)),
-                  [SQLITE_NULL, SQLITE_INTEGER].contains(sqlite3_column_type(statement, 18)) else {
+                  [SQLITE_NULL, SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(statement, 17)) else {
                 throw TaskDatabaseError(operation: "Read task", message: "Invalid schedule fields")
             }
             let deadline = nullableText(statement, 14)
             let interval = Int(sqlite3_column_int64(statement, 15))
             let basis = sqlite3_column_int64(statement, 16)
             let reminderAt = date(statement, 17)
-            let anchor = sqlite3_column_type(statement, 18) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(statement, 18))
             guard deadline.map(DayStamp.isValid) ?? true, (1...99).contains(interval), basis == 0 || basis == 1,
-                  anchor.map({ (1...31).contains($0) }) ?? true, DayStamp.supportsReminder(reminderAt) else {
+                  DayStamp.supportsReminder(reminderAt) else {
                 throw TaskDatabaseError(operation: "Read task", message: "Invalid reminder, deadline or repetition")
             }
-            tasks.append(TaskItem(
+            let anchor = sqlite3_column_type(statement, 20) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(statement, 20))
+            let lock = sqlite3_column_int64(statement, 19)
+            guard [SQLITE_NULL, SQLITE_INTEGER].contains(sqlite3_column_type(statement, 20)),
+                  sqlite3_column_type(statement, 19) == SQLITE_INTEGER, lock == 0 || lock == 1,
+                  [SQLITE_TEXT, SQLITE_NULL].contains(sqlite3_column_type(statement, 18)) else {
+                throw TaskDatabaseError(operation: "Read task", message: "Invalid schedule fields")
+            }
+            let blocks = try nullableText(statement, 18).map {
+                try JSONDecoder().decode([ScheduledPart].self, from: Data($0.utf8))
+            } ?? []
+            let task = TaskItem(
                 id: id,
                 direction: text(statement, 1),
                 title: text(statement, 2),
@@ -728,9 +744,12 @@ final class TaskDatabase {
                 deadlineDay: deadline,
                 recurrenceInterval: interval,
                 recurrenceFromCompletion: basis == 1,
-                reminderAt: reminderAt,
-                recurrenceAnchorDay: anchor
-            ))
+                reminderAt: reminderAt, recurrenceAnchorDay: anchor, plannedBlocks: blocks, scheduleLocked: lock == 1
+            )
+            guard task.hasValidBlocks else {
+                throw TaskDatabaseError(operation: "Read task", message: "Invalid task schedule")
+            }
+            tasks.append(task)
             result = sqlite3_step(statement)
         }
         guard result == SQLITE_DONE else {
@@ -741,6 +760,16 @@ final class TaskDatabase {
             tasks[index].subtasks = subtasks[tasks[index].id] ?? []
         }
         return tasks
+    }
+
+    private func bindBlocks(_ task: TaskItem, to statement: OpaquePointer, at index: Int32,
+                            database: OpaquePointer) throws {
+        guard task.hasValidBlocks else {
+            throw TaskDatabaseError(operation: "Save task", message: "Invalid task schedule")
+        }
+        let data = task.plannedBlocks.isEmpty ? nil : try JSONEncoder().encode(task.plannedBlocks)
+        try bind(data.map { String(decoding: $0, as: UTF8.self) }, to: statement, at: index, database: database)
+        sqlite3_bind_int(statement, index + 1, task.scheduleLocked ? 1 : 0)
     }
 
     private func syncTasks(
@@ -766,8 +795,9 @@ final class TaskDatabase {
             id, direction, title, notes, estimated_minutes, priority,
             due_at, reminder_enabled, recurrence, created_at,
             completed_at, generated_next_task_id, deleted_at, original_estimated_minutes,
-            deadline_day, recurrence_interval, recurrence_from_completion, reminder_at, recurrence_anchor_day
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            deadline_day, recurrence_interval, recurrence_from_completion, reminder_at,
+            planned_blocks, schedule_locked, recurrence_anchor_day
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             direction = excluded.direction,
             title = excluded.title,
@@ -779,6 +809,8 @@ final class TaskDatabase {
             reminder_enabled = excluded.reminder_enabled,
             reminder_at = excluded.reminder_at,
             recurrence_anchor_day = excluded.recurrence_anchor_day,
+            planned_blocks = excluded.planned_blocks,
+            schedule_locked = excluded.schedule_locked,
             recurrence = excluded.recurrence,
             deadline_day = excluded.deadline_day,
             recurrence_interval = excluded.recurrence_interval,
@@ -812,8 +844,9 @@ final class TaskDatabase {
             sqlite3_bind_int(statement, 16, Int32(task.recurrenceInterval))
             sqlite3_bind_int(statement, 17, task.recurrenceFromCompletion ? 1 : 0)
             bind(task.reminderAt, to: statement, at: 18)
-            if let anchor = task.recurrenceAnchorDay { sqlite3_bind_int(statement, 19, Int32(anchor)) }
-            else { sqlite3_bind_null(statement, 19) }
+            try bindBlocks(task, to: statement, at: 19, database: database)
+            if let anchor = task.recurrenceAnchorDay { sqlite3_bind_int(statement, 21, Int32(anchor)) }
+            else { sqlite3_bind_null(statement, 21) }
             try stepDone(database, statement: statement)
         }
         try syncSubtasks(for: tasks, in: database)

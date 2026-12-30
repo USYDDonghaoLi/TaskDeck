@@ -168,6 +168,30 @@ export function reminderQueue(deck, previous = [], now = new Date()) {
   return {checkpoint, pending};
 }
 
+export function scheduleParts(task) {
+  if (task.plannedBlocks?.length) return task.plannedBlocks;
+  return task.dueAt ? [{startAt:task.dueAt, minutes:task.estimatedMinutes}] : [];
+}
+
+function readSchedule(input, previous, dueAt, estimate) {
+  // An explicit date or estimate edit replaces the split. Other edits preserve it.
+  const reset = previous && (previous.dueAt !== dueAt || previous.estimatedMinutes !== estimate);
+  const scheduleLocked = reset && !dueAt ? false : input.scheduleLocked ?? false;
+  check(typeof scheduleLocked === 'boolean' && (!scheduleLocked || dueAt), 'Invalid task schedule.');
+  let remaining = estimate, end = -Infinity;
+  const plannedBlocks = list(reset ? [] : input.plannedBlocks ?? []).map((part,index) => {
+    const startAt = readReminder(part?.startAt);
+    const minutes = part?.minutes;
+    check(startAt && (index || startAt === dueAt) && Date.parse(startAt) >= end &&
+      validEstimate(minutes) && minutes <= remaining, 'Invalid task schedule.');
+    remaining -= minutes;
+    end = Date.parse(startAt) + minutes * 60000;
+    check(end <= 253402300800000, 'Invalid task schedule.');
+    return {startAt,minutes};
+  });
+  return {scheduleLocked,plannedBlocks};
+}
+
 function readTask(fields, now, previous) {
   const input = {...previous, ...fields};
   const dueAt = optionalDate(input.dueAt);
@@ -204,6 +228,7 @@ function readTask(fields, now, previous) {
     title: title(input.title), direction: text(input.direction), notes: text(input.notes),
     estimatedMinutes, originalEstimatedMinutes, priority, dueAt, deadlineDay, recurrence,
     ...(anchorDay != null ? {recurrenceAnchorDay: anchorDay} : {}),
+    ...readSchedule(input, previous, dueAt, estimatedMinutes),
     recurrenceInterval: recurrence === 'none' || recurrence === 'weekdays' ? 1 : interval,
     recurrenceFromCompletion: recurrence !== 'none' && fromCompletion,
     reminderEnabled: !!(input.reminderEnabled && (dueAt || reminderAt)),
@@ -295,8 +320,8 @@ export function matchesTaskFilters(task, priority, filter, now = new Date()) {
   switch (filter) {
     case 'all': return true;
     case 'overdue': return !task.completedAt && !!task.dueAt && date(task.dueAt) < now;
-    case 'today': return !!task.dueAt && dayKey(task.dueAt) === dayKey(now);
-    case 'upcoming': return !task.completedAt && !!task.dueAt && dayKey(task.dueAt) > dayKey(now);
+    case 'today': return scheduleParts(task).some(p => dayKey(p.startAt) === dayKey(now));
+    case 'upcoming': return !task.completedAt && scheduleParts(task).some(p => dayKey(p.startAt) > dayKey(now));
     case 'unscheduled': return !task.dueAt;
     case 'hasDeadline': return !!task.deadlineDay;
     case 'deadlineToday': return task.deadlineDay === dayKey(now);
@@ -332,13 +357,13 @@ export function tasksFor(deck, view, now = new Date()) {
     if (task.deletedAt) return false;
     if (view === 'completed') return !!task.completedAt;
     const due = task.dueAt && dayKey(task.dueAt);
-    if (view === 'today') return due === today && (!task.completedAt || dayKey(task.completedAt) === today);
+    if (view === 'today') return scheduleParts(task).some(p => dayKey(p.startAt) === today) && (!task.completedAt || dayKey(task.completedAt) === today);
     if (task.completedAt) return false;
     switch (view) {
       case 'inbox': return !due;
       case 'overdue': return !!due && due < today;
-      case 'tomorrow': return due === tomorrow;
-      case 'week': return due >= today && due < end;
+      case 'tomorrow': return scheduleParts(task).some(p => dayKey(p.startAt) === tomorrow);
+      case 'week': return scheduleParts(task).some(p => dayKey(p.startAt) >= today && dayKey(p.startAt) < end);
       case 'all': return true;
       default: return false;
     }
@@ -355,7 +380,8 @@ export function tasksFor(deck, view, now = new Date()) {
 
 export function budget(deck, now = new Date()) {
   const tasks = tasksFor(deck, 'today', now);
-  const planned = tasks.reduce((sum, task) => sum + task.estimatedMinutes, 0);
+  const day = dayKey(now);
+  const planned = tasks.flatMap(scheduleParts).reduce((sum, p) => sum + (dayKey(p.startAt) === day ? p.minutes : 0), 0);
   const gap = deck.budgetMinutes - planned;
   return {planned, available: Math.max(0, gap), excess: Math.max(0, -gap),
     completed: tasks.filter(task => task.completedAt).length, total: tasks.length};
@@ -452,10 +478,14 @@ export function planBlocks(deck, day) {
   const blocks = [];
   for (const task of deck.tasks) {
     if (!scheduled(task)) continue;
-    const start = Date.parse(task.dueAt), end = start + task.estimatedMinutes * 60000;
-    if (start >= bounds.end || end <= bounds.start) continue;
-    blocks.push({task: structuredClone(task), start: Math.max(bounds.start, start),
-      end: Math.min(bounds.end, end), column: 0, columnCount: 1});
+    let snapshot;
+    for (const part of scheduleParts(task)) {
+      const start = Date.parse(part.startAt), end = start + part.minutes * 60000;
+      if (start >= bounds.end || end <= bounds.start) continue;
+      snapshot ??= structuredClone(task);
+      blocks.push({task: snapshot, start: Math.max(bounds.start, start),
+        end: Math.min(bounds.end, end), column: 0, columnCount: 1});
+    }
   }
   blocks.sort((a, b) => a.start - b.start || b.end - a.end || a.task.id.localeCompare(b.task.id));
   // Walk the starts and ends once. A min-heap of released column numbers
@@ -513,11 +543,12 @@ export function planBlocks(deck, day) {
 // Check the whole interval, including days outside the displayed planner.
 export function plannerConflicts(deck, task, start) {
   const from = +inputInstant(start);
-  const to = from + task.estimatedMinutes * 60000;
+  const targets = from === Date.parse(task.dueAt) ? scheduleParts(task)
+    : [{startAt:iso(new Date(from)), minutes:task.estimatedMinutes}];
   return deck.tasks.filter(other => {
     if (!scheduled(other) || task.id === other.id) return false;
-    const stamp = Date.parse(other.dueAt);
-    return stamp < to && stamp + other.estimatedMinutes * 60000 > from;
+    return scheduleParts(other).some(p => targets.some(t => Date.parse(t.startAt) < Date.parse(p.startAt) + p.minutes * 60000
+      && Date.parse(p.startAt) < Date.parse(t.startAt) + t.minutes * 60000));
   }).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || a.id.localeCompare(b.id))
     .map(other => structuredClone(other));
 }
@@ -527,6 +558,7 @@ export function movePlan(deck, original, start, approvedConflicts = []) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   check(!task.deletedAt && !task.completedAt && same(task, original), 'This task changed. Reopen Planner.');
   const instant = inputInstant(start);
+  check(!task.scheduleLocked && !task.plannedBlocks.length, 'Use Smart schedule to unlock or reschedule blocks.');
   check(plannerFits(task, instant), 'Keep the whole task between 1583 and 9999.');
   const dueAt = iso(instant);
   check(dueAt !== task.dueAt, 'Choose a different start time.');
@@ -535,6 +567,7 @@ export function movePlan(deck, original, start, approvedConflicts = []) {
   check(conflicts.length === approvedConflicts.length && conflicts.every(item => same(item, approved.get(item.id))),
     'Review the current conflicts before moving this task.');
   // A plan move keeps the recorded timer details, custom reminder, repeat rule and deadline.
+  if (task.dueAt && dayKey(task.dueAt) !== dayKey(dueAt)) delete task.recurrenceAnchorDay;
   task.dueAt = dueAt;
   return task;
 }
@@ -669,7 +702,7 @@ export function skipOccurrence(deck, id, now = new Date()) {
   check(!task.deletedAt && !task.completedAt && task.dueAt && task.recurrence !== 'none'
     && !task.generatedNextTaskID, 'Only an open repeating task without a successor can be skipped.');
   check(deck.activeFocus?.taskID !== id, 'Finish focus before skipping this occurrence.');
-  return saveTask(deck, {id, ...nextOccurrence(task, date(now), true)}, now);
+  return saveTask(deck, {id, ...nextOccurrence(task, date(now), true), scheduleLocked:false, plannedBlocks:[]}, now);
 }
 
 export function toggleTask(deck, id, now = new Date()) {
@@ -682,7 +715,7 @@ export function toggleTask(deck, id, now = new Date()) {
     const completedAt = iso(now);
     let next = null;
     if (task.dueAt && !task.generatedNextTaskID && task.recurrence !== 'none') {
-      next = prepareTask(deck, {...task, ...nextOccurrence(task, date(now)), id: undefined,
+      next = prepareTask(deck, {...task, ...nextOccurrence(task, date(now)), id: undefined, scheduleLocked:false, plannedBlocks:[],
         createdAt: now, subtasks: task.subtasks.map(step => step.title)}, now);
     }
     if (deck.activeFocus?.taskID === id) focusStop(deck, now);
@@ -1094,69 +1127,144 @@ export function saveWorkspace(storage, key, expected, workspace, replacing = fal
   return raw;
 }
 
-// One local day, with the first occurrence of repeated wall-clock minutes.
-export function smartPreview(deck, ids, day, startMinute, endMinute, now = new Date()) {
-  const bounds = plannerBounds(day);
-  check(bounds && [startMinute, endMinute].every(n => Number.isInteger(n) && n % 15 === 0)
-    && 0 <= startMinute && startMinute < endMinute && endMinute <= 1440, 'Choose valid work hours in 15-minute steps.');
-  const finish = endMinute === 1440 ? bounds.end : Date.parse(plannerSlot(day, endMinute));
+export const scheduleDefaults = {
+  days:1, weekdaysOnly:false, lunch:false, lunchStart:720, lunchEnd:780,
+  remaining:false, split:false, minimum:15, maximum:120
+};
 
+const minuteMS = 60000;
+const spanOf = p => ({from:Date.parse(p.startAt), to:Date.parse(p.startAt) + p.minutes * minuteMS});
+
+function fitParts(minutes, slots, busy, options) {
+  const minimum = options.split ? Math.min(minutes, options.minimum) : minutes;
+  const maximum = options.split ? options.maximum : minutes;
+  const free = [];
+  busy.sort((a,b) => a.from - b.from);
+  let cursor = 0;
+  for (const slot of slots) {
+    while (cursor < busy.length && busy[cursor].to <= slot.from) cursor++;
+    const to = Math.min(busy[cursor]?.from ?? Infinity, slot.to);
+    const capacity = Math.min(maximum, Math.floor((to - slot.from) / minuteMS));
+    if (capacity < minimum) continue;
+    if (!options.split) return [{startAt:slot.startAt, minutes}];
+    free.push({...slot, capacity});
+  }
+  // The union of available minutes bounds each suffix. Redistribute a short
+  // tail rather than reserving a fraction of an otherwise unplaceable task.
+  const capacity = new Array(free.length + 1).fill(0);
+  for (let i = free.length - 1; i >= 0; i--) {
+    const gap = i + 1 === free.length ? maximum : (free[i+1].from - free[i].from) / minuteMS;
+    capacity[i] = capacity[i+1] + Math.min(free[i].capacity, gap);
+  }
+  const failed = new Set(), result = [];
+  function fill(index, left) {
+    if (!left) return true;
+    if (capacity[index] < left || Math.ceil(left / maximum) * minimum > left) return false;
+    const key = index * (minutes + 1) + left;
+    if (failed.has(key)) return false;
+    failed.add(key);
+    for (let i = index; i < free.length && capacity[i] >= left; i++) {
+      const slot = free[i];
+      let size = slot.capacity >= left ? left : Math.min(slot.capacity, left - minimum);
+      while (size >= minimum) {
+        let next = i + 1;
+        while (next < free.length && free[next].from < slot.from + size * minuteMS) next++;
+        result.push({startAt:slot.startAt, minutes:size});
+        if (fill(next, left - size)) return true;
+        result.pop();
+        size = Math.floor((size - 1) / 15) * 15;
+      }
+    }
+    return false;
+  }
+  return fill(0, minutes) ? result : [];
+}
+
+export function smartPreview(deck, ids, day, startMinute, endMinute, now = new Date(), preferences = {}) {
+  const options = {...scheduleDefaults, ...preferences};
+  const valid = n => Number.isInteger(n) && n >= 0 && n <= 1440 && n % 15 === 0;
+  check(plannerBounds(day) && valid(startMinute) && valid(endMinute) && startMinute < endMinute,
+    'Choose valid work hours in 15-minute steps.');
+  const {days,minimum,maximum,lunchStart,lunchEnd} = options;
+  check(Number.isInteger(days) && days >= 1 && days <= 14 &&
+    (!options.lunch || (valid(lunchStart) && valid(lunchEnd) && lunchStart < lunchEnd)) &&
+    (!options.split || (valid(minimum) && valid(maximum) && minimum > 0 && minimum <= maximum)),
+    'Check the schedule range, lunch and block limits.');
   const slots = [];
-  for (let i = startMinute; i < endMinute; i += 15) {
-    const stamp = plannerSlot(day, i);
-    if (stamp && Date.parse(stamp) >= +now && Date.parse(stamp) < finish) slots.push(stamp);
+  const blocked = (options.busy ?? []).map(b => ({from:Date.parse(b.startAt), to:Date.parse(b.endAt)}))
+    .filter(b => b.from < b.to);
+  let target = day;
+  for (let offset = 0; offset < days; offset++, target = dayKey(plusDays(target,1))) {
+    const bounds = plannerBounds(target);
+    if (!bounds) break;
+    if (options.weekdaysOnly && [0,6].includes(new Date(bounds.start).getDay())) continue;
+    const instant = minute => minute === 1440 ? bounds.end : Date.parse(plannerSlot(target,minute));
+    const to = instant(endMinute);
+    if (options.lunch) {
+      const lunch = {from:instant(lunchStart),to:instant(lunchEnd)};
+      if (!(lunch.from < lunch.to)) continue;
+      blocked.push(lunch);
+    }
+    for (let i = startMinute; i < endMinute; i += 15) {
+      const startAt = plannerSlot(target, i), from = Date.parse(startAt);
+      if (from >= +now && from < to) slots.push({startAt,from,to});
+    }
   }
   const available = deck.tasks.filter(t => !t.completedAt && !t.deletedAt);
   const chosen = new Set(ids);
-  const tasks = available.filter(t => chosen.has(t.id));
+  const tasks = available.filter(t => chosen.has(t.id) && !t.scheduleLocked);
   check(tasks.length === chosen.size && !chosen.has(deck.activeFocus?.taskID),
     'The selection has changed. Review the tasks again.');
   const compare = (a,b) => a === b ? 0 : a < b ? -1 : 1;
   tasks.sort((a,b) => priorities.indexOf(b.priority) - priorities.indexOf(a.priority)
     || compare(a.deadlineDay || 'z', b.deadlineDay || 'z')
     || compare(a.dueAt || 'z', b.dueAt || 'z') || compare(a.id,b.id));
-  const busy = new Map();
-  const reserve = (task, stamp) => {
-    const from = Date.parse(stamp), to = from + task.estimatedMinutes * 60000;
-    if (from < finish && to > Date.parse(slots[0])) busy.set(task.id, {from, to});
-  };
-  for (const t of available) if (t.dueAt) reserve(t, t.dueAt);
-  function place(task) {
-    let placement = null;
-    for (const slot of slots) {
-      const from = Date.parse(slot), to = from + task.estimatedMinutes * 60000;
-      if (to > finish || !plannerFits(task, slot)) break;
-      let conflict = false;
-      for (const [id,other] of busy) {
-        if (id !== task.id && other.from < to && other.to > from) { conflict = true; break; }
-      }
-      if (!conflict) { placement = slot; break; }
+  const seconds = options.remaining ? lifetimeFocusByTask(deck.focusSessions) : new Map();
+  const occupied = new Map(available.filter(t => t.dueAt).map(t => [t.id,scheduleParts(t).map(spanOf)]));
+  const rows = tasks.map(task => ({task:structuredClone(task),start:null,plannedBlocks:[],fullyTracked:false}));
+  // Keep every old booking until a complete replacement succeeds. Revisit
+  // unplaced rows only when a later move freed a previous booking.
+  for (let pass = 0; pass < rows.length; pass++) {
+    let released = false;
+    for (const row of rows) {
+      if (row.start) continue;
+      const task = row.task;
+      const minutes = task.estimatedMinutes - Math.floor((seconds.get(task.id) ?? 0) / 60);
+      if (minutes <= 0) { row.fullyTracked = true; continue; }
+      const busy = blocked.slice();
+      for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
+      const parts = fitParts(minutes, slots, busy, options);
+      if (!parts.length || spanOf(parts.at(-1)).to > 253402300800000) continue;
+      if (task.dueAt && JSON.stringify(parts) !== JSON.stringify(scheduleParts(task))) released = true;
+      occupied.set(task.id, parts.map(spanOf));
+      row.start = parts[0].startAt;
+      if (parts.length !== 1 || minutes !== task.estimatedMinutes) row.plannedBlocks = parts;
     }
-    if (placement) reserve(task, placement);
-    return {task:structuredClone(task), start:placement};
-  }
-  const rows = tasks.map(place);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (let i = 0; i < rows.length; i++) if (!rows[i].start) {
-      rows[i] = place(tasks[i]);
-      if (rows[i].start) changed = true;
-    }
+    if (!released) break;
   }
   return rows;
 }
 
+export function scheduleMoves(row) {
+  return !!row.start && (row.start !== row.task.dueAt ||
+    JSON.stringify(row.plannedBlocks) !== JSON.stringify(row.task.plannedBlocks));
+}
+
 export function applySmartPlan(deck, proposal, now = new Date()) {
-  const {day, startMinute, endMinute, rows} = proposal;
-  const current = smartPreview(deck, rows.map(r => r.task.id), day, startMinute, endMinute, now);
+  const {day, startMinute, endMinute, rows, options} = proposal;
+  const current = smartPreview(deck, rows.map(r => r.task.id), day, startMinute, endMinute, now, options);
   check(JSON.stringify(rows) === JSON.stringify(current), 'Availability changed. Preview the plan again.');
-  const moves = rows.filter(r => r.start && r.start !== r.task.dueAt);
+  const moves = rows.filter(scheduleMoves);
   check(moves.length, 'No tasks can be moved.');
-  const items = moves.map(r => ({task:findTask(deck, r.task.id), start:r.start, before:r.task.dueAt}));
+  const items = moves.map(r => ({task:findTask(deck, r.task.id), start:r.start, blocks:r.plannedBlocks,
+    anchor:r.task.recurrenceAnchorDay, before:r.task.dueAt, beforeBlocks:r.task.plannedBlocks}));
   const previous = items.map(({task,before}) => before ? plannerConflicts(deck,task,before) : []);
-  for (const item of items) item.task.dueAt = item.start;
-  return items.map((item,i) => ({task:structuredClone(item.task), before:item.before, conflicts:previous[i]}));
+  for (const item of items) {
+    if (item.before && dayKey(item.before) !== dayKey(item.start)) delete item.task.recurrenceAnchorDay;
+    Object.assign(item.task, {dueAt:item.start,plannedBlocks:structuredClone(item.blocks)});
+  }
+  return items.map((item,i) => ({task:structuredClone(item.task), before:item.before,
+    anchor:item.anchor, beforeBlocks:structuredClone(item.beforeBlocks), conflicts:previous[i]}));
 }
 
 export function undoSmartPlan(deck, undo) {
@@ -1166,16 +1274,18 @@ export function undoSmartPlan(deck, undo) {
     const task = findTask(deck, item.task.id);
     check(JSON.stringify(task) === JSON.stringify(item.task) && task.id !== deck.activeFocus?.taskID,
       'A moved task changed. Review the plan instead.');
+    const original = {dueAt:item.before,plannedBlocks:item.beforeBlocks};
+    if (item.anchor != null) original.recurrenceAnchorDay = item.anchor;
     if (item.before) {
-      check(!plannerConflicts(deck, task, item.before).some(t => !ids.has(t.id) &&
-        !item.conflicts.some(old => old.id === t.id && old.dueAt === t.dueAt && old.estimatedMinutes === t.estimatedMinutes)),
+      check(!plannerConflicts(deck, {...task,...original}, item.before).some(t => !ids.has(t.id) &&
+        !item.conflicts.some(old => old.id === t.id && old.estimatedMinutes === t.estimatedMinutes &&
+          JSON.stringify(scheduleParts(old)) === JSON.stringify(scheduleParts(t)))),
         'A previous time is occupied. Review the plan instead.');
     }
-    return {task, before:item.before};
+    return {task, original};
   });
-  for (const {task, before} of edits) task.dueAt = before;
+  for (const {task, original} of edits) Object.assign(task, original);
 }
-
 
 // Priorities are a local workspace preference, separate from portable tasks and snapshots.
 export function dailyPreferences(deck, daily, now = new Date()) {
@@ -1210,7 +1320,7 @@ export function dailyReview(deck, daily, now = new Date()) {
   const pastDeadline = open.filter(task => task.deadlineDay && task.deadlineDay < day);
   const deadlines = open.filter(task => task.deadlineDay === day);
   const planned = tasksFor(deck, 'today', now);
-  const tomorrowIDs = open.filter(task => task.dueAt && dayKey(task.dueAt) <= day && task.id !== deck.activeFocus?.taskID)
+  const tomorrowIDs = open.filter(task => !task.scheduleLocked && task.dueAt && dayKey(task.dueAt) <= day && task.id !== deck.activeFocus?.taskID)
     .map(task => task.id);
   const completed = tasksFor(deck, 'completed', now).filter(task => dayKey(task.completedAt) === day);
 

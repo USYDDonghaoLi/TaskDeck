@@ -540,7 +540,12 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
 .smartHours{display:grid;grid-template-columns:minmax(145px,1.5fr) repeat(2,minmax(0,1fr));gap:10px}
 .smartHours label,.smartHours select,.smartHours input{min-width:0;width:100%}
 .smartChoices{max-height:26vh;overflow:auto;border-block:1px solid var(--line)}
-.smartChoices label{padding:8px 2px;cursor:pointer}
+.smartOptions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}
+.smartOptions select,.smartOptions label{min-width:0}
+.smartOptions .inline{align-self:center}
+.smartChoices>div{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.smartChoices label{padding:8px 2px;cursor:pointer;min-width:0}
+.smartChoices button[aria-pressed=true]{color:var(--cyan)}
 .smartChoices span,.smartRow span{min-width:0;overflow-wrap:anywhere}
 .smartChoices small{display:block;color:var(--muted);margin-top:3px}
 .smartRow{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:6px 0;font-size:13px}

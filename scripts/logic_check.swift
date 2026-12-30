@@ -23,6 +23,7 @@ struct LogicCheck {
         checkPlannerBlocks()
         try checkPlannerMoves()
         checkSmartScheduleSlots()
+        try checkSplitSchedule()
         try checkSmartScheduleTransactions()
         try checkDailyReview()
         checkQuickEntry()
@@ -538,6 +539,61 @@ struct LogicCheck {
         precondition(first.moveBlock(moved, to: Date(timeIntervalSince1970: .infinity)) == nil)
         let persisted = try TaskDatabase(url: url).loadTasks()
         precondition(persisted.first { $0.id == task.id } == moved)
+    }
+
+    @MainActor
+    private static func checkSplitSchedule() throws {
+        let root = temporaryRoot("TaskDeckSplit")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let calendar = DayStamp.gregorian(.gmt)
+        let day = ISO8601DateFormatter().date(from: "2026-01-09T00:00:00Z")!
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        let url = root.appendingPathComponent("test.sqlite3")
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let lock = store.add(direction: "", title: "Locked", estimatedMinutes: 30,
+                             dueAt: at(540), reminderEnabled: false)!
+        try store.toggleScheduleLock(lock)
+        let task = store.add(direction: "", title: "One task", estimatedMinutes: 150,
+                             dueAt: nil, reminderEnabled: false)!
+        let options = ScheduleOptions(days: 4, weekdaysOnly: true, lunch: true, lunchStart: 600,
+                                      lunchEnd: 630, split: true, minimum: 30, maximum: 60,
+                                      busy: [DateInterval(start: at(690), end: at(720))])
+        let plan = try store.previewSchedule(ids: [task.id], day: day, startMinute: 540, endMinute: 720,
+                                            budgetMinutes: 90, now: day, options: options)
+        let parts = [ScheduledPart(startAt: at(570), minutes: 30), ScheduledPart(startAt: at(630), minutes: 60),
+                     ScheduledPart(startAt: at(3 * 1440 + 540), minutes: 60)]
+        precondition(plan.moves.first?.plannedBlocks == parts && plan.otherDays.first?.plan.plannedMinutes == 60)
+        precondition(plan.budget.excessMinutes == 30)
+        try store.applySchedule(plan, now: day)
+        let saved = try TaskDatabase(url: url).loadScheduleState().tasks
+        precondition(saved.count == 2 && saved.contains { $0.id == lock.id && $0.scheduleLocked })
+        let split = saved.first { $0.id == task.id }!
+        precondition(split.plannedBlocks == parts && split.estimatedMinutes == 150)
+        precondition(Planner.blocks(tasks: saved, on: day, calendar: calendar).count == 3)
+        precondition(!Planner.canPlace(split, at: at(700), calendar: calendar))
+        precondition(Planner.conflicts(for: task, at: at(3 * 1440 + 550), tasks: [split]).isEmpty)
+        precondition(Planner.conflicts(for: lock, at: at(3 * 1440 + 550), tasks: [split]) == [split])
+        var invalid = split
+        invalid.plannedBlocks[1] = parts[0]
+        precondition(!invalid.hasValidSchedule)
+        try store.undoSchedule()
+        let restored = try TaskDatabase(url: url).loadScheduleState().tasks
+        precondition(restored.first { $0.id == task.id }?.scheduleParts.isEmpty == true)
+        let session = FocusSession(taskID: task.id, taskTitle: task.title, direction: "",
+                                   startedAt: at(-100), endedAt: day, durationSeconds: 4_859)
+        let partial = SmartSchedule.preview(tasks: [task], ids: [task.id], day: day,
+                                            startMinute: 540, endMinute: 720, now: day, calendar: calendar,
+                                            options: ScheduleOptions(remaining: true, split: true, minimum: 30, maximum: 60),
+                                            sessions: [session])
+        precondition(partial[0].plannedBlocks.map(\.minutes) == [40, 30])
+        var urgent = task
+        urgent.estimatedMinutes = 60
+        urgent.priority = .urgent
+        var small = lock
+        small.dueAt = at(555)
+        let retried = SmartSchedule.preview(tasks: [urgent, small], ids: [urgent.id, small.id], day: day,
+                                            startMinute: 540, endMinute: 630, now: day, calendar: calendar)
+        precondition(retried.map(\.start) == [at(570), at(540)])
     }
 
     private static func checkSmartScheduleSlots() {
@@ -1505,7 +1561,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 7)
+        precondition(schemaVersion == 8)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -1541,7 +1597,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v7") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v8") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -1607,8 +1663,8 @@ struct LogicCheck {
         let database = try TaskDatabase(url: url)
         let upgraded = try database.loadTasks()
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(upgraded == [task] && version == 7)
-        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v7") }!
+        precondition(upgraded == [task] && version == 8)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v8") }!
         let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         precondition(backupVersion == 4)
         var edited = task
@@ -1667,10 +1723,10 @@ struct LogicCheck {
         precondition(legacy == [task] && legacy[0].effectiveReminderAt == date && before == unchanged)
         let db = try TaskDatabase(url: url)
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v7") }!
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v8") }!
         let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         let afterUpgrade = try db.loadTasks()
-        precondition(version == 7 && oldVersion == 5 && afterUpgrade == [task])
+        precondition(version == 8 && oldVersion == 5 && afterUpgrade == [task])
         var custom = task
         custom.reminderAt = date.addingTimeInterval(-123)
         let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 5, reminderEnabled: true,
@@ -1708,7 +1764,7 @@ struct LogicCheck {
         let restored = try db.loadTasks()
         let runtime = try db.loadActiveFocus()
         let restoredVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(restoredVersion == 7 && restored == [task] && runtime == active)
+        precondition(restoredVersion == 8 && restored == [task] && runtime == active)
     }
 
     private static func checkEstimateAndTimingArchive() throws {

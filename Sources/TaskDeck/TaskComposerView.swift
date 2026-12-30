@@ -104,6 +104,11 @@ struct TaskComposerView: View {
                         directionSection
                         descriptionSection
                         schedulingSection
+                        if let task = editingTask, !task.plannedBlocks.isEmpty {
+                            Text(language.text("更改计划时间或估时会替换当前的分段计划。",
+                                               "Editing the start or estimate replaces this block schedule."))
+                                .foregroundStyle(DeckTheme.warning).font(.caption)
+                        }
                         subtaskSection
                         prioritySection
                         durationSection

@@ -225,7 +225,9 @@ struct WebArchiveCheck {
                 Subtask(title: "Light", createdAt: start, completedAt: start.addingTimeInterval(90)),
                 Subtask(title: "Dark", position: 1, createdAt: start)
             ], deadlineDay: "2027-01-20", recurrenceInterval: 3, recurrenceFromCompletion: true,
-            reminderAt: start.addingTimeInterval(1_801)
+            reminderAt: start.addingTimeInterval(1_801),
+            plannedBlocks: [ScheduledPart(startAt: start.addingTimeInterval(3600), minutes: 10),
+                            ScheduledPart(startAt: start.addingTimeInterval(7200), minutes: 15)], scheduleLocked: true
         )
         let inbox = TaskItem(direction: "", title: "Collect ideas", estimatedMinutes: 10,
                              reminderEnabled: true, createdAt: start,
@@ -262,6 +264,7 @@ struct WebArchiveCheck {
         var expected = original.tasks
         expected[0].title = "Check contrast"
         expected[0].estimatedMinutes = 45
+        expected[0].plannedBlocks = []
         expected[1].reminderAt = original.exportedAt.addingTimeInterval(300)
         precondition(expected[0].originalEstimatedMinutes == 60)
         var timer = original.activeFocus
@@ -278,7 +281,8 @@ struct WebArchiveCheck {
             id: added.id, direction: "Planning", title: "Review notes",
             estimatedMinutes: 15, priority: .urgent, dueAt: original.exportedAt, reminderEnabled: true, recurrence: .monthly,
             createdAt: original.exportedAt, deadlineDay: "2027-02-01", recurrenceInterval: 2, recurrenceFromCompletion: true,
-            reminderAt: original.exportedAt.addingTimeInterval(123)
+            reminderAt: original.exportedAt.addingTimeInterval(123),
+            plannedBlocks: [ScheduledPart(startAt: original.exportedAt, minutes: 10)], scheduleLocked: true
         ), "Web-created task did not import as expected")
     }
 }

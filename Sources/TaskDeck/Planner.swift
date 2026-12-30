@@ -8,6 +8,7 @@ fileprivate struct PlanSlice: Equatable, Sendable {
 
 struct PlanBlock: Identifiable, Equatable, Sendable {
     var id: UUID { task.id }
+    var renderID: String { "\(task.id)@\(start.timeIntervalSince1970)" }
     let task: TaskItem
     let start: Date
     let end: Date
@@ -63,7 +64,7 @@ enum Planner {
 
     static func canPlace(_ task: TaskItem, at start: Date, calendar: Calendar = .current) -> Bool {
         let local = DayStamp.gregorian(calendar.timeZone)
-        guard TaskItem.hasTitle(task.title), task.hasValidScheduleFields,
+        guard !task.scheduleLocked, task.plannedBlocks.isEmpty, TaskItem.hasTitle(task.title), task.hasValidScheduleFields,
               task.dueAt?.timeIntervalSince1970 != start.timeIntervalSince1970,
               let end = end(of: task, starting: start) else { return false }
         let last = end.addingTimeInterval(-1)
@@ -76,10 +77,12 @@ enum Planner {
     static func blocks(tasks: [TaskItem], on day: Date, calendar: Calendar = .current) -> [PlanBlock] {
         let local = DayStamp.gregorian(calendar.timeZone)
         guard supportedDay(day, in: local), let bounds = local.dateInterval(of: .day, for: day) else { return [] }
-        let slices = tasks.compactMap { task -> PlanSlice? in
-            guard let start = task.dueAt, start < bounds.end,
-                  let end = end(of: task, starting: start), end > bounds.start else { return nil }
-            return PlanSlice(task: task, start: max(start, bounds.start), end: min(end, bounds.end))
+        let slices = tasks.flatMap { task -> [PlanSlice] in
+            guard !task.isDeleted, !task.isCompleted else { return [] }
+            return task.scheduleParts.compactMap { part in
+                guard part.startAt < bounds.end, part.end > bounds.start else { return nil }
+                return PlanSlice(task: task, start: max(part.startAt, bounds.start), end: min(part.end, bounds.end))
+            }
         }.sorted {
             if $0.start != $1.start { return $0.start < $1.start }
             if $0.end != $1.end { return $0.end > $1.end }
@@ -129,10 +132,13 @@ enum Planner {
     /// outside the day or week currently in view.
     static func conflicts(for task: TaskItem, at start: Date, tasks: [TaskItem]) -> [TaskItem] {
         guard let finish = end(of: task, starting: start) else { return [] }
+        let proposed = start == task.dueAt ? task.scheduleParts : [ScheduledPart(startAt: start, minutes: task.estimatedMinutes)]
+        guard finish > start else { return [] }
         return tasks.filter { other in
-            guard other.id != task.id, let from = other.dueAt, from < finish,
-                  let to = end(of: other, starting: from) else { return false }
-            return start < to
+            guard other.id != task.id, !other.isDeleted, !other.isCompleted else { return false }
+            return other.scheduleParts.contains { part in
+                proposed.contains { $0.startAt < part.end && part.startAt < $0.end }
+            }
         }.sorted {
             if let left = $0.dueAt, let right = $1.dueAt, left != right { return left < right }
             return $0.id.uuidString < $1.id.uuidString
@@ -154,9 +160,37 @@ enum Planner {
 
 struct SmartPlacement: Identifiable, Equatable, Sendable {
     let task: TaskItem
-    let start: Date?
+    var start: Date?
     var id: UUID { task.id }
-    var moves: Bool { start != nil && start != task.dueAt }
+    var plannedBlocks: [ScheduledPart] = []
+    var fullyTracked = false
+    var moves: Bool { start != nil && (start != task.dueAt || plannedBlocks != task.plannedBlocks) }
+    var projected: TaskItem {
+        guard let start else { return task }
+        var result = task
+        result.dueAt = start
+        result.plannedBlocks = plannedBlocks
+        return result
+    }
+}
+
+struct ScheduleOptions: Equatable, Sendable {
+    var days = 1
+    var weekdaysOnly = false
+    var lunch = false
+    var lunchStart = 720
+    var lunchEnd = 780
+    var remaining = false
+    var split = false
+    var minimum = 15
+    var maximum = 120
+    var busy: [DateInterval] = []
+
+    var valid: Bool {
+        (1...14).contains(days) && (!lunch || SmartSchedule.validHours(start: lunchStart, end: lunchEnd))
+            && (!split || (minimum >= 15 && minimum <= maximum && maximum <= 1_440
+                && minimum % 15 == 0 && maximum % 15 == 0))
+    }
 }
 
 // A daily selection is local to this installation. No task fields or archive
@@ -232,7 +266,7 @@ struct DailyReview: Sendable {
         pastDeadline = open.filter { ($0.deadlineDay ?? "9999-12-31") < today }
         dueToday = open.filter { $0.deadlineDay == today }
         tomorrowIDs = Set(open.compactMap { task in
-            guard task.id != active?.taskID, let date = task.dueAt, date < interval.end else { return nil }
+            guard !task.scheduleLocked, task.id != active?.taskID, let date = task.dueAt, date < interval.end else { return nil }
             return task.id
         })
         let index = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
@@ -299,49 +333,115 @@ enum SmartSchedule {
     }
 
     static func preview(tasks: [TaskItem], ids: Set<UUID>, day: Date, startMinute: Int, endMinute: Int,
-                        now: Date, calendar: Calendar) -> [SmartPlacement] {
-        let selected = tasks.filter { ids.contains($0.id) && !$0.isDeleted && !$0.isCompleted }.sorted(by: ordered)
-        guard !selected.isEmpty else { return [] }
+                        now: Date, calendar: Calendar, options: ScheduleOptions = ScheduleOptions(),
+                        sessions: [FocusSession] = []) -> [SmartPlacement] {
+        let open = tasks.filter { !$0.isDeleted && !$0.isCompleted }
+        let selected = open.filter { ids.contains($0.id) && !$0.scheduleLocked }.sorted(by: ordered)
+        var rows = selected.map { SmartPlacement(task: $0, start: nil) }
+        guard !rows.isEmpty, options.valid, validHours(start: startMinute, end: endMinute),
+              day.timeIntervalSince1970.isFinite else { return rows }
         let local = DayStamp.gregorian(calendar.timeZone)
-        let unavailable = { selected.map { SmartPlacement(task: $0, start: nil) } }
-        guard validHours(start: startMinute, end: endMinute), day.timeIntervalSince1970.isFinite,
-              let bounds = local.dateInterval(of: .day, for: day),
-              let limit = endMinute == 1_440 ? bounds.end : Planner.slot(on: day, minute: endMinute, calendar: local)
-        else { return unavailable() }
-        // Use local quarter hours, but measure the full task duration in elapsed seconds.
-        let starts = stride(from: startMinute, to: endMinute, by: 15).compactMap {
-            Planner.slot(on: day, minute: $0, calendar: local)
-        }.filter { $0 >= now && $0 < limit }
-        guard let first = starts.first else { return unavailable() }
-        var occupied: [UUID: DateInterval] = [:]
-        for task in tasks {
-            guard let start = task.dueAt, start < limit,
-                  let end = Planner.end(of: task, starting: start), end > first else { continue }
-            occupied[task.id] = DateInterval(start: start, end: end)
-        }
-        func place(_ task: TaskItem) -> SmartPlacement {
-            // Keep every original booking until its own move succeeds. A failed
-            // placement must still block later choices, including overnight work.
-            for start in starts {
-                guard let finish = Planner.end(of: task, starting: start), finish <= limit else { break }
-                if occupied.contains(where: { id, span in
-                    id != task.id && span.start < finish && start < span.end
-                }) { continue }
-                guard start == task.dueAt || Planner.canPlace(task, at: start, calendar: local) else { continue }
-                occupied[task.id] = DateInterval(start: start, end: finish)
-                return SmartPlacement(task: task, start: start)
+        var slots = [DateInterval]()
+        var blocked = options.busy
+        // Walk civil dates, not 24-hour offsets. Never cross a break or a local day boundary.
+        for offset in 0..<options.days {
+            guard let target = local.date(byAdding: .day, value: offset, to: local.startOfDay(for: day)),
+                  !options.weekdaysOnly || (2...6).contains(local.component(.weekday, from: target)),
+                  let bounds = local.dateInterval(of: .day, for: target),
+                  let end = endMinute == 1440 ? bounds.end : Planner.slot(on: target, minute: endMinute, calendar: local)
+            else { continue }
+            if options.lunch {
+                guard let from = Planner.slot(on: target, minute: options.lunchStart, calendar: local),
+                      let to = options.lunchEnd == 1440 ? bounds.end : Planner.slot(on: target, minute: options.lunchEnd, calendar: local),
+                      to > from else { continue }
+                blocked.append(DateInterval(start: from, end: to))
             }
-            return SmartPlacement(task: task, start: nil)
-        }
-        var result = selected.map(place)
-        // A later successful move may have freed an earlier candidate's only slot.
-        while true {
-            var changed = false
-            for index in result.indices where result[index].start == nil {
-                result[index] = place(selected[index])
-                if result[index].start != nil { changed = true }
+            for minute in stride(from: startMinute, to: endMinute, by: 15) {
+                guard let start = Planner.slot(on: target, minute: minute, calendar: local),
+                      start >= now, start < end else { continue }
+                slots.append(DateInterval(start: start, end: end))
             }
-            if !changed { return result }
         }
+        var seconds = [UUID: Int]()
+        if options.remaining {
+            for session in sessions { seconds[session.taskID, default: 0] += session.durationSeconds }
+        }
+        var occupied = [UUID: [ScheduledPart]]()
+        for task in open where task.dueAt != nil { occupied[task.id] = task.scheduleParts }
+        // Keep a failed task's old booking. Retry only unplaced tasks after earlier
+        // reservations are released by later moves. Each success is reserved once.
+        for _ in 0..<rows.count {
+            var released = false
+            for index in rows.indices where rows[index].start == nil {
+                let task = rows[index].task
+                let minutes = task.estimatedMinutes - (seconds[task.id] ?? 0) / 60
+                guard minutes > 0 else { rows[index].fullyTracked = true; continue }
+                var busy = blocked
+                for (id, parts) in occupied where id != task.id {
+                    busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
+                }
+                let parts = fit(minutes: minutes, slots: slots, busy: busy, options: options)
+                guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
+                      let last = parts.last, DayStamp.supportsPlan(last.end.addingTimeInterval(-1)) else { continue }
+                if task.dueAt != nil && parts != task.scheduleParts { released = true }
+                occupied[task.id] = parts
+                rows[index].start = first.startAt
+                rows[index].plannedBlocks = parts.count == 1 && minutes == task.estimatedMinutes ? [] : parts
+            }
+            if !released { break }
+        }
+        return rows
+    }
+
+    private static func fit(minutes: Int, slots: [DateInterval], busy: [DateInterval],
+                            options: ScheduleOptions) -> [ScheduledPart] {
+        let minimum = options.split ? min(minutes, options.minimum) : minutes
+        let maximum = options.split ? options.maximum : minutes
+        let reservations = busy.filter { $0.duration > 0 }.sorted { $0.start < $1.start }
+        var free = [ScheduledPart]()
+        var cursor = 0
+        for slot in slots {
+            while cursor < reservations.count && reservations[cursor].end <= slot.start { cursor += 1 }
+            let end = cursor < reservations.count ? min(slot.end, reservations[cursor].start) : slot.end
+            let capacity = min(maximum, Int(end.timeIntervalSince(slot.start) / 60))
+            guard capacity >= minimum else { continue }
+            if !options.split { return [ScheduledPart(startAt: slot.start, minutes: minutes)] }
+            free.append(ScheduledPart(startAt: slot.start, minutes: capacity))
+        }
+        // Bound each suffix by the union of all remaining free minutes. A
+        // short tail can be redistributed, but a partial task is never booked.
+        var capacity = [Int](repeating: 0, count: free.count + 1)
+        for i in free.indices.reversed() {
+            let gap = i + 1 == free.count ? maximum : Int(free[i + 1].startAt.timeIntervalSince(free[i].startAt) / 60)
+            capacity[i] = capacity[i + 1] + min(free[i].minutes, gap)
+        }
+        var failed = Set<Int>()
+        var result = [ScheduledPart]()
+        func fill(_ index: Int, _ left: Int) -> Bool {
+            if left == 0 { return true }
+            guard capacity[index] >= left, ((left + maximum - 1) / maximum) * minimum <= left else { return false }
+            let key = index * (minutes + 1) + left
+            guard failed.insert(key).inserted else { return false }
+            for i in index..<free.count {
+                if capacity[i] < left { break }
+                let slot = free[i]
+                let length = slot.minutes >= left ? left : min(slot.minutes, left - minimum)
+                guard length >= minimum else { continue }
+                // A shorter part is useful only when it admits an earlier
+                // subsequent quarter hour or avoids a sub-minimum final part.
+                var size = length
+                while size >= minimum {
+                    let part = ScheduledPart(startAt: slot.startAt, minutes: size)
+                    var next = i + 1
+                    while next < free.count && free[next].startAt < part.end { next += 1 }
+                    result.append(part)
+                    if fill(next, left - size) { return true }
+                    result.removeLast()
+                    size = ((size - 1) / 15) * 15
+                }
+            }
+            return false
+        }
+        return fill(0, minutes) ? result : []
     }
 }

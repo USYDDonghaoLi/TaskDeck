@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+时间块和计划锁定状态会跟随任务写入本地数据库或浏览器存储及 JSON 备份。
+
 完整 JSON 备份可包含当前专注目标秒数。网页示例转为个人任务后，其专注历史会一并导出。
 
 每日重点只在当前设备保存日期和任务标识，Mac 另保存本地工作区标识。重点选择不随 JSON 备份迁移，导入或恢复工作区后重置。
@@ -63,6 +65,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Plan blocks and schedule locks are stored with each task and included in JSON backups.
 
 Full JSON backups can include the active focus target in seconds. Keeping a browser sample includes its focus history in personal exports.
 
