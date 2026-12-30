@@ -368,12 +368,66 @@ private extension WebArchiveCheck {
         precondition(originals.count == 1)
         try TaskDeckSharedFile.check(originals[0], expected: bytes)
         try verifyMergeGuards(db, original: native)
+        try verifyFieldMerge(db, original: native, directory: directory)
         FileHandle.standardOutput.write(output)
     }
 }
 
 
 private extension WebArchiveCheck {
+    static func verifyFieldMerge(_ db: TaskDatabase, original: TaskDeckArchive, directory: URL) throws {
+        var here = original.tasks[0]
+        here.estimatedMinutes = 95
+        try db.replaceAll(tasks: [here], sessions: [], active: nil)
+        let data = try Data(contentsOf: directory.appendingPathComponent("merge-fields.json"))
+        let preview = try TaskDeckFileMerge(data: data, preview: db.previewImport(data))
+        let record = preview.conflicts[0]
+        precondition(record.parts == [.title, .notes, .priority, .direction, .subtasks, .plan])
+        let choices: [String: TaskDeckFileMerge.Choice] = [
+            record.choiceID(.title): .file, record.choiceID(.notes): .local,
+            record.choiceID(.priority): .file, record.choiceID(.direction): .local,
+            record.choiceID(.subtasks): .file, record.choiceID(.plan): .local
+        ]
+        do {
+            _ = try preview.resolve([record.choiceID(.title): .file])
+            preconditionFailure("Partial field decisions accepted")
+        } catch TaskDeckMergeError.unresolved {}
+        do {
+            _ = try preview.resolve(choices.merging([record.id: .file]) { _, new in new })
+            preconditionFailure("Contradictory whole and grouped decisions accepted")
+        } catch TaskDeckMergeError.unresolved {}
+        let mixed = try preview.resolve(choices)
+        try db.applyImport(mixed)
+        let rows = try db.loadTasks()
+        precondition(rows == mixed.after.tasks)
+        let selected = rows[0]
+        precondition(selected.estimatedMinutes == 95 && selected.title == "Reviewed title")
+        precondition(selected.notes == here.notes && selected.direction == here.direction)
+        precondition(selected.priority == .urgent && selected.subtasks.map(\.title) == ["Review"])
+        precondition(selected.scheduleLocked && selected.plannedBlocks == here.plannedBlocks)
+        precondition(selected.recurrence == here.recurrence && selected.recurrenceAnchorDay == nil)
+        try preview.sharedData(mixed).write(to: directory.appendingPathComponent("merged-fields.json"))
+
+        var deleted = selected
+        deleted.deletedAt = original.exportedAt
+        deleted.title = "In Trash"
+        let archived = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [deleted], focusSessions: [], activeFocus: nil))
+        let trash = try TaskDeckFileMerge(data: archived, preview: db.previewImport(archived))
+        precondition(trash.conflicts[0].parts == [.record])
+        do {
+            _ = try trash.resolve([trash.conflicts[0].id + "/title": .local])
+            preconditionFailure("Mixed a deleted record")
+        } catch TaskDeckMergeError.unresolved {}
+        var loop = selected
+        loop.generatedNextTaskID = loop.id
+        let bad = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [loop], focusSessions: [], activeFocus: nil))
+        let cycle = try TaskDeckFileMerge(data: bad, preview: db.previewImport(bad))
+        do {
+            _ = try cycle.resolve([cycle.conflicts[0].id: .file])
+            preconditionFailure("Accepted a repeated successor loop")
+        } catch TaskDeckMergeError.invalidChain {}
+    }
+
     static func verifyMergeGuards(_ db: TaskDatabase, original: TaskDeckArchive) throws {
         for version in [0, 1, 2, 3, 4, 5, 6] {
             let bytes = try TaskDeckArchiveCodec.encode(TaskDeckArchive(

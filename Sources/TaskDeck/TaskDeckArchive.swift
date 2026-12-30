@@ -202,14 +202,15 @@ enum TaskDeckArchiveCodec {
 // Manual sharing uses ordinary portable backups. Never treat absence as deletion:
 // only a task carrying deletedAt can move an existing item into Trash, by choice.
 enum TaskDeckMergeError: LocalizedError {
-    case unstable, timer, unresolved, changed, duplicateSteps, overlap, cannotWrite, incompleteSeries, partialWrite
+    case unstable, timer, unresolved, changed, duplicateSteps, overlap, cannotWrite, incompleteSeries, partialWrite, invalidChain
     case splitSeries(String)
 
     var errorDescription: String? {
         switch self {
         case .unstable: return "Use an exported TaskDeck backup with stable task and step IDs and creation dates."
         case .timer: return "Finish running or paused timers on both devices before sharing."
-        case .unresolved: return "Choose a version of every conflicting record."
+        case .unresolved: return "Choose a source for every field group or record."
+        case .invalidChain: return "The selected repeat links form a cycle or share a successor. Review both copies."
         case .changed: return "The shared file changed. Select it again and review the latest contents."
         case .splitSeries(let title):
             return "Two open copies of a repeating task would remain. Keep the linked series or move the duplicate to Trash before merging. \(title)"
@@ -232,6 +233,24 @@ private extension TaskDeckArchiveCodec {
 
 struct TaskDeckFileMerge {
     enum Choice: Hashable { case local, file }
+    enum Part: String, CaseIterable {
+        case title, notes, priority, direction, subtasks, plan, record
+
+        static func group(for field: String) -> Part {
+            switch field {
+            case "title": return .title
+            case "notes": return .notes
+            case "priority": return .priority
+            case "direction": return .direction
+            case "subtasks": return .subtasks
+            case "estimatedMinutes", "originalEstimatedMinutes", "dueAt", "plannedBlocks", "scheduleLocked",
+                 "deadlineDay", "reminderEnabled", "reminderAt", "recurrence", "recurrenceInterval",
+                 "recurrenceFromCompletion", "recurrenceAnchorDay", "completedAt", "generatedNextTaskID":
+                return .plan
+            default: return .record
+            }
+        }
+    }
     struct Conflict: Identifiable {
         let id: String
         let isTask: Bool
@@ -240,6 +259,42 @@ struct TaskDeckFileMerge {
         let localDeleted: Bool
         let fileDeleted: Bool
         let differences: [Difference]
+
+        // A creation mismatch, a deletion or an unknown field blocks mixing records.
+        var parts: [Part] {
+            guard isTask, !localDeleted, !fileDeleted, !differences.isEmpty else { return [.record] }
+            let available = Set(differences.map { Part.group(for: $0.field) })
+            if available.contains(.record) { return [.record] }
+            return Part.allCases.filter(available.contains)
+        }
+
+        func choiceID(_ part: Part) -> String {
+            parts.count == 1 ? id : id + "/" + part.rawValue
+        }
+
+        func resolved(by choices: [String: Choice]) -> Bool {
+            let keys = parts.map(choiceID)
+            if keys.count == 1 { return choices[id] != nil }
+            if choices[id] != nil { return !keys.contains { choices[$0] != nil } }
+            return keys.allSatisfy { choices[$0] != nil }
+        }
+
+        func combining(_ local: TaskItem, _ file: TaskItem, choices: [String: Choice]) -> TaskItem {
+            if let whole = choices[id] { return whole == .local ? local : file }
+            // No common ancestor. Start with an intact plan, then apply independent
+            // decisions. In particular, never splice successor IDs and completion.
+            let available = Set(parts)
+            func source(_ part: Part) -> TaskItem {
+                available.contains(part) && choices[id + "/" + part.rawValue] == .file ? file : local
+            }
+            var combined = source(.plan)
+            combined.title = source(.title).title
+            combined.notes = source(.notes).notes
+            combined.priority = source(.priority).priority
+            combined.direction = source(.direction).direction
+            combined.subtasks = source(.subtasks).subtasks
+            return combined
+        }
     }
     struct Difference {
         let field: String
@@ -317,17 +372,14 @@ struct TaskDeckFileMerge {
 
     func resolve(_ choices: [String: Choice], excludingTasks: Set<UUID> = [],
                  excludingSessions: Set<UUID> = []) throws -> TaskDeckImportPreview {
-        guard conflicts.allSatisfy({ choices[$0.id] != nil }) else { throw TaskDeckMergeError.unresolved }
-        func union<Record: Identifiable>(
-            _ local: [Record], _ incoming: [Record], _ additions: [Record], tasks: Bool
-        ) -> [Record] where Record.ID == UUID {
-            let selected = Dictionary(uniqueKeysWithValues: incoming.compactMap { record in
-                choices[Self.key(tasks, record.id)] == .file ? (record.id, record) : nil
-            })
-            return local.map { selected[$0.id] ?? $0 } + additions
-        }
+        guard conflicts.allSatisfy({ $0.resolved(by: choices) }) else { throw TaskDeckMergeError.unresolved }
+        let byID = Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, $0) })
+        let incoming = Dictionary(uniqueKeysWithValues: preview.after.tasks.map { ($0.id, $0) })
         let accepted = newTasks.filter { !excludingTasks.contains($0.id) }
-        let tasks = union(preview.before.tasks, preview.after.tasks, accepted, tasks: true)
+        let tasks = preview.before.tasks.map { item in
+            guard let conflict = byID[Self.key(true, item.id)], let file = incoming[item.id] else { return item }
+            return conflict.combining(item, file, choices: choices)
+        } + accepted
         if !excludingTasks.isEmpty {
             let selected = Set(accepted.map(\.id))
             for task in tasks {
@@ -344,8 +396,11 @@ struct TaskDeckFileMerge {
         try checkSeries(tasks)
         let steps = tasks.flatMap { $0.subtasks.map(\.id) }
         guard Set(steps).count == steps.count else { throw TaskDeckMergeError.duplicateSteps }
-        let sessions = union(preview.before.sessions, preview.after.sessions,
-                             newSessions.filter { !excludingSessions.contains($0.id) }, tasks: false)
+        let chosenSessions = Dictionary(uniqueKeysWithValues: preview.after.sessions.compactMap { row in
+            choices[Self.key(false, row.id)] == .file ? (row.id, row) : nil
+        })
+        let sessions = preview.before.sessions.map { chosenSessions[$0.id] ?? $0 }
+            + newSessions.filter { !excludingSessions.contains($0.id) }
         try checkIntervals(sessions)
         let result = TaskDeckImportPreview(merging: preview.before, tasks: tasks, sessions: sessions)
         // Validate the complete union, including the 50 MB limit, before committing.
@@ -358,6 +413,22 @@ struct TaskDeckFileMerge {
     private func checkSeries(_ merged: [TaskItem]) throws {
         let local = Dictionary(uniqueKeysWithValues: preview.before.tasks.map { ($0.id, $0) })
         let result = Dictionary(uniqueKeysWithValues: merged.map { ($0.id, $0) })
+        // Two valid snapshots can produce an invalid chain when mixed. A missing
+        // permanent deletion is tolerated, but retained nodes must form paths.
+        var linked = Set<UUID>()
+        for row in merged {
+            if let next = row.generatedNextTaskID, result[next] != nil, !linked.insert(next).inserted {
+                throw TaskDeckMergeError.invalidChain
+            }
+        }
+        var checked = Set<UUID>()
+        for head in merged where !linked.contains(head.id) {
+            var next: UUID? = head.id
+            while let key = next, let item = result[key], checked.insert(key).inserted {
+                next = item.generatedNextTaskID
+            }
+        }
+        guard checked.count == merged.count else { throw TaskDeckMergeError.invalidChain }
         func openTask(_ id: UUID?) -> UUID? {
             var next = id
             var visited = Set<UUID>()

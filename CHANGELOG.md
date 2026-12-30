@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.14.0 (Build 47) - Combine independent edits during file review
+
+Choose the source of the title, direction, notes, priority and checklist separately. Keep timing, estimates, completion and repeat settings together. Resolve deletion, identity differences and focus history as whole records. No timestamps are used to guess intent.
+
 ## 3.13.0 (Build 46) - Protect deadlines when rescheduling affected tasks
 
 Preview affected tasks in Smart schedule and compare missed deadlines, unscheduled tasks and moves before applying. Deadline protection preserves started blocks and fixed repeat sources and temporarily accounts for remaining work and future repeats. Preview again after task, focus or calendar changes. Undo checks for changes too.

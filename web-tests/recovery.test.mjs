@@ -380,3 +380,83 @@ test('merge checkpoints restore valid local priorities only and do not leak them
   assert.equal(expired.daily,undefined);
   assert.equal(expired.weekly,undefined);
 });
+
+test('independent edits require explicit sources, with the entire plan selected together', () => {
+  const local = {deck:newDeck(),samples:[]};
+  const task = saveTask(local.deck,{title:'Draft',notes:'Device notes',estimatedMinutes:25,dueAt:at(0),
+    scheduleLocked:true,plannedBlocks:[{startAt:at(0),minutes:10},{startAt:at(60),minutes:15}],
+    reminderEnabled:true,reminderAt:at(-5),recurrence:'monthly',recurrenceAnchorDay:31},at(-60));
+  const other = structuredClone(local.deck);
+  task.estimatedMinutes = 95;
+  const incoming = saveTask(other,{id:task.id,title:'Revised',notes:'Other notes',priority:'urgent',
+    dueAt:at(10),recurrence:'weekly',scheduleLocked:false,reminderEnabled:false},at(0));
+  const source = serializeDeck(other);
+  const preview = previewFileMerge(local,source);
+  const conflict = preview.conflicts[0];
+  assert.deepEqual(conflict.groups.map(group=>group.part),['title','notes','priority','plan']);
+  const plan = conflict.groups.find(group=>group.part === 'plan');
+  for (const key of ['estimatedMinutes','scheduleLocked','plannedBlocks','reminderEnabled','reminderAt',
+    'recurrenceAnchorDay','recurrence','dueAt']) assert.ok(plan.fields.includes(key));
+  const select = new Map(conflict.groups.map(({key,part})=>[key,part==='title'||part==='priority'?'file':'local']));
+  const result = resolveFileMerge(local,preview,select,true);
+  assert.equal(result.fileChanged,true);
+  assert.equal(result.updateFile,true);
+  assert.equal(result.changed,true);
+  assert.deepEqual(result.replacement.deck.tasks[0],{...task,title:'Revised',priority:'urgent'});
+  assert.equal(result.replacement.recovery.originalFile,source);
+  assert.deepEqual(previewWorkspaceRestore(result.replacement).deck.tasks,[task]);
+  assert.equal(previewFileMerge(result.replacement,result.output).conflicts.length,0);
+  select.set(plan.key,'file');
+  const reverse = resolveFileMerge(local,preview,select,true);
+  assert.deepEqual(reverse.replacement.deck.tasks[0],{...incoming,notes:'Device notes'});
+  assert.equal(Object.hasOwn(reverse.replacement.deck.tasks[0],'recurrenceAnchorDay'),false);
+  select.delete(plan.key);
+  assert.throws(()=>resolveFileMerge(local,preview,select),/Choose a version/);
+  select.set(conflict.key,'file');
+  assert.throws(()=>resolveFileMerge(local,preview,select),/Choose a version/);
+  assert.equal(task.title,'Draft');
+  assert.equal(task.estimatedMinutes,95);
+});
+
+test('Trash, creation mismatches and focus history can only take one whole source', () => {
+  const local = personalExample();
+  const file = structuredClone(local.deck);
+  file.tasks[0].title = 'Changed';
+  file.tasks[0].notes = 'Other text';
+  file.focusSessions[0].note = 'Incoming';
+  const createdAt = file.tasks[0].createdAt;
+  for (const patch of [{createdAt:at(-30).toISOString()},{createdAt,deletedAt:at(30).toISOString()}]) {
+    Object.assign(file.tasks[0],patch);
+    const preview = previewFileMerge(local,serializeDeck(file));
+    assert.deepEqual(preview.conflicts.map(row=>row.groups.map(g=>g.part)),[['record'],['record']]);
+    const [task,session] = preview.conflicts;
+    const invalid = new Map([[task.key+'/title','file'],[session.key,'local']]);
+    assert.throws(()=>resolveFileMerge(local,preview,invalid),/Choose a version/);
+    const choices = new Map([[task.key,'file'],[session.key,'local']]);
+    const merged = resolveFileMerge(local,preview,choices).replacement;
+    assert.deepEqual(merged.deck.tasks,preview.file.tasks);
+    assert.deepEqual(merged.deck.focusSessions,local.deck.focusSessions);
+  }
+});
+
+test('merging unrelated edits cannot silently form a cycle or shared repeat successor', () => {
+  const base = {deck:newDeck(),samples:[]};
+  const a = saveTask(base.deck,{title:'A',dueAt:at(0),recurrence:'daily'},at(0));
+  const b = saveTask(base.deck,{title:'B',dueAt:at(1),recurrence:'daily'},at(0));
+  const c = saveTask(base.deck,{title:'C',dueAt:at(2),recurrence:'daily'},at(0));
+  const file = structuredClone(base.deck);
+  a.generatedNextTaskID = b.id;
+  a.completedAt = at(12).toISOString();
+  for (const target of [a.id,b.id]) {
+    const row = file.tasks[target === a.id ? 1 : 2];
+    row.generatedNextTaskID = target;
+    row.completedAt = at(15).toISOString();
+    row.title += ' revised';
+    const preview = previewFileMerge(base,serializeDeck(file));
+    const select = new Map(preview.conflicts.flatMap(item=>item.groups.map(({key,part})=>
+      [key,item.here.id===a.id || part==='title'?'local':'file'])));
+    assert.throws(()=>resolveFileMerge(base,preview,select),/cycle or share/);
+    file.tasks[1] = structuredClone(b);
+  }
+  assert.equal(c.generatedNextTaskID,null);
+});

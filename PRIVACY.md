@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+字段比较在本机进行，不上传文件或变更历史。
+
 排期对照和撤销检查仅使用本地任务、计时记录和已载入的日历忙时。
 
 重复时段在本机按需推算，只有实际生成的任务进入备份。
@@ -87,6 +89,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Field comparisons stay on this device. No uploads or remote change log.
 
 Preview and undo checks use local tasks, focus records and loaded busy intervals.
 

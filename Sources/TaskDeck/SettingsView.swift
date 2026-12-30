@@ -584,7 +584,8 @@ struct SettingsView: View {
             switch problem {
             case .unstable: chinese = "请选择带固定任务及步骤 ID 和创建日期的 TaskDeck 导出文件。"
             case .timer: chinese = "请先结束两端运行或暂停的计时，再共享文件。"
-            case .unresolved: chinese = "请选择每条冲突记录要保留的版本。"
+            case .unresolved: chinese = "请为每一组字段或整条记录选择来源。"
+            case .invalidChain: chinese = "合并会造成重复任务循环关联或共用下一项，请重新核对两份数据。"
             case .changed: chinese = "共享文件已变化，请重新选择并核对最新内容。"
             case .splitSeries(let title): chinese = "重复任务会出现两条待办。请保留已关联的版本，或将多余的一条移到回收站后再合并。\(title)"
             case .duplicateSteps: chinese = "合并后包含重复的步骤 ID，请核对两份文件。"
@@ -842,7 +843,7 @@ private struct SharedFileReview: View {
                     Button(updateFile && outbound ? language.text("合并并写回", "Merge and update") : language.text("仅本机合并", "Merge locally")) {
                         commit()
                     }
-                    .disabled(choices.count < merge.conflicts.count)
+                    .disabled(!merge.conflicts.allSatisfy { $0.resolved(by: choices) })
                     .buttonStyle(.borderedProminent)
                 }
             }
@@ -899,32 +900,106 @@ private struct SharedFileReview: View {
         }
     }
 
+    private func mergeLabel(_ field: String) -> String {
+        switch field {
+        case "title": return language.text("标题", "Title")
+        case "notes": return language.text("备注", "Notes")
+        case "direction": return language.text("方向", "Direction")
+        case "priority": return language.text("优先级", "Priority")
+        case "subtasks": return language.text("子任务", "Steps")
+        case "plan": return language.text("估时、排期与重复", "Estimate, schedule and repeats")
+        case "record": return language.text("整条记录", "Whole record")
+        case "estimatedMinutes": return language.text("预计分钟", "Estimate (min)")
+        case "originalEstimatedMinutes": return language.text("初始预计分钟", "Original estimate (min)")
+        case "dueAt": return language.text("计划开始", "Planned start")
+        case "plannedBlocks": return language.text("分段时间块", "Time blocks")
+        case "scheduleLocked": return language.text("已锁定", "Locked")
+        case "deadlineDay": return language.text("截止日", "Deadline")
+        case "reminderEnabled": return language.text("提醒已开启", "Reminders enabled")
+        case "reminderAt": return language.text("提醒时间", "Reminder time")
+        case "recurrence": return language.text("重复规则", "Repeat rule")
+        case "recurrenceInterval": return language.text("重复间隔", "Repeat interval")
+        case "recurrenceFromCompletion": return language.text("按完成日重复", "Repeat after completion")
+        case "recurrenceAnchorDay": return language.text("每月基准日", "Monthly anchor day")
+        case "completedAt": return language.text("完成时间", "Completed")
+        case "generatedNextTaskID": return language.text("下一项任务 ID", "Next task ID")
+        case "deletedAt": return language.text("移至回收站时间", "Moved to Trash")
+        case "createdAt": return language.text("创建时间", "Created")
+        case "taskTitle": return language.text("任务标题", "Task title")
+        case "taskID": return language.text("任务 ID", "Task ID")
+        case "startedAt": return language.text("开始时间", "Started")
+        case "endedAt": return language.text("结束时间", "Ended")
+        case "durationSeconds": return language.text("专注秒数", "Focus (seconds)")
+        case "note": return language.text("专注备注", "Session note")
+        default: return field
+        }
+    }
+
+    private func display(_ value: String, field: String) -> String {
+        if value.isEmpty { return language.text("（空）", "(empty)") }
+        if field == "priority", let priority = TaskPriority(rawValue: value) { return priority.title(in: language.current) }
+        if ["scheduleLocked", "reminderEnabled", "recurrenceFromCompletion"].contains(field) {
+            if value == "true" { return language.text("是", "Yes") }
+            if value == "false" { return language.text("否", "No") }
+        }
+        return value
+    }
+
     private func conflict(_ item: TaskDeckFileMerge.Conflict) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Divider()
-            let local = language.text("本机", "This device")
-            let remote = language.text("文件", "File")
             let trash = language.text("回收站 · ", "Trash · ")
             Text(item.isTask ? language.text("任务", "Task") : language.text("专注记录", "Focus record")).font(.headline)
-            Text(local + " · " + (item.localDeleted ? trash : "") + item.localTitle)
-            Text(remote + " · " + (item.fileDeleted ? trash : "") + item.fileTitle)
-            DisclosureGroup(language.text("变更字段", "Changed fields") + " · " + item.differences.map(\.field).joined(separator: ", ")) {
-                ForEach(item.differences, id: \.field) { change in
-                    VStack(alignment: .leading) {
-                        Text(change.field).font(.caption.monospaced()).foregroundStyle(DeckTheme.cyan)
-                        Text(local + " · " + change.local)
-                        Text(remote + " · " + change.file)
+            Text(language.text("本机 · ", "This device · ") + (item.localDeleted ? trash : "") + item.localTitle)
+            Text(language.text("文件 · ", "File · ") + (item.fileDeleted ? trash : "") + item.fileTitle)
+            if item.parts.count > 1 {
+                HStack {
+                    Button(language.text("本条全用本机", "Use this device for all fields")) {
+                        for part in item.parts { choices[item.choiceID(part)] = .local }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                    Button(language.text("本条全用文件", "Use file for all fields")) {
+                        for part in item.parts { choices[item.choiceID(part)] = .file }
+                    }
                 }
+            } else if item.parts == [.record] {
+                Text(language.text("涉及回收站、记录身份或专注历史时，请保留同一来源的完整记录。",
+                                   "Trash, identity and focus conflicts require one whole record."))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
             }
-            Picker(language.text("保留", "Keep"), selection: $choices[item.id]) {
-                Text(language.text("选择版本", "Choose a version")).tag(TaskDeckFileMerge.Choice?.none)
-                Text(local).tag(TaskDeckFileMerge.Choice?.some(.local))
-                Text(remote).tag(TaskDeckFileMerge.Choice?.some(.file))
-            }.pickerStyle(.segmented)
+            ForEach(item.parts, id: \.self) { part in
+                conflictGroup(item, part)
+            }
         }
+    }
+
+    private func conflictGroup(_ item: TaskDeckFileMerge.Conflict, _ part: TaskDeckFileMerge.Part) -> some View {
+        let heading = mergeLabel(part.rawValue)
+        let changes = item.differences.filter { part == .record || TaskDeckFileMerge.Part.group(for: $0.field) == part }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(heading).font(.subheadline.bold()).foregroundStyle(DeckTheme.cyan)
+            if part == .plan {
+                Text(language.text("时间块、提醒、完成状态和后继任务随同一份计划保留。",
+                                   "Blocks, reminders, completion and successor links stay with the selected plan."))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
+            }
+            ForEach(changes, id: \.field) { change in
+                VStack(alignment: .leading, spacing: 2) {
+                    if part == .record || part == .plan {
+                        Text(mergeLabel(change.field)).font(.caption.bold())
+                    }
+                    Text(language.text("本机 · ", "This device · ") + display(change.local, field: change.field))
+                    Text(language.text("文件 · ", "File · ") + display(change.file, field: change.field))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            }
+            Picker(language.text("保留", "Keep"), selection: $choices[item.choiceID(part)]) {
+                Text(language.text("选择来源", "Choose source")).tag(TaskDeckFileMerge.Choice?.none)
+                Text(language.text("本机", "This device")).tag(TaskDeckFileMerge.Choice?.some(.local))
+                Text(language.text("文件", "File")).tag(TaskDeckFileMerge.Choice?.some(.file))
+            }.pickerStyle(.segmented).accessibilityLabel(heading)
+        }
+        .padding(.vertical, 6)
     }
 
     private func commit() {

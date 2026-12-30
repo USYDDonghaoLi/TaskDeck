@@ -3244,7 +3244,67 @@ function fileMergeDialog(preview, file, handle) {
   const revision = saved;
   const local = tr('This device', '本机'), remote = tr('File', '文件');
   const label = row => (row.deletedAt ? ui('Trash') + ' · ' : '') + esc(row.title ?? row.taskTitle);
-  const detail = value => esc(value == null ? '—' : typeof value === 'string' ? value : JSON.stringify(value));
+  const captions = {
+    title: tr('Title', '标题'),
+    notes: tr('Notes', '备注'),
+    direction: tr('Direction', '方向'),
+    priority: tr('Priority', '优先级'),
+    subtasks: tr('Steps', '子任务'),
+    plan: tr('Estimate, schedule and repeats', '估时、排期与重复'),
+    record: tr('Whole record', '整条记录'),
+    estimatedMinutes: tr('Estimate (min)', '预计分钟'),
+    originalEstimatedMinutes: tr('Original estimate (min)', '初始预计分钟'),
+    dueAt: tr('Planned start', '计划开始'),
+    plannedBlocks: tr('Time blocks', '分段时间块'),
+    scheduleLocked: tr('Locked', '已锁定'),
+    deadlineDay: tr('Deadline', '截止日'),
+    reminderEnabled: tr('Reminders enabled', '提醒已开启'),
+    reminderAt: tr('Reminder time', '提醒时间'),
+    recurrence: tr('Repeat rule', '重复规则'),
+    recurrenceInterval: tr('Repeat interval', '重复间隔'),
+    recurrenceFromCompletion: tr('Repeat after completion', '按完成日重复'),
+    recurrenceAnchorDay: tr('Monthly anchor day', '每月基准日'),
+    completedAt: tr('Completed', '完成时间'),
+    generatedNextTaskID: tr('Next task ID', '下一项任务 ID'),
+    deletedAt: tr('Moved to Trash', '移至回收站时间'),
+    createdAt: tr('Created', '创建时间'),
+    taskTitle: tr('Task title', '任务标题'),
+    taskID: tr('Task ID', '任务 ID'),
+    startedAt: tr('Started', '开始时间'),
+    endedAt: tr('Ended', '结束时间'),
+    durationSeconds: tr('Focus (seconds)', '专注秒数'),
+    note: tr('Session note', '专注备注')
+  };
+  const valueText = (value,name) => {
+    if (value == null) return '—';
+    if (value === '') return tr('(empty)', '（空）');
+    if (typeof value === 'boolean') return value ? tr('Yes','是') : tr('No','否');
+    if (name === 'priority' && Object.hasOwn(priorityFilters,value)) return ui(priorityFilters[value]);
+    return esc(typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  function conflictView({here, incoming, field, groups}) {
+    const choose = groups.length > 1
+      ? `<div><button type="button" class="small" data-use="local">${tr('Use this device for all fields','本条全用本机')}</button>
+        <button type="button" class="small" data-use="file">${tr('Use file for all fields','本条全用文件')}</button></div>`
+      : groups[0].part === 'record'
+        ? `<p>${tr('Trash, identity and focus conflicts require one whole record.','涉及回收站、记录身份或专注历史时，请保留同一来源的完整记录。')}</p>` : '';
+    return `<div class="recordSummary" data-record-conflict>
+      <strong>${field === 'tasks' ? tr('Task', '任务') : tr('Focus record', '专注记录')} · ${esc(here.id.slice(0, 8))}</strong>
+      <div class="pair"><p>${local} · ${label(here)}</p><p>${remote} · ${label(incoming)}</p></div>
+      ${choose}
+      ${groups.map(({part,key,fields}) => `<section>
+        <strong>${captions[part]}</strong>
+        ${part === 'plan' ? `<p>${tr('Blocks, reminders, completion and successor links stay with the selected plan.',
+          '时间块、提醒、完成状态和后继任务随同一份计划保留。')}</p>` : ''}
+        ${fields.map(name => `<p>${name === part ? '' : '<b>' + esc(captions[name] ?? name) + '</b><br>'}
+          ${local} · ${valueText(here[name],name)}<br>${remote} · ${valueText(incoming[name],name)}</p>`).join('')}
+        <label>${tr('Keep', '保留')} · ${captions[part]}<select name="${esc(key)}" required>
+          <option value="">${tr('Choose source', '选择来源')}</option>
+          <option value="local">${local}</option><option value="file">${remote}</option>
+        </select></label>
+      </section>`).join('')}
+    </div>`;
+  }
   const rows = [...additions.tasks.map(row => ({row, field:'tasks'})),
     ...additions.focusSessions.map(row => ({row, field:'focusSessions'}))];
   const incoming = rows.map(({row,field}) => field + '-' + row.id);
@@ -3265,17 +3325,7 @@ function fileMergeDialog(preview, file, handle) {
         ${field === 'tasks' ? '' : ' · ' + recordDuration(row.durationSeconds)}</small></span></label>`).join('')}</details>
       <p id="partialMerge" hidden>${tr('Partial merge only changes this device. The source file stays intact.', '部分合并仅更新本机，不会改写或替换源文件。')}</p>` : ''}
     <p>${tr('Only a Trash marker carries a deletion. Permanently removed records may return from another copy. Budgets and sample data stay separate.', '仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。预算和示例数据各自保留。')}</p>
-    ${conflicts.map(({key, here, incoming, differences, field}) => `
-      <div class="recordSummary">
-        <strong>${field === 'tasks' ? tr('Task', '任务') : tr('Focus record', '专注记录')} · ${esc(here.id.slice(0, 8))}</strong>
-        <div class="pair"><p>${local} · ${label(here)}</p><p>${remote} · ${label(incoming)}</p></div>
-        <details><summary>${tr('Changed fields', '变更字段')} · ${esc(differences.join(', '))}</summary>
-        ${differences.map(name => `<p><b>${esc(name)}</b><br>${local} · ${detail(here[name])}<br>${remote} · ${detail(incoming[name])}</p>`).join('')}</details>
-        <label>${tr('Keep', '保留')}<select name="${key}" required>
-          <option value="">${tr('Choose a version', '选择版本')}</option>
-          <option value="local">${local}</option><option value="file">${remote}</option>
-        </select></label>
-      </div>`).join('')}
+    ${conflicts.map(conflictView).join('')}
     ${canUpdate ? `<label class="inline"><input type="checkbox" name="share">${handle
         ? tr('Also update this shared file if needed. Save the original in Settings.', '如有本机变更，一并更新共享文件。原文件保存在设置中。')
         : tr('Download the merged JSON for the other device', '下载合并后的 JSON，用于另一端')}</label>` : ''}
@@ -3320,6 +3370,12 @@ function fileMergeDialog(preview, file, handle) {
         return false;
       }
     });
+  for (const button of form.querySelectorAll('[data-use]')) {
+    button.onclick = () => {
+      const record = button.closest('[data-record-conflict]');
+      for (const select of record.querySelectorAll('select')) select.value = button.dataset.use;
+    };
+  }
   const inputs = [...form.querySelectorAll('[data-merge-row]')];
   const updateTotals = () => {
     let tasks = 0, sessions = 0, seconds = 0;

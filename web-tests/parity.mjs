@@ -82,6 +82,17 @@ const fromWeb = saveTask(transfer, {title:'Web only',estimatedMinutes:30,
   plannedBlocks:[{startAt:firstBlock,minutes:15},{startAt:'2027-02-28T11:00:00Z',minutes:15}]},now);
 transfer.focusSessions.push({...transfer.focusSessions[1], id: crypto.randomUUID(), taskID: fromWeb.id,
   taskTitle: fromWeb.title, note:'Web zero'});
+// The same field decisions must survive a native SQLite round trip.
+const splitFile = parseDeck(source);
+splitFile.activeFocus = null;
+delete splitFile.focusGoalSeconds;
+splitFile.tasks.length = 1;
+splitFile.focusSessions = [];
+saveTask(splitFile, {id:scheduled.id, title:'Reviewed title', notes:'From file', priority:'urgent',
+  direction:'Web', dueAt:now, scheduleLocked:false, recurrence:'monthly', recurrenceFromCompletion:false,
+  recurrenceAnchorDay:31, subtasks:['Review']},now);
+const fieldSource = serializeDeck(splitFile);
+writeFileSync(join(directory,'merge-fields.json'),fieldSource);
 const response = execFileSync(join(directory, 'archive-check'), ['merge', directory], {
   encoding: 'utf8', input: serializeDeck(transfer)
 });
@@ -103,3 +114,21 @@ const merged = resolveFileMerge(local, incoming, new Map());
 assert.equal(merged.replacement.deck.focusSessions.length, 3);
 assert.deepEqual(merged.replacement.deck.tasks.filter(item => item.deletedAt).map(item => item.id), [inbox.id]);
 assert.equal(previewFileMerge(merged.replacement, response).identical, 7);
+
+
+const fieldReturn = readFileSync(join(directory,'merged-fields.json'),'utf8');
+const here = parseDeck(source);
+here.activeFocus = null;
+delete here.focusGoalSeconds;
+here.tasks.length = 1;
+here.focusSessions = [];
+here.tasks[0].estimatedMinutes = 95;
+const baseline = {deck:here, samples:[]};
+const mixed = previewFileMerge(baseline,fieldSource);
+const fieldDecisions = new Map(mixed.conflicts[0].groups.map(({part,key}) =>
+  [key, ['title','priority','subtasks'].includes(part) ? 'file' : 'local']));
+const picked = resolveFileMerge(baseline,mixed,fieldDecisions,true);
+assert.equal(picked.changed,true);
+assert.equal(picked.updateFile,true);
+assert.deepEqual(parseDeck(fieldReturn).tasks,picked.replacement.deck.tasks);
+assert.equal(previewFileMerge(picked.replacement,fieldReturn).conflicts.length,0);

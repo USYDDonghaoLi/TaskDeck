@@ -2157,6 +2157,53 @@ export function differingMergeFields(local, incoming) {
     .filter(key => JSON.stringify(local[key]) !== JSON.stringify(incoming[key]));
 }
 
+// No common ancestor is recorded. Keep independent choices explicit, and move
+// the entire plan (including completion and its successor) from a single side.
+const mergeTaskGroups = {
+  title:['title'], notes:['notes'], priority:['priority'], direction:['direction'], subtasks:['subtasks'],
+  plan:['estimatedMinutes','originalEstimatedMinutes','dueAt','plannedBlocks','scheduleLocked','deadlineDay',
+    'reminderEnabled','reminderAt','recurrence','recurrenceInterval','recurrenceFromCompletion',
+    'recurrenceAnchorDay','completedAt','generatedNextTaskID']
+};
+
+function mergeGroups(key, field, here, incoming, differences) {
+  const whole = [{key, part:'record', fields:differences}];
+  if (field !== 'tasks' || here.deletedAt || incoming.deletedAt) return whole;
+  const groups = [];
+  for (const [part,related] of Object.entries(mergeTaskGroups)) {
+    const fields = related.filter(name => differences.includes(name));
+    if (fields.length) groups.push({key:key + '/' + part, part, fields});
+  }
+  // Identity mismatches and future schema fields require a whole-record choice.
+  if (groups.flatMap(group => group.fields).length !== differences.length) return whole;
+  if (groups.length === 1) groups[0].key = key;
+  return groups;
+}
+
+function resolveMergeRecord(conflict, choices) {
+  const {key, here, incoming, groups} = conflict;
+  const whole = choices.get(key);
+  const warning = 'Choose a version for every field group or record.';
+  if (whole != null) {
+    check(whole === 'local' || whole === 'file', warning);
+    check(groups.length === 1 || !groups.some(group => choices.has(group.key)), warning);
+    return {row:whole === 'file' ? incoming : here, local:whole === 'local', file:whole === 'file'};
+  }
+  let local = false, file = false;
+  const row = structuredClone(here);
+  for (const group of groups) {
+    const choice = choices.get(group.key);
+    check(choice === 'local' || choice === 'file', warning);
+    if (choice === 'local') { local = true; continue; }
+    file = true;
+    for (const name of group.fields) {
+      if (Object.hasOwn(incoming, name)) row[name] = structuredClone(incoming[name]);
+      else delete row[name];
+    }
+  }
+  return {row, local, file};
+}
+
 // A shared file contains personal records only. A missing record is never a
 // deletion: only an explicit choice of a task with deletedAt moves it to Trash.
 export function previewFileMerge(current, source) {
@@ -2187,7 +2234,8 @@ export function previewFileMerge(current, source) {
       if (!here) { additions[field].push(incoming); continue; }
       const differences = differingMergeFields(here, incoming);
       if (!differences.length) { identical++; continue; }
-      conflicts.push({key: field + '-' + incoming.id, field, here, incoming, differences});
+      const key = field + '-' + incoming.id;
+      conflicts.push({key, field, here, incoming, differences, groups:mergeGroups(key,field,here,incoming,differences)});
     }
     localOnly += records.length - (file[field].length - additions[field].length);
   }
@@ -2216,6 +2264,23 @@ function checkMergedIntervals(local, file, merged) {
 function checkMergedSeries(local, file, merged) {
   const byID = new Map(local.map(task=>[task.id,task]));
   const result = new Map(merged.map(task=>[task.id,task]));
+  const invalid = 'The selected repeat links form a cycle or share a successor. Review both copies.';
+  const linked = new Set(), checked = new Set();
+  for (const item of merged) {
+    const next = item.generatedNextTaskID;
+    if (!result.has(next)) continue;
+    check(!linked.has(next), invalid);
+    linked.add(next);
+  }
+  for (const head of merged) {
+    if (linked.has(head.id)) continue;
+    let item = head;
+    while (item && !checked.has(item.id)) {
+      checked.add(item.id);
+      item = result.get(item.generatedNextTaskID);
+    }
+  }
+  check(checked.size === merged.length, invalid);
   function openTask(id) {
     const visited = new Set();
     while (result.has(id) && !visited.has(id)) {
@@ -2254,10 +2319,9 @@ export function resolveFileMerge(current, preview, choices, writeBack = false, e
   for (const field of ['tasks', 'focusSessions']) {
     const edits = new Map();
     for (const conflict of conflicts.filter(item => item.field === field)) {
-      const choice = choices.get(conflict.key);
-      check(choice === 'local' || choice === 'file', 'Choose a version of every conflicting record.');
-      if (choice === 'local') fileChanged = true;
-      else { edits.set(conflict.incoming.id, conflict.incoming); changed = true; }
+      const resolution = resolveMergeRecord(conflict, choices);
+      if (resolution.local) fileChanged = true;
+      if (resolution.file) { edits.set(conflict.incoming.id, resolution.row); changed = true; }
     }
     const selected = additions[field].filter(row => !excluded.has(field + '-' + row.id));
     if (selected.length) changed = true;
