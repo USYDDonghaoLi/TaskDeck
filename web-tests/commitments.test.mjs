@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  newDeck, saveTask, trashTask, encodeWorkspace, decodeWorkspace, serializeDeck,
+  previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, previewFileMerge,
+  resolveFileMerge, previewWeekPlan, confirmWeekPlan, compareWeekPlan, removeSampleHistory
+} from '../web/model.mjs';
+
+const local = (day,hour=8) => new Date(2026,2,day,hour);
+const monday = '2026-03-02';
+function example() {
+  const deck = newDeck();
+  const first = saveTask(deck,{title:'Private title',direction:'Private direction',notes:'Private notes',
+    estimatedMinutes:120,dueAt:local(2,10)},local(1));
+  const split = saveTask(deck,{title:'Split',estimatedMinutes:45,dueAt:local(8,10),
+    plannedBlocks:[{startAt:local(8,10),minutes:30},{startAt:local(9,10),minutes:15}]},local(1));
+  return {workspace:{deck,samples:[]},first,split};
+}
+function save(workspace,day) {
+  const now = local(day);
+  const proposed = previewWeekPlan(workspace.deck,now);
+  assert.equal(confirmWeekPlan(workspace,proposed,now),true);
+  return proposed;
+}
+
+test('an explicit weekly plan protects the original split minutes across daylight saving, moves and reloads',()=>{
+  const zone = process.env.TZ;
+  try {
+    process.env.TZ = 'America/Los_Angeles';
+    const {workspace,first,split} = example();
+    const {deck} = workspace;
+    assert.equal(compareWeekPlan(workspace,monday).saved,undefined);
+    const draft = previewWeekPlan(deck,local(2));
+    assert.equal(draft.end-draft.start,167*3600000);
+    assert.equal(confirmWeekPlan(workspace,draft,local(9)),false);
+    first.dueAt = local(9).toISOString();
+    assert.equal(confirmWeekPlan(workspace,draft,local(2)),false);
+    assert.equal(workspace.commitments,undefined);
+    first.dueAt = local(2,10).toISOString();
+    const snapshot = save(workspace,2);
+    assert.equal(confirmWeekPlan(workspace,snapshot,local(2)),false);
+    assert.doesNotMatch(JSON.stringify(workspace.commitments),/Private|Split/);
+    first.dueAt = local(9).toISOString();
+    const changed = compareWeekPlan(decodeWorkspace(encodeWorkspace(workspace)),monday);
+    assert.deepEqual(changed.saved,snapshot);
+    assert.equal(changed.committed,150);
+    assert.equal(changed.latest,30);
+    assert.equal(changed.actual,null);
+    assert.deepEqual(changed.changes.map(c=>[c.id,c.current,c.weeks]),[[first.id,0,1]]);
+    save(workspace,9);
+    const fragment = (a,b,seconds) => ({taskID:split.id,startedAt:a.toISOString(),endedAt:b.toISOString(),durationSeconds:seconds});
+    deck.focusSessions = [fragment(local(2),local(2),0)];
+    assert.equal(compareWeekPlan(workspace,monday).actual,0);
+    assert.equal(compareWeekPlan(workspace,'2026-03-09').actual,null);
+    deck.focusSessions.push(fragment(local(8,23),local(9,1),7200));
+    const next = compareWeekPlan(workspace,'2026-03-09');
+    assert.equal(next.actual,3600);
+    assert.equal(next.committed,135);
+    assert.deepEqual(next.changes.map(c=>c.weeks),[2,2]);
+    assert.equal(compareWeekPlan(workspace,monday).changes[0].weeks,1);
+    process.env.TZ = 'Asia/Shanghai';
+    assert.equal(compareWeekPlan(workspace,monday).actual,3600);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test('deleted titles stay hidden, new tasks are counted and only four weekly plans are retained',()=>{
+  const {workspace,first} = example();
+  save(workspace,2);
+  trashTask(workspace.deck,first.id,local(3));
+  saveTask(workspace.deck,{title:'New',dueAt:local(4),estimatedMinutes:60},local(3));
+  const changed = compareWeekPlan(workspace,monday);
+  assert.equal(changed.added,1);
+  assert.equal(changed.changes[0].task,undefined);
+  assert.equal(changed.latest,90);
+  for (const day of [9,16,23,30]) save(workspace,day);
+  assert.equal(workspace.commitments.length,4);
+  assert.equal(compareWeekPlan(workspace,monday).saved,undefined);
+  assert.equal(compareWeekPlan(workspace,'2026-03-30').committed,0);
+});
+
+test('weekly plans survive local merge and recovery but never cross workspace replacement or JSON transfer',()=>{
+  const {workspace} = example();
+  save(workspace,2);
+  const before = structuredClone(workspace.commitments);
+  assert.equal(JSON.parse(serializeDeck(workspace.deck)).commitments,undefined);
+  const remote = example().workspace;
+  save(remote,9);
+  const source = JSON.stringify({...JSON.parse(serializeDeck(remote.deck)),commitments:remote.commitments});
+  const merge = resolveFileMerge(workspace,previewFileMerge(workspace,source),new Map());
+  assert.equal(merge.changed,true);
+  assert.deepEqual(merge.replacement.commitments,before);
+  assert.equal(JSON.parse(merge.output).commitments,undefined);
+  const incoming = previewWorkspaceImport(workspace,source).replacement;
+  Object.assign(workspace,replaceWorkspace(workspace,incoming));
+  assert.equal(workspace.commitments,undefined);
+  const reloaded = decodeWorkspace(encodeWorkspace(workspace));
+  assert.deepEqual(replaceWorkspace(reloaded,previewWorkspaceRestore(reloaded)).commitments,before);
+});
+
+test('clearing samples releases demo-only plans and preserves personal, converted and deliberately empty weeks',()=>{
+  function clear(workspace) {
+    workspace.deck.tasks = workspace.deck.tasks.filter(t=>!workspace.samples.includes(t.id));
+    removeSampleHistory(workspace);
+    workspace.samples = [];
+    return decodeWorkspace(encodeWorkspace(workspace));
+  }
+  const {workspace,first,split} = example();
+  workspace.samples = [first.id,split.id];
+  save(workspace,2);
+  const clean = clear(workspace);
+  assert.equal(clean.commitments,undefined);
+  saveTask(clean.deck,{title:'Personal',dueAt:local(3),estimatedMinutes:25},local(2));
+  save(clean,3);
+  assert.equal(compareWeekPlan(clean,monday).committed,25);
+
+  const mixed = example();
+  mixed.workspace.samples = [mixed.first.id,mixed.split.id];
+  save(mixed.workspace,2);
+  save(mixed.workspace,9);
+  save(mixed.workspace,16);
+  // Keep the first task as personal before removing other samples.
+  mixed.workspace.samples = [mixed.split.id];
+  mixed.workspace.interrupted = [mixed.first,mixed.split].map(task => ({
+    taskID:task.id, startAt:task.dueAt, minutes:task.estimatedMinutes, remaining:60
+  }));
+  const restored = clear(mixed.workspace);
+  assert.deepEqual(restored.interrupted.map(row=>row.taskID),[mixed.first.id]);
+  assert.equal(compareWeekPlan(restored,monday).committed,120);
+  assert.equal(compareWeekPlan(restored,monday).changes.length,0);
+  assert.equal(compareWeekPlan(restored,'2026-03-09').saved,undefined);
+  assert.equal(compareWeekPlan(restored,'2026-03-16').committed,0);
+  assert.ok(!JSON.stringify(restored.commitments).includes(mixed.split.id));
+});

@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.16.0 updates · Compare weekly commitments with current plans and actual focus
+
+Capture this week’s commitments once in Weekly review. Compare the current and previous three weeks with the latest plan and recorded focus. See removed or reduced work and revisit tasks committed in multiple weeks. Missing weeks and untracked time are distinct from zero.
+
 ## 3.15.0 updates · Scope search and preview a pasted task list
 
 Switch between local and global search and save the scope with a view. Paste up to 100 lines, review each match and skip probable duplicates. Reuse a checklist from a task. On Mac use Shift-Command-B. On the web paste into Quick add. Undo moves the last unchanged batch to Trash in this session.
@@ -301,6 +305,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.15.0 (Build 48).
+The current version is TaskDeck 3.16.0 (Build 49).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

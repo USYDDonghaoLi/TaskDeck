@@ -769,7 +769,7 @@ struct WeeklyReview: Sendable {
     let trends: [Trend]
     let stale: [TaskItem]
 
-    private static func plannedMinutes(_ task: TaskItem, in interval: DateInterval) -> Int {
+    static func plannedMinutes(_ task: TaskItem, in interval: DateInterval) -> Int {
         task.scheduleParts.reduce(0) { sum, part in
             sum + (part.startAt >= interval.start && part.startAt < interval.end ? part.minutes : 0)
         }
@@ -845,5 +845,125 @@ struct WeeklyReview: Sendable {
             !$0.isCompleted && $0.id != activeID && $0.createdAt < cutoff &&
                 (last[$0.id] ?? .distantPast) < cutoff && ($0.lastPlanStart ?? .distantPast) < tomorrow
         }.sorted(by: TaskItem.displayOrder)
+    }
+}
+
+// Store only dates, week boundaries, IDs and minutes in the local workspace.
+// No task titles, notes, calendar events or personal direction labels are copied.
+struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
+    static let didChange = Notification.Name("TaskDeck.weeklyCommitmentsDidChange")
+
+    struct Item: Codable, Equatable, Sendable {
+        let id: UUID
+        let minutes: Int
+    }
+
+    var id: String { week }
+    let week: String
+    let savedDay: String
+    let start: Date
+    let end: Date
+    let items: [Item]
+    var minutes: Int { items.reduce(0) { $0 + $1.minutes } }
+    var interval: DateInterval { DateInterval(start: start, end: end) }
+
+    static func weeks(at now: Date, calendar: Calendar = .current) -> [Date] {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let monday = WeeklyGoals.monday(now, calendar: local)
+        return (0..<4).compactMap { index in
+            local.date(byAdding: .day, value: -index * 7, to: monday).map { local.startOfDay(for: $0) }
+        }
+    }
+
+    static func plan(_ tasks: [TaskItem], in interval: DateInterval) -> [Item] {
+        tasks.compactMap { task -> Item? in
+            guard !task.isDeleted else { return nil }
+            let minutes = WeeklyReview.plannedMinutes(task, in: interval)
+            return minutes > 0 ? Item(id: task.id, minutes: minutes) : nil
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
+    init(tasks: [TaskItem], now: Date, calendar: Calendar = .current) {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let start = WeeklyGoals.monday(now, calendar: local)
+        let end = local.startOfDay(for: local.date(byAdding: .day, value: 7, to: start) ?? start)
+        week = DayStamp.string(start, calendar: local)
+        savedDay = DayStamp.string(now, calendar: local)
+        self.start = start
+        self.end = end
+        items = Self.plan(tasks, in: DateInterval(start: start, end: end))
+    }
+
+    static func decode(_ raw: String?) throws -> [Self] {
+        guard let raw else { return [] }
+        let history = try JSONDecoder().decode([Self].self, from: Data(raw.utf8))
+        guard history.count <= 4, Set(history.map(\.week)).count == history.count,
+              history.allSatisfy({ snapshot in
+                  DayStamp.isValid(snapshot.week) && DayStamp.isValid(snapshot.savedDay)
+                  && (518400.0...691200.0).contains(snapshot.end.timeIntervalSince(snapshot.start))
+                  && Set(snapshot.items.map(\.id)).count == snapshot.items.count
+                  && snapshot.items.allSatisfy { (1...TaskItem.maximumEstimatedMinutes).contains($0.minutes) }
+              }) else { throw TaskDeckImportError.stalePreview }
+        return history
+    }
+
+    func save(to db: TaskDatabase, workspace: String?, now: Date, calendar: Calendar = .current) throws {
+        try db.updateWeeklyCommitments(workspace: workspace) { raw, tasks in
+            let prior = try Self.decode(raw)
+            guard !prior.contains(where: { $0.week == week }),
+                  self == Self(tasks: tasks, now: now, calendar: calendar) else {
+                throw TaskDeckImportError.stalePreview
+            }
+            let keys = Self.weeks(at: now, calendar: calendar).map { DayStamp.string($0, calendar: calendar) }
+            let history = [self] + prior.filter { keys.contains($0.week) }
+            return String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        }
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+}
+
+struct WeeklyComparison: Sendable {
+    struct Change: Identifiable, Sendable {
+        let id: UUID
+        let task: TaskItem?
+        let original: Int
+        let current: Int
+        let weeks: Int
+    }
+    let saved: WeeklyCommitment?
+    let latest: Int
+    let actual: Int?
+    let changes: [Change]
+    let added: Int
+
+    init(weekStart: Date, history: [WeeklyCommitment], tasks: [TaskItem], sessions: [FocusSession],
+         calendar: Calendar = .current) {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let week = DayStamp.string(weekStart, calendar: local)
+        let snapshot = history.first { $0.week == week }
+        saved = snapshot
+        // Compare with the same instants after travel or a time zone change.
+        let end = local.startOfDay(for: local.date(byAdding: .day, value: 7, to: weekStart) ?? weekStart)
+        let interval = snapshot?.interval ?? DateInterval(start: weekStart, end: end)
+        let current = WeeklyCommitment.plan(tasks, in: interval)
+        latest = current.reduce(0) { $0 + $1.minutes }
+        let recorded = sessions.compactMap { $0.clipped(to: interval)?.durationSeconds }
+        actual = recorded.isEmpty ? nil : recorded.reduce(0, +)
+        guard let snapshot else { changes = []; added = 0; return }
+        let original = Set(snapshot.items.map(\.id))
+        added = current.filter { !original.contains($0.id) }.count
+        let currentByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.minutes) })
+        let available = Dictionary(uniqueKeysWithValues: tasks.filter { !$0.isDeleted }.map { ($0.id, $0) })
+        var counts: [UUID: Int] = [:]
+        for row in history where row.week <= week {
+            for item in row.items { counts[item.id, default: 0] += 1 }
+        }
+        changes = snapshot.items.compactMap { item -> Change? in
+            let task = available[item.id]
+            let minutes = currentByID[item.id] ?? 0
+            let weeks = counts[item.id] ?? 1
+            guard minutes != item.minutes || (weeks > 1 && task?.isCompleted == false) else { return nil }
+            return Change(id: item.id, task: task, original: item.minutes, current: minutes, weeks: weeks)
+        }.sorted { $0.current != $1.current ? $0.current < $1.current : $0.id.uuidString < $1.id.uuidString }
     }
 }

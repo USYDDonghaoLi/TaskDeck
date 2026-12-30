@@ -58,6 +58,9 @@ struct TaskDeckImportState: Equatable {
     let tasks: [TaskItem]
     let sessions: [FocusSession]
     let active: ActiveFocus?
+    // Only compare these on the device. Portable files carry neither value.
+    var workspace: String? = nil
+    var weeklyCommitments: String? = nil
 
     var trashCount: Int { tasks.lazy.filter(\.isDeleted).count }
     var taskCount: Int { tasks.count - trashCount }
@@ -73,7 +76,8 @@ struct TaskDeckImportPreview {
 
     fileprivate init(merging before: TaskDeckImportState, tasks: [TaskItem], sessions: [FocusSession]) {
         self.before = before
-        after = TaskDeckImportState(tasks: tasks, sessions: sessions, active: nil)
+        after = TaskDeckImportState(tasks: tasks, sessions: sessions, active: nil,
+                                    workspace: before.workspace, weeklyCommitments: before.weeklyCommitments)
         isLegacy = false
         isMerge = true
         focusGoalSeconds = nil

@@ -749,6 +749,17 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
 
 #modal:has(#weeklyReview){width:min(850px,95vw)}
 #weeklyReview{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,5fr);gap:24px}
+.weekChoice,.commitmentRow{display:flex;align-items:center;gap:7px;min-width:0}
+.weekChoice{justify-content:space-between;flex-wrap:wrap}
+.weekChoice h3{font-size:14px;letter-spacing:0}
+#comparisonWeek{width:auto;max-width:100%;font-size:12px;min-height:32px}
+.commitmentTotals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;background:var(--tint);padding:10px;border-radius:7px;margin:8px 0}
+.commitmentTotals>div{min-width:0;overflow-wrap:anywhere}
+.commitmentTotals strong{display:block;font:600 14px var(--mono);color:var(--accent);overflow-wrap:anywhere}
+.commitmentRow{padding:6px 0;border-top:1px solid var(--line)}
+.commitmentRow div{flex:1;min-width:0;overflow-wrap:anywhere}
+.commitmentRow small{display:block}
+.commitmentRow strong{font-size:13px;font-weight:500}
 #weeklyReview section+section{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
 #weeklyReview p,#weekKey,#weeklyReview small{font-size:12px;color:var(--muted);line-height:1.5}
 #weeklyReview p{margin:5px 0 10px}

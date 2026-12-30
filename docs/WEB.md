@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.15.0 (Build 48) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.16.0 (Build 49) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.16.0 · Compare weekly commitments with current plans and actual focus
+
+Capture this week’s commitments once in Weekly review. Compare the current and previous three weeks with the latest plan and recorded focus. See removed or reduced work and revisit tasks committed in multiple weeks. Missing weeks and untracked time are distinct from zero.
 
 ### 3.15.0 · Scope search and preview a pasted task list
 

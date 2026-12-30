@@ -5,7 +5,7 @@ import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, seri
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startBlockFocus, interruptedSeconds, rememberBlock, blockExtension,
   startSlotFocus, matchingSlotGoal, focusTimerTarget, createFocusDock, focusDockKey,
-  weeklyPreferences, toggleWeeklyGoal, weeklyReview,
+  weeklyPreferences, toggleWeeklyGoal, weeklyReview, previewWeekPlan, confirmWeekPlan, compareWeekPlan, removeSampleHistory,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
@@ -778,6 +778,9 @@ function confirmWorkspace(replacement, mode) {
       : tr('Replacing clears daily priorities and weekly goals. You can restore them with this browser’s recovery point.', '外部导入会重置今日重点和周目标。可从本浏览器的恢复点撤销。')}</p>
     ${state.recovery?.originalFile ? `<p>${tr('This also replaces the saved original shared file.', '此操作也将替换之前保留的共享文件原件。')}</p>
       <button type="button" class="secondary" id="preserveOriginal">${tr('Download original shared file', '下载共享文件原件')}</button>` : ''}
+    ${state.commitments || replacement.commitments ? `<p>${tr(
+      'Saved weekly plans stay with their local workspace. JSON imports start without them.',
+      '已确认的每周计划仅跟随本机工作区。导入的 JSON 不带这些计划。')}</p>` : ''}
     <div class="pair">
       ${workspaceSummary(ui('Current'), state.deck)}
       ${workspaceSummary(restore ? ui('After restore') : ui('After import'), replacement.deck)}
@@ -892,7 +895,11 @@ function confirmClear() {
     return;
   }
   dialog(ui('Remove sample data?'),`<p>${ui('This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.')}</p>`,ui('Remove samples'),async ()=>{
-    const ok=await change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
+    const ok = await change((deck,copy)=>{
+      copy.deck = withoutSamples(copy);
+      removeSampleHistory(copy);
+      copy.samples = [];
+    });
     if(ok) {clearRecordUndo();navigate('today');}
     return ok;
   });
@@ -3131,7 +3138,7 @@ function openWeeklyReview() {
       </div>
       <div id="weekAnalysis"></div>
     </div>`);
-  let query = '', review;
+  let query = '', review, comparisonWeek, proposed;
   const heading = (title,info='') => `<div class="dailyHeading"><h3>${title}</h3><span>${info}</span></div>`;
   const durationLabel = seconds => duration(seconds) +
     (seconds >= 60 && seconds % 60 ? ' ' + duration(seconds%60) : '');
@@ -3143,6 +3150,63 @@ function openWeeklyReview() {
        && (!query || (task.title+' '+task.direction).toLocaleLowerCase().includes(query.toLocaleLowerCase())));
     $('#weeklyOptions').innerHTML = choices.map(candidate).join('') || `<p>${tr('No matches','暂无可选任务')}</p>`;
   }
+  function comparisonRow(row) {
+    const {task,original,current,weeks} = row;
+    const open = task && !task.completedAt;
+    const editable = open && state.deck.activeFocus?.taskID !== task.id;
+    const repeated = open && weeks > 1 ? tr(' · '+weeks+' saved weeks',' · 已承诺 '+weeks+' 周') : '';
+    const title = task ? task.title : tr('Deleted or unavailable task','任务已删除或不可用');
+    return `<div class="commitmentRow">
+      <div><strong>${esc(title)}</strong><small>${minutes(original)} → ${minutes(current)}${repeated}</small></div>
+      ${editable ? `<button type="button" class="small" data-week-edit="${task.id}">${tr('Edit','编辑')}</button>` : ''}
+      ${editable && !task.scheduleLocked ? `<button type="button" class="small" data-week-replan="${task.id}">${tr('Replan','重排')}</button>` : ''}
+    </div>`;
+  }
+  function drawComparison() {
+    const weeks = review.trends.map(row=>row.start).reverse();
+    if (!weeks.includes(comparisonWeek)) comparisonWeek = review.week;
+    const result = compareWeekPlan(state,comparisonWeek);
+    const {actual,latest,committed,saved,added,changes} = result;
+    const elapsed = actual === 0 ? tr('0s','0秒') : durationLabel(actual ?? 0);
+    const unavailable = changes.filter(row=>!row.task).length;
+    const moved = changes.filter(row=>row.task && !row.current).length;
+    const metric = (name,value) => `<div><small>${name}</small><strong>${value}</strong></div>`;
+    const compare = $('#weekComparison');
+    compare.innerHTML = `<div class="weekChoice"><h3>${tr('Weekly plan comparison','周计划对照')}</h3>
+      <select id="comparisonWeek" aria-label="${tr('Comparison week','对照周')}">
+        ${weeks.map((week,i)=>option(week,(i ? '' : tr('This week · ','本周 · '))+week,comparisonWeek)).join('')}
+      </select></div>
+      <div class="commitmentTotals">
+        ${metric(tr('Committed','已承诺'),saved ? minutes(committed) : tr('Not saved','未记录'))}
+        ${metric(tr('Latest','最新安排'),minutes(latest))}
+        ${metric(tr('Actual','实际专注'),actual === null ? tr('Untracked','未计时') : elapsed)}
+      </div>
+      ${saved ? `<p role="status">${esc(saved.savedDay)} ${tr(
+        'saved · '+moved+' moved out · '+added+' added · '+unavailable+' unavailable',
+        '已确认 · 移出 '+moved+' · 新增 '+added+' · 不可用 '+unavailable)}</p>` : ''}
+      <p>${tr('Blocks count by start date. Actual includes saved sessions. Repeat flags mark open tasks committed in multiple weeks.',
+        '按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。')}</p>
+      ${changes.length ? `<div class="weekScroll">${changes.map(comparisonRow).join('')}</div>` : ''}`;
+    if (comparisonWeek === review.week && !saved) {
+      if (savedStorageAvailable()) {
+        compare.insertAdjacentHTML('beforeend',proposed ? `<p>${proposed.items.length} ${tr('tasks','项')} · ${minutes(latest)}.
+          ${tr('Save once in this browser. Rescheduling will not rewrite this plan.',
+              '本周仅保存一次，之后改期不会改写承诺。仅存于本浏览器。')}</p>
+          <div class="shortcuts"><button type="button" class="small" data-week-action="cancel">${ui('Cancel')}</button>
+            <button type="button" class="primary" data-week-action="confirm">${tr('Confirm','确认保存')}</button></div>`
+          : `<button type="button" class="secondary" data-week-action="preview">${tr("Save this week's plan","保存本周承诺")}</button>`);
+      } else {
+        compare.insertAdjacentHTML('beforeend',`<p>${tr('Browser storage is required to save weekly plans.','请先启用浏览器存储再保存本周承诺。')}</p>`);
+      }
+    }
+    $('#comparisonWeek').onchange = event => {
+      comparisonWeek = event.target.value;
+      proposed = null;
+      drawComparison();
+      $('#comparisonWeek').focus({preventScroll:true});
+    };
+  }
+  function savedStorageAvailable() { return !locked && saved !== null; }
   function goalRow(task) {
     const carried = review.upcoming.includes(task.id);
     const label = carried ? tr('Cancel carryover','取消顺延') : tr('Carry to next week','顺延到下周');
@@ -3181,6 +3245,7 @@ function openWeeklyReview() {
         ${icon('edit')}<span>${esc(task.title)}</span></button>`).join('')}</div>`;
     const peak = Math.max(1,...periods);
     $('#weekAnalysis').innerHTML = `
+      <section id="weekComparison"></section>
       <section>${heading(tr('By direction this week','本周方向分布'))}
         <p>${tr("Plan uses current estimates for this week's scheduled work. Actual uses saved focus segments and their recorded directions.",
              '计划按本周排期的当前估时统计，实际按计时记录中的方向统计，只含已保存的片段。')}</p>
@@ -3209,12 +3274,31 @@ function openWeeklyReview() {
         <p>${tr('Grouped by completion week. Variance compares lifetime focus with original estimates for tracked tasks. Late means finished after the current deadline, or plan day if no deadline. A dash means no sample.',
           '按完成周统计，偏差为有计时任务的累计用时相对初始估时的差值比例。延期指完成日晚于当前截止日，未设截止日时用计划日。破折号表示无样本。')}</p>
       </section>`;
+    drawComparison();
   }
   form.addEventListener('click',async event=>{
     const control = event.target.closest('#weeklyReview button');
     if (!control || form.inert) return;
     if (pendingRefresh) return error(draftWarning);
-    const {weekEdit,goal,weekCarry} = control.dataset;
+    const {weekEdit,weekReplan,weekAction,goal,weekCarry} = control.dataset;
+    if (weekReplan) return openSmartPlan([weekReplan]);
+    if (weekAction) {
+      const stale = tr('The plan changed. Reopen weekly review.','计划有变化，请重新打开周复盘。');
+      if (weekAction === 'confirm') {
+        form.inert = true;
+        try {
+          const ok = await change((deck,copy) => {
+            if (!savedStorageAvailable() || !proposed || !confirmWeekPlan(copy,proposed)) throw new Error(stale);
+          });
+          if (!ok || !form.isConnected || !modal.open) return;
+        } finally { form.inert = false; }
+      }
+      proposed = weekAction === 'preview' ? previewWeekPlan(state.deck) : null;
+      if (proposed && proposed.week !== review.week) { proposed = null; return error(stale); }
+      drawComparison();
+      ($('#weekComparison [data-week-action]') || $('#comparisonWeek')).focus({preventScroll:true});
+      return;
+    }
     if (weekEdit) return editor(taskByID(weekEdit));
     const id = weekCarry || goal;
     if (!id) return;

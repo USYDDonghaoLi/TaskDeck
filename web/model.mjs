@@ -1201,9 +1201,9 @@ export function focusedSeconds(deck, key = dayKey(), now = new Date()) {
 
 // The recovery point belongs to this browser, never to an exported TaskDeck archive.
 // Keep exactly one level, so restoring it swaps the two workspaces without nesting.
-function workspacePayload({deck, samples, slotGoal, daily, weekly, interrupted}) {
+function workspacePayload({deck, samples, slotGoal, daily, weekly, interrupted, commitments}) {
   return {deck: JSON.parse(serializeDeck(deck)), samples, slotGoal, interrupted,
-    daily: dailyPreferences(deck, daily), weekly: weeklyPreferences(deck, weekly)};
+    commitments: readCommitments(commitments), daily: dailyPreferences(deck, daily), weekly: weeklyPreferences(deck, weekly)};
 }
 
 export function encodeWorkspace(workspace) {
@@ -1214,7 +1214,7 @@ function readPayload(data) {
   const deck = parseDeck(JSON.stringify(data.deck));
   const samples = Array.isArray(data.samples) ? data.samples.map(uuid) : [];
   return {deck, samples, slotGoal: data.slotGoal, interrupted: interruptions(data), daily:dailyPreferences(deck,data.daily),
-    weekly:weeklyPreferences(deck,data.weekly)};
+    commitments: readCommitments(data.commitments), weekly:weeklyPreferences(deck,data.weekly)};
 }
 
 export function decodeWorkspace(raw) {
@@ -1251,7 +1251,8 @@ export function previewWorkspaceRestore(current) {
 
 export function replaceWorkspace(current, replacement) {
   check(!current.deck.activeFocus, 'Stop the running or paused timer before importing or restoring a workspace.');
-  return {...replacement, recovery: workspacePayload(current)};
+  // Assign explicitly to clear local plans even when the caller updates the workspace in place.
+  return {...replacement, commitments:readCommitments(replacement.commitments), recovery: workspacePayload(current)};
 }
 
 export function discardRecovery(workspace) {
@@ -2445,4 +2446,104 @@ export function undoCapture(deck, receipt, now = new Date()) {
     !originals.has(deck.activeFocus?.taskID) && !deck.focusSessions.some(record=>originals.has(record.taskID)), stale);
   const timestamp = iso(now);
   for (const task of members) task.deletedAt = timestamp;
+}
+
+// A week can be confirmed once. Persist its original local boundaries so later
+// comparisons cover the same instants even after a daylight-saving transition.
+function readCommitments(raw) {
+  if (!Array.isArray(raw) || !raw.length || raw.length > 4) return undefined;
+  const seen = new Set(), result = [];
+  for (const row of raw) {
+    if (!row || !plannerBounds(row.week) || !plannerBounds(row.savedDay) || seen.has(row.week)
+      || !Number.isSafeInteger(row.start) || !Number.isSafeInteger(row.end)
+      || row.end-row.start < 6*86400000 || row.end-row.start > 8*86400000
+      || !Array.isArray(row.items)) return undefined;
+    seen.add(row.week);
+    const ids = new Set(), items = [];
+    for (const item of row.items) {
+      if (!item || typeof item.id !== 'string' || !uuidPattern.test(item.id)
+          || ids.has(item.id) || !validEstimate(item.minutes)) return undefined;
+      ids.add(item.id);
+      items.push({id:item.id,minutes:item.minutes});
+    }
+    const {week,savedDay,start,end} = row;
+    result.push({week,savedDay,start,end,items});
+  }
+  return result;
+}
+
+// Remove demo-only weeks so trying a sample plan cannot consume the one
+// personal save for that week. Retain deliberate zero-minute commitments.
+export function removeSampleHistory(workspace) {
+  const ids = new Set(workspace.samples);
+  workspace.interrupted = interruptions(workspace).filter(row => !ids.has(row.taskID));
+  const history = readCommitments(workspace.commitments) ?? [];
+  workspace.commitments = readCommitments(history.flatMap(row => {
+    const items = row.items.filter(item => !ids.has(item.id));
+    return !items.length && row.items.length ? [] : [{...row,items}];
+  }));
+}
+
+function plannedInWindow(deck, start, end) {
+  const items = [];
+  for (const task of deck.tasks) {
+    if (task.deletedAt) continue;
+    const minutes = scheduleParts(task).reduce((sum,p) => {
+      const stamp = Date.parse(p.startAt);
+      return sum + (stamp >= start && stamp < end ? p.minutes : 0);
+    },0);
+    if (minutes) items.push({id:task.id,minutes});
+  }
+  return items.sort((a,b)=>a.id.localeCompare(b.id));
+}
+
+export function previewWeekPlan(deck, now = new Date()) {
+  const {week,next} = weekBounds(now);
+  const start = +date(week), end = +date(next);
+  return {week,savedDay:dayKey(now),start,end,items:plannedInWindow(deck,start,end)};
+}
+
+export function confirmWeekPlan(workspace, expected, now = new Date()) {
+  const snapshot = previewWeekPlan(workspace.deck,now);
+  const history = readCommitments(workspace.commitments) ?? [];
+  if (JSON.stringify(snapshot) !== JSON.stringify(expected) || history.some(row=>row.week === snapshot.week)) return false;
+  const oldest = dayKey(plusDays(snapshot.week,-21));
+  workspace.commitments = [snapshot,...history.filter(row=>row.week >= oldest && row.week < snapshot.week)].slice(0,4);
+  return true;
+}
+
+export function compareWeekPlan(workspace, week) {
+  const {deck} = workspace;
+  const history = readCommitments(workspace.commitments) ?? [];
+  const saved = history.find(row=>row.week === week);
+  const start = saved?.start ?? +date(week), end = saved?.end ?? +plusDays(week,7);
+  const current = plannedInWindow(deck,start,end);
+  const sum = rows => rows.reduce((total,row)=>total+row.minutes,0);
+  let actual = null;
+  for (const record of deck.focusSessions) {
+    const from = Date.parse(record.startedAt), to = Date.parse(record.endedAt);
+    const seconds = weeklySeconds(record,start,end);
+    if (seconds || (record.durationSeconds === 0 && from < end && (from === to ? from >= start : to > start))) {
+      actual = (actual ?? 0) + seconds;
+    }
+  }
+  const result = {saved,latest:sum(current),actual,changes:[],added:0};
+  if (!saved) return result;
+  const tasks = new Map(deck.tasks.filter(t=>!t.deletedAt).map(t=>[t.id,t]));
+  const original = new Set(saved.items.map(row=>row.id));
+  const latest = new Map(current.map(row=>[row.id,row.minutes]));
+  const counts = new Map();
+  for (const row of history) {
+    if (row.week > week) continue;
+    for (const {id} of row.items) counts.set(id,(counts.get(id) ?? 0)+1);
+  }
+  result.committed = sum(saved.items);
+  result.added = current.filter(row=>!original.has(row.id)).length;
+  for (const {id,minutes} of saved.items) {
+    const task = tasks.get(id), revised = latest.get(id) ?? 0, weeks = counts.get(id);
+    if (minutes === revised && !(weeks > 1 && task && !task.completedAt)) continue;
+    result.changes.push({id,task,original:minutes,current:revised,weeks});
+  }
+  result.changes.sort((a,b)=>a.current-b.current || a.id.localeCompare(b.id));
+  return result;
 }

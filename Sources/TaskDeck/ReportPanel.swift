@@ -1133,6 +1133,8 @@ private struct WeeklyReviewView: View {
     private func analysis(_ report: WeeklyReview) -> some View {
         let peak = max(1, report.periods.max() ?? 0)
         return VStack(alignment: .leading, spacing: 12) {
+            WeeklyCommitmentPanel { editing = $0 }
+            Divider()
             heading(language.text("本周方向分布", "By direction this week"))
             note("计划按本周排期的当前估时统计，实际按计时记录中的方向统计，只含已保存的片段。",
                  "Plan uses current estimates for this week's scheduled work. Actual uses saved focus segments and their recorded directions.")
@@ -1204,6 +1206,141 @@ private struct WeeklyReviewView: View {
             }
             goals = latest
             error = false
+        } catch { self.error = true }
+    }
+}
+
+private struct WeeklyCommitmentPanel: View {
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    var edit: (TaskItem) -> Void
+
+    private struct Proposal: Identifiable {
+        let id = UUID()
+        let plan: WeeklyCommitment
+        let workspace: String?
+    }
+    @State private var proposed: Proposal?
+    @State private var history: [WeeklyCommitment] = []
+    @State private var offset = 0
+    @State private var error = false
+    @State private var scheduling: TaskItem?
+
+    var body: some View {
+        let weeks = WeeklyCommitment.weeks(at: Date())
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(language.text("周计划对照", "Weekly plan comparison"))
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Picker(language.text("对照周", "Comparison week"), selection: $offset) {
+                    ForEach(weeks.indices, id: \.self) { i in
+                        Text((i == 0 ? language.text("本周 · ", "This week · ") : "") + DayStamp.string(weeks[i])).tag(i)
+                    }
+                }
+                .labelsHidden().frame(width: 192)
+            }
+            if error {
+                Text(language.text("计划已变更或无法读取，请刷新后重试。", "The plan changed or is unavailable. Refresh and try again."))
+                    .foregroundStyle(DeckTheme.warning)
+                Button(language.text("刷新", "Refresh")) { load() }
+            } else if weeks.indices.contains(offset) {
+                let comparison = WeeklyComparison(weekStart: weeks[offset], history: history,
+                                                  tasks: store.tasks, sessions: focus.sessions)
+                summary(comparison)
+                if comparison.saved == nil && offset == 0 {
+                    Button {
+                        proposed = Proposal(plan: WeeklyCommitment(tasks: store.tasks, now: Date()), workspace: store.dailyWorkspace)
+                    } label: {
+                        Label(language.text("保存本周承诺", "Save this week's plan"), systemImage: "bookmark")
+                    }
+                    .buttonStyle(.bordered).tint(DeckTheme.cyan)
+                }
+                if !comparison.changes.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(comparison.changes) { changeRow($0) }
+                        }
+                    }.frame(height: min(148, CGFloat(comparison.changes.count * 54)))
+                }
+            }
+        }
+        .alert(item: $proposed) { proposal in
+            Alert(title: Text(language.text("保存本周承诺？", "Save this week's plan?")),
+                  message: Text(language.format("共 %d 项 · %@。本周仅保存一次，之后改期不会改写承诺。仅存于本机，替换导入 JSON 时会重置。",
+                                                "%d tasks · %@. Save once on this Mac. Rescheduling keeps this plan. Replacing the workspace with JSON resets it.",
+                                                proposal.plan.items.count, DailyPlan.duration(proposal.plan.minutes))),
+                  primaryButton: .default(Text(language.text("确认保存", "Confirm"))) { save(proposal) },
+                  secondaryButton: .cancel(Text(language.text("取消", "Cancel"))))
+        }
+        .sheet(item: $scheduling) { task in
+            SmartScheduleView(preselected: [task.id]) { _ in }
+        }
+        .onReceive(store.$tasks) { _ in load() }
+        .onReceive(NotificationCenter.default.publisher(for: WeeklyCommitment.didChange)) { _ in load() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in offset = 0; load() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in offset = 0; load() }
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(DeckTheme.muted)
+            Text(value).font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .foregroundStyle(DeckTheme.cyan).lineLimit(1).minimumScaleFactor(0.65)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func summary(_ report: WeeklyComparison) -> some View {
+        let actual = report.actual.map { $0 == 0 ? "0s" : ReportActivity.duration($0, precise: true).lowercased() }
+        HStack(spacing: 8) {
+            metric(language.text("已承诺", "Committed"),
+                   report.saved.map { DailyPlan.duration($0.minutes) } ?? language.text("未记录", "Not saved"))
+            metric(language.text("最新安排", "Latest"), DailyPlan.duration(report.latest))
+            metric(language.text("实际专注", "Actual"), actual ?? language.text("未计时", "Untracked"))
+        }.padding(10).background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 7))
+        if let saved = report.saved {
+            let removed = report.changes.filter { $0.current == 0 && $0.task != nil }.count
+            let missing = report.changes.filter { $0.task == nil }.count
+            Text(saved.savedDay + language.format(" 已确认 · 移出 %d · 新增 %d · 不可用 %d",
+                                                  " saved · %d moved out · %d added · %d unavailable", removed, report.added, missing))
+                .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
+        }
+        Text(language.text("按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。",
+                           "Blocks count by start date. Actual includes saved sessions. Repeat flags mark open tasks committed in multiple weeks."))
+            .font(.caption).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func changeRow(_ change: WeeklyComparison.Change) -> some View {
+        let open = change.task?.isCompleted == false
+        let flag = open && change.weeks > 1 ? language.format(" · 已承诺 %d 周", " · %d saved weeks", change.weeks) : ""
+        let detail = DailyPlan.duration(change.original) + " → " + DailyPlan.duration(change.current) + flag
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(change.task?.title ?? language.text("任务已删除或不可用", "Deleted or unavailable task")).lineLimit(1)
+                Text(detail).font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
+            }
+            Spacer(minLength: 0)
+            if let task = change.task, open, focus.active?.taskID != task.id {
+                Button(language.text("编辑", "Edit")) { edit(task) }
+                if !task.scheduleLocked {
+                    Button(language.text("重排", "Replan")) { scheduling = task }
+                }
+            }
+        }.frame(minHeight: 40).buttonStyle(.bordered).controlSize(.small)
+    }
+
+    private func load() {
+        do {
+            let db = try TaskDatabase(url: store.databaseURL, readOnly: true)
+            history = try WeeklyCommitment.decode(db.weeklyCommitmentData())
+            error = false
+        } catch { history = []; self.error = true }
+    }
+
+    private func save(_ proposal: Proposal) {
+        do {
+            try proposal.plan.save(to: TaskDatabase(url: store.databaseURL), workspace: proposal.workspace, now: Date())
         } catch { self.error = true }
     }
 }

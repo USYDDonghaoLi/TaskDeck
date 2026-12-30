@@ -31,6 +31,7 @@ struct LogicCheck {
         try checkSmartScheduleTransactions()
         try checkDailyReview()
         checkWeeklyReview()
+        try checkWeeklyCommitments()
         checkQuickEntry()
         checkSlotSuggestions()
         try checkTaskLifecycleAndBackups()
@@ -3022,5 +3023,109 @@ extension LogicCheck {
         precondition((try? store.undoCapture(now: now)) == nil)
         let latest = try db.loadTasks()
         precondition(latest.filter { added.contains($0.id) && !$0.isDeleted }.count == 2)
+    }
+}
+
+extension LogicCheck {
+    private static func checkWeeklyCommitments() throws {
+        let root = temporaryRoot("WeeklyCommitmentCheck")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try TaskDatabase(url: root.appendingPathComponent("taskdeck.sqlite3"))
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func stamp(_ day: Int, _ hour: Int = 8) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour))!
+        }
+        func load() throws -> [WeeklyCommitment] {
+            let fresh = try TaskDatabase(url: db.url, readOnly: true)
+            return try WeeklyCommitment.decode(fresh.weeklyCommitmentData())
+        }
+        let now = stamp(2)
+        let draft = TaskItem(direction: "Private direction", title: "Private title", notes:"Private notes",
+                            estimatedMinutes: 120, dueAt: stamp(2, 10), createdAt: stamp(1))
+        var later = draft
+        later.dueAt = stamp(9)
+        let split = TaskItem(direction: "Work", title: "Split", estimatedMinutes: 45, dueAt: stamp(8,10),
+                             plannedBlocks: [ScheduledPart(startAt: stamp(8,10), minutes: 30),
+                                             ScheduledPart(startAt: stamp(9,10), minutes: 15)])
+        try db.replaceTasks([draft, split], reason: "commitment-fixture")
+        let state = try db.loadScheduleState()
+        let snapshot = WeeklyCommitment(tasks: state.tasks, now: now, calendar: calendar)
+        precondition(snapshot.minutes == 150 && snapshot.interval.duration == 167 * 3600)
+        func rejected(_ candidate: WeeklyCommitment, _ day: Date, _ workspace: String?) throws {
+            do {
+                try candidate.save(to: db, workspace: workspace, now: day, calendar: calendar)
+                preconditionFailure("A stale or duplicate commitment was written")
+            } catch TaskDeckImportError.stalePreview {}
+        }
+        func rejectImport(_ preview: TaskDeckImportPreview) throws {
+            do {
+                try db.applyImport(preview)
+                preconditionFailure("A stale workspace preview was accepted")
+            } catch TaskDeckImportError.stalePreview {}
+        }
+        let fixtureData = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: state.tasks, focusSessions: [], activeFocus: nil))
+        let previewBeforeSave = try db.previewImport(fixtureData)
+        let backupsBeforeSave = try db.listBackups().count
+        try rejected(snapshot, stamp(9), state.workspace)
+        try rejected(snapshot, now, "different")
+        try rejected(WeeklyCommitment(tasks: [later,split], now: now, calendar: calendar), now, state.workspace)
+        try snapshot.save(to: db, workspace: state.workspace, now: now, calendar: calendar)
+        try rejected(snapshot, now, state.workspace)
+        try rejectImport(previewBeforeSave)
+        let backupsAfterSave = try db.listBackups().count
+        precondition(backupsAfterSave == backupsBeforeSave + 1)
+        let unchanged = try TaskDeckFileMerge(data: fixtureData, preview: db.previewImport(fixtureData)).resolve([:])
+        precondition(unchanged.before == unchanged.after)
+        try db.applyImport(unchanged)
+        let raw = try db.weeklyCommitmentData()!
+        precondition(!raw.contains("Private") && !raw.contains("Split"))
+        try db.replaceTasks([later,split], reason: "shift")
+        let records = try load()
+        precondition(records == [snapshot])
+        let comparison = WeeklyComparison(weekStart: snapshot.start, history: records, tasks: [later,split],
+                                          sessions: [], calendar: calendar)
+        precondition(comparison.saved?.minutes == 150 && comparison.latest == 30 && comparison.actual == nil)
+        precondition(comparison.changes.count == 1 && comparison.changes.first?.id == draft.id)
+        let point = FocusSession(taskID: draft.id, taskTitle: "Old", direction: "Work",
+                                  startedAt: now, endedAt: now, durationSeconds: 0)
+        let missing = WeeklyComparison(weekStart: snapshot.start, history: records, tasks: [split],
+                                      sessions: [point], calendar: calendar)
+        precondition(missing.changes.first?.task == nil && missing.actual == 0)
+        let laterWeek = WeeklyCommitment(tasks: [later,split], now: stamp(9), calendar: calendar)
+        try laterWeek.save(to: db, workspace: state.workspace, now: stamp(9), calendar: calendar)
+        let crossed = FocusSession(taskID: split.id, taskTitle: "Cross", direction: "Work",
+                                   startedAt: stamp(8,23), endedAt: stamp(9,1), durationSeconds: 7200)
+        let next = WeeklyComparison(weekStart: laterWeek.start, history: try load(), tasks: [later,split],
+                                    sessions: [crossed], calendar: calendar)
+        precondition(next.actual == 3600 && next.saved?.minutes == 135)
+        precondition(next.changes.count == 2 && next.changes.allSatisfy { $0.weeks == 2 })
+        for day in [16,23,30] {
+            let empty = WeeklyCommitment(tasks: [later,split], now: stamp(day), calendar: calendar)
+            try empty.save(to: db, workspace: state.workspace, now: stamp(day), calendar: calendar)
+        }
+        let retained = try load()
+        precondition(retained.count == 4 && !retained.contains(snapshot) && retained.first?.minutes == 0)
+        let extra = TaskItem(direction: "Work", title: "From another workspace", estimatedMinutes: 25)
+        let data = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [extra], focusSessions: [], activeFocus: nil))
+        precondition(!String(decoding: data, as: UTF8.self).contains("commitment"))
+        let merge = try TaskDeckFileMerge(data:data, preview:db.previewImport(data))
+        try db.applyImport(merge.resolve([:]))
+        let preserved = try load()
+        let merged = try db.loadScheduleState()
+        precondition(preserved == retained && merged.tasks.count == 3)
+        try db.applyImport(db.previewImport(data))
+        let afterImport = try load()
+        precondition(afterImport.isEmpty)
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("json-import") }!
+        try db.restoreBackup(at: backup.url)
+        let afterRestore = try load()
+        precondition(afterRestore == retained)
+        // Replacing with identical contents still rotates the local workspace.
+        try db.applyImport(db.previewImport(data))
+        let staleMerge = try TaskDeckFileMerge(data: fixtureData, preview: db.previewImport(fixtureData)).resolve([:])
+        try db.applyImport(db.previewImport(data))
+        try rejectImport(staleMerge)
+        let current = try db.loadScheduleState()
+        precondition(current.tasks.map(\.id) == [extra.id])
     }
 }

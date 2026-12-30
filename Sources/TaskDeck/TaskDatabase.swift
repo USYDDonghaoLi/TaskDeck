@@ -123,7 +123,7 @@ final class TaskDatabase {
         )
         try staged.withConnection { database in
             try staged.configure(database)
-            try staged.resetFocusWorkspace(database)
+            try staged.resetFocusWorkspace(database, restoringBackup: true)
         }
         try validateDatabase(at: temporaryURL)
         _ = try staged.loadTasks()
@@ -232,6 +232,34 @@ final class TaskDatabase {
             try execute(database, sql: "BEGIN DEFERRED TRANSACTION")
             defer { try? execute(database, sql: "ROLLBACK") }
             return try readScheduleState(database)
+        }
+    }
+
+    private func readWeeklyCommitments(_ database: OpaquePointer) throws -> String? {
+        let statement = try prepare(database, sql: "SELECT value FROM metadata WHERE key = 'weekly_commitments_v1'")
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return text(statement, 0)
+        case SQLITE_DONE: return nil
+        default: throw TaskDatabaseError(operation: "Read weekly commitments", message: String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
+    func weeklyCommitmentData() throws -> String? {
+        try withConnection(readOnly: true) { try readWeeklyCommitments($0) }
+    }
+
+    // Recheck the proposed week and current workspace while holding the writer lock.
+    func updateWeeklyCommitments(workspace: String?, update: (String?, [TaskItem]) throws -> String) throws {
+        try modify(reason: nil) { database in
+            guard try readFocusWorkspace(database) == workspace else { throw TaskDeckImportError.stalePreview }
+            let value = try update(readWeeklyCommitments(database), readTasks(database))
+            _ = try backupUnderWriteLock(reason: "weekly-commitment")
+            let sql = "INSERT OR REPLACE INTO metadata (key, value) VALUES ('weekly_commitments_v1', ?)"
+            let statement = try prepare(database, sql: sql)
+            defer { sqlite3_finalize(statement) }
+            try bind(value, to: statement, at: 1, database: database)
+            try stepDone(database, statement: statement)
         }
     }
 
@@ -496,7 +524,8 @@ final class TaskDatabase {
 
     private func readImportState(_ database: OpaquePointer) throws -> TaskDeckImportState {
         try TaskDeckImportState(
-            tasks: readTasks(database), sessions: readFocusSessions(database), active: readActiveFocus(database)
+            tasks: readTasks(database), sessions: readFocusSessions(database), active: readActiveFocus(database),
+            workspace: readFocusWorkspace(database), weeklyCommitments: readWeeklyCommitments(database)
         )
     }
 
@@ -1063,7 +1092,9 @@ final class TaskDatabase {
 
     // A deleted record has no row to compare when undoing its deletion. Rotate
     // this marker on replacement so another window cannot restore it into an import.
-    private func resetFocusWorkspace(_ database: OpaquePointer) throws {
+    private func resetFocusWorkspace(_ database: OpaquePointer, restoringBackup: Bool = false) throws {
+        // A native backup already contains its own commitments. A portable replacement never does.
+        if !restoringBackup { try execute(database, sql: "DELETE FROM metadata WHERE key = 'weekly_commitments_v1'") }
         try execute(database, sql: """
         INSERT OR REPLACE INTO metadata (key, value) VALUES ('focus_workspace', hex(randomblob(16)))
         """)
