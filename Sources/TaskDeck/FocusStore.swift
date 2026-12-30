@@ -329,7 +329,11 @@ final class FocusStore: ObservableObject {
     }
 
     func pause(now: Date = Date()) {
-        guard let current = active, let runningSince = current.runningSince else { return }
+        _ = savePause(now: now)
+    }
+
+    func savePause(now: Date) -> Bool {
+        guard let current = active, let runningSince = current.runningSince else { return false }
         var updated = current
         let segmentSeconds = max(0, now.timeIntervalSince(runningSince))
         updated.accumulatedSeconds += segmentSeconds
@@ -339,7 +343,7 @@ final class FocusStore: ObservableObject {
             endedAt: now,
             seconds: segmentSeconds
         )
-        _ = persistPause(session, updated: updated, matching: current)
+        return persistPause(session, updated: updated, matching: current)
     }
 
     func resume(now: Date = Date()) {

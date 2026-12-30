@@ -153,9 +153,22 @@ struct WebArchiveCheck {
             try TaskDatabase(url: databaseURL).replaceTasks([task], reason: "block-handoff")
             let focus = FocusStore(databaseURL: databaseURL, goalDefaults: defaults)
             precondition(focus.startBlock(task, part: last, now: last.startAt))
-            let paused = last.startAt.addingTimeInterval(600)
-            focus.pause(now: paused)
-            _ = focus.finish(now: paused)
+            let source = TaskStore(databaseURL: databaseURL)
+            let block = focus.transferableBlock(tasks: source.tasks)
+            let expected = focus.active!
+            let now = last.startAt.addingTimeInterval(600)
+            let sent = try source.exportHandoff(focusStore: focus, expected: expected, block: block, now: now)
+            let saved = try source.previewImport(sent)
+            precondition(saved.after.active?.isPaused == true && saved.after.sessions.count == 1)
+            precondition(saved.after.sessions.first?.id == focus.sessions.first?.id && saved.focusBlock == block)
+            do {
+                _ = try source.exportHandoff(focusStore: focus, expected: expected, block: block, now: now)
+                preconditionFailure("Accepted a stale running timer")
+            } catch TaskDeckImportError.stalePreview {}
+            let retried = try source.exportHandoff(focusStore: focus, expected: focus.active!, block: block)
+            let second = try source.previewImport(retried)
+            precondition(saved.after.sessions == second.after.sessions)
+            _ = focus.finish(now: now)
             let store = TaskStore(databaseURL: databaseURL)
             let backup = try store.listBackups().first { $0.timer?.taskID == task.id && $0.timer?.isPaused == true }!
             try store.restoreBackup(backup, focusStore: focus)
@@ -182,7 +195,8 @@ struct WebArchiveCheck {
         let ordinary = try store.exportArchive(focusStore: reopened)
         guard case .archive(let archive) = try TaskDeckArchiveCodec.decode(ordinary) else { preconditionFailure() }
         precondition(archive.focusBlock == nil && archive.focusGoalSeconds == 3600)
-        FileHandle.standardOutput.write(try store.exportArchive(focusStore: reopened, includeCurrentBlock: true))
+        FileHandle.standardOutput.write(try store.exportHandoff(focusStore: reopened, expected: reopened.active!,
+                                                               block: reopened.transferableBlock(tasks: store.tasks)))
     }
 
     @MainActor
@@ -555,6 +569,25 @@ private extension WebArchiveCheck {
         let repeated = try TaskDeckFileMerge(data: prior, preview: TaskDeckImportPreview(data: prior, before: selected.after))
         let noChange = try repeated.resolve([:])
         precondition(noChange.after == selected.after, "Repeated restore counted the same record twice")
+        precondition(repeated.historyWarnings([:]).isEmpty)
+        func segment(_ offset: Int) -> FocusSession {
+            FocusSession(taskID: parent.id, taskTitle: parent.title, direction: "",
+                         startedAt: date.addingTimeInterval(Double(offset)),
+                         endedAt: date.addingTimeInterval(Double(offset + 540)), durationSeconds: 540)
+        }
+        let duplicate = segment(0), overlap = segment(300), adjacent = segment(540)
+        let additions = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+            tasks: [parent], focusSessions: [duplicate, overlap, adjacent], activeFocus: nil))
+        let warned = try TaskDeckFileMerge(data: additions, preview: TaskDeckImportPreview(data: additions, before: selected.after))
+        let warnings = warned.historyWarnings([:])
+        precondition(warnings.count == 2 && warnings[duplicate.id]?.duplicate == true)
+        precondition(warnings[overlap.id]?.duplicate == false && warnings[adjacent.id] == nil)
+        do {
+            _ = try warned.resolve([:])
+            preconditionFailure("Accepted a conflicting file-only interval")
+        } catch TaskDeckMergeError.overlap {}
+        let onlyAdjacent = try warned.resolve([:], excludingSessions: [duplicate.id, overlap.id])
+        precondition(onlyAdjacent.after.sessions.map(\.id) == [past.id, adjacent.id])
         do {
             _ = try single.resolve([single.conflicts[0].id: .local])
             preconditionFailure("Orphaned repeat branch accepted")

@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.22.3 updates · Pause once before moving focus between devices
+
+In Settings, choose Pause and hand off JSON to save one shared segment before transferring your workspace. Import replaces the destination after confirmation. Resume on one device only. If the download fails, export again while paused. Review overlapping or possibly duplicate history before merging.
+
 ## 3.22.2 updates · Restore focus from the saved point in time
 
 Mac database backups now keep the matching block target. If the target is missing, check the fallback before resuming. Exporting an older browser recovery point preserves its snapshot time instead of counting the time since it was saved.
@@ -353,6 +357,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.22.2 (Build 61).
+The current version is TaskDeck 3.22.3 (Build 62).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

@@ -1317,6 +1317,18 @@ export function focusPause(deck, now = new Date()) {
   return session;
 }
 
+// Persist this pause before creating a file. A retry on an already paused
+// workspace keeps the same session ID, even when the first download was blocked.
+export function pauseForHandoff(workspace, expected, now = new Date()) {
+  const {deck, samples} = workspace;
+  const timer = deck.activeFocus;
+  check(timer && !samples.includes(timer.taskID) && expected &&
+    timer.taskID === expected.taskID && timer.initiatedAt === expected.initiatedAt &&
+    timer.runningSince === expected.runningSince && timer.accumulatedSeconds === expected.accumulatedSeconds,
+    'The timer changed. Reopen settings.');
+  focusPause(deck, now);
+}
+
 export function focusStop(deck, now = new Date(), note = '') {
   const active = deck.activeFocus;
   if (!active) return null;
@@ -2545,21 +2557,36 @@ export function previewFileMerge(current, source) {
   return {snapshot: JSON.stringify(current), file, source, additions, conflicts, identical, localOnly};
 }
 
-// Keep existing overlaps within either archive. A newly introduced overlap
-// across different devices would count the same time twice in daily totals.
-function checkMergedIntervals(local, file, merged) {
-  const intervals = rows => new Map(rows.map(row => [row.id, row.startedAt + '/' + row.endedAt]));
-  const here = intervals(local), incoming = intervals(file);
-  const ends = ['', ''];
-  for (const row of [...merged].sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
-    if (row.endedAt <= row.startedAt) continue;
-    const interval = row.startedAt + '/' + row.endedAt;
-    if (here.get(row.id) === interval && incoming.get(row.id) === interval) continue;
-    const side = here.get(row.id) === interval ? 0 : 1;
-    check(row.startedAt >= ends[1 - side],
-      'Two devices recorded overlapping time. Correct the records before merging.');
-    if (row.endedAt > ends[side]) ends[side] = row.endedAt;
+// Ignore overlaps already present together in either archive. Show warnings
+// for unchecked additions as well as file-side choices replacing a local row.
+export function mergeHistoryWarnings(current, preview, choices = new Map()) {
+  const local = current.deck.focusSessions, file = preview.file.focusSessions;
+  const samples = new Set(current.samples);
+  const here = new Map(local.map(row => [row.id, row]));
+  const there = new Map(file.map(row => [row.id, row]));
+  const chosen = id => choices.get('focusSessions-' + id) === 'file';
+  const differs = (row, other) => row.endedAt > row.startedAt &&
+    (row.startedAt !== other?.startedAt || row.endedAt !== other?.endedAt);
+  const retained = local.filter(row => !samples.has(row.taskID) && differs(row,there.get(row.id)) &&
+    (!there.has(row.id) || !chosen(row.id))).sort((a,b) => a.startedAt.localeCompare(b.startedAt));
+  const incoming = file.filter(row => differs(row,here.get(row.id)) &&
+    (!here.has(row.id) || chosen(row.id))).sort((a,b) => a.endedAt.localeCompare(b.endedAt));
+  // Scan file rows in end-time order. Every local interval starting before
+  // that bound can be checked once, even with nested sessions in one archive.
+  const key = row => [row.taskID,row.startedAt,row.endedAt].join('/');
+  const exact = new Map(), warnings = new Map();
+  let index = 0, latest;
+  for (const row of incoming) {
+    while (index < retained.length && retained[index].startedAt < row.endedAt) {
+      const other = retained[index++];
+      exact.set(key(other),other);
+      if (!latest || other.endedAt > latest.endedAt) latest = other;
+    }
+    if (!latest || latest.endedAt <= row.startedAt) continue;
+    const match = exact.get(key(row));
+    warnings.set(row.id,{incoming:row,local:match ?? latest,duplicate:!!match,replacing:here.has(row.id)});
   }
+  return warnings;
 }
 
 // Two independently generated successors are additions, even when their
@@ -2640,7 +2667,10 @@ export function resolveFileMerge(current, preview, choices, writeBack = false, e
       !file.tasks.some(t => skipped.has(t.id) && selected.has(t.generatedNextTaskID)),
       'Keep linked repeating tasks together or skip the entire chain.');
   }
-  checkMergedIntervals(current.deck.focusSessions, file.focusSessions, focusSessions);
+  for (const [id, warning] of mergeHistoryWarnings(current, preview, choices)) {
+    check(!warning.replacing && excluded.has('focusSessions-' + id),
+      'Two devices recorded overlapping time. Correct the records before merging.');
+  }
   checkMergedSeries(current.deck.tasks, file.tasks, tasks);
   // A step ID may only belong to one parent, including demo tasks.
   unique(deck.tasks.flatMap(task => task.subtasks));

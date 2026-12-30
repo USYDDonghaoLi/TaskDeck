@@ -501,7 +501,10 @@ struct TaskDeckFileMerge {
         })
         let sessions = preview.before.sessions.map { chosenSessions[$0.id] ?? $0 }
             + newSessions.filter { !excludingSessions.contains($0.id) }
-        try checkIntervals(sessions)
+        let warnings = historyWarnings(choices)
+        guard warnings.allSatisfy({ !$0.value.replacing && excludingSessions.contains($0.key) }) else {
+            throw TaskDeckMergeError.overlap
+        }
         let result = TaskDeckImportPreview(merging: preview.before, tasks: tasks, sessions: sessions)
         // Validate the complete union, including the 50 MB limit, before committing.
         _ = try TaskDeckArchiveCodec.decode(archiveData(result))
@@ -553,24 +556,60 @@ struct TaskDeckFileMerge {
         }
     }
 
-    // Accept intervals already present together in either archive. Reject a new
-    // overlap across devices, at the whole-second precision of portable backups.
-    private func checkIntervals(_ merged: [FocusSession]) throws {
-        func interval(_ row: FocusSession) -> DateInterval {
-            let start = Date(timeIntervalSince1970: floor(row.startedAt.timeIntervalSince1970))
-            let end = Date(timeIntervalSince1970: floor(row.endedAt.timeIntervalSince1970))
-            return DateInterval(start: start, end: end)
+    struct HistoryWarning {
+        let incoming: FocusSession
+        let local: FocusSession
+        let duplicate: Bool
+        let replacing: Bool
+    }
+
+    // Existing overlaps within one archive are allowed. Only compare opposite
+    // sides of the chosen union, at the whole-second precision of portable data.
+    // Include unchecked additions so the preview can explain them in advance.
+    func historyWarnings(_ choices: [String: Choice]) -> [UUID: HistoryWarning] {
+        struct Slot: Hashable {
+            let task: UUID
+            let start: Double
+            let end: Double
+            init(_ row: FocusSession) {
+                task = row.taskID
+                start = floor(row.startedAt.timeIntervalSince1970)
+                end = floor(row.endedAt.timeIntervalSince1970)
+            }
         }
-        let local = Dictionary(uniqueKeysWithValues: preview.before.sessions.map { ($0.id, interval($0)) })
-        let file = Dictionary(uniqueKeysWithValues: preview.after.sessions.map { ($0.id, interval($0)) })
-        var ends = [Date.distantPast, Date.distantPast]
-        for row in merged.sorted(by: { $0.startedAt < $1.startedAt }) {
-            let range = interval(row)
-            guard range.duration > 0, local[row.id] != range || file[row.id] != range else { continue }
-            let side = local[row.id] == range ? 0 : 1
-            guard range.start >= ends[1 - side] else { throw TaskDeckMergeError.overlap }
-            ends[side] = max(ends[side], range.end)
+        let local = Dictionary(uniqueKeysWithValues: preview.before.sessions.map { ($0.id, Slot($0)) })
+        let file = Dictionary(uniqueKeysWithValues: preview.after.sessions.map { ($0.id, Slot($0)) })
+        func changed(_ id: UUID) -> Bool {
+            local[id]?.start != file[id]?.start || local[id]?.end != file[id]?.end
         }
+        let retained = preview.before.sessions.filter {
+            changed($0.id) && (file[$0.id] == nil || choices[Self.key(false, $0.id)] != .file)
+        }.sorted { $0.startedAt < $1.startedAt }
+        let incoming = preview.after.sessions.filter {
+            changed($0.id) && (local[$0.id] == nil || choices[Self.key(false, $0.id)] == .file)
+        }.sorted { $0.endedAt < $1.endedAt }
+        // In order of file end time, keep the furthest local end seen so far.
+        var index = 0
+        var latest: FocusSession?
+        var exact = [Slot: FocusSession]()
+        var result = [UUID: HistoryWarning]()
+        for row in incoming {
+            let slot = Slot(row)
+            guard slot.end > slot.start else { continue }
+            while index < retained.count {
+                let other = retained[index]
+                let span = Slot(other)
+                guard span.start < slot.end else { break }
+                index += 1
+                guard span.end > span.start else { continue }
+                exact[span] = other
+                if latest == nil || other.endedAt > latest!.endedAt { latest = other }
+            }
+            guard let witness = exact[slot] ?? latest, Slot(witness).end > slot.start else { continue }
+            result[row.id] = HistoryWarning(incoming: row, local: witness, duplicate: exact[slot] != nil,
+                                            replacing: local[row.id] != nil)
+        }
+        return result
     }
 
     func sharedData(_ result: TaskDeckImportPreview) throws -> Data {

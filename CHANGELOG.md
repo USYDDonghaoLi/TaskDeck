@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.22.3 (Build 62) - Pause once before moving focus between devices
+
+In Settings, choose Pause and hand off JSON to save one shared segment before transferring your workspace. Import replaces the destination after confirmation. Resume on one device only. If the download fails, export again while paused. Review overlapping or possibly duplicate history before merging.
+
 ## 3.22.2 (Build 61) - Restore focus from the saved point in time
 
 Mac database backups now keep the matching block target. If the target is missing, check the fallback before resuming. Exporting an older browser recovery point preserves its snapshot time instead of counting the time since it was saved.

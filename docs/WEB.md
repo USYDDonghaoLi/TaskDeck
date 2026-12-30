@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.22.2 (Build 61) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.22.3 (Build 62) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.22.3 · Pause once before moving focus between devices
+
+In Settings, choose Pause and hand off JSON to save one shared segment before transferring your workspace. Import replaces the destination after confirmation. Resume on one device only. If the download fails, export again while paused. Review overlapping or possibly duplicate history before merging.
 
 ### 3.22.2 · Restore focus from the saved point in time
 

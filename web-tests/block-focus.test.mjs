@@ -4,7 +4,8 @@ import {
   newDeck, saveTask, startBlockFocus, focusStart, focusPause, focusStop, elapsed, matchingSlotGoal,
   focusTimerTarget, serializeDeck, decodeWorkspace, encodeWorkspace, blockExtension, rememberBlock,
   interruptedSeconds, previewWorkspaceImport, replaceWorkspace, transferableBlock, reviewBlockExtension, runningGoalEnd, smartPreview,
-  affectedBookings, applySmartPlan, undoSmartPlan
+  affectedBookings, applySmartPlan, undoSmartPlan, pauseForHandoff,
+  previewFileMerge, resolveFileMerge, mergeHistoryWarnings
 } from '../web/model.mjs';
 
 const at = sec => new Date(Date.UTC(2027,2,1,1) + sec * 1000);
@@ -210,4 +211,55 @@ test('a live extended block holds its actual end and releases the extra time on 
   focusStop(deck,date(60));
   assert.equal(runningGoalEnd(ws),undefined);
   assert.deepEqual(work,original);
+});
+
+test('pause and hand off persists one identity when merging the next five minutes back', () => {
+  const a = setup(), task = a.deck.tasks[0];
+  startBlockFocus(a, task, 0, at(0));
+  const expected = structuredClone(a.deck.activeFocus);
+  assert.throws(() => pauseForHandoff({...a,samples:[task.id]},expected,at(600)),/timer changed/);
+  pauseForHandoff(a, expected, at(600));
+  assert.throws(() => pauseForHandoff(a,expected,at(601)),/timer changed/);
+  pauseForHandoff(a, a.deck.activeFocus, at(602));
+  assert.equal(a.deck.focusSessions.length,1);
+  const stored = reload(a), empty = {deck:newDeck(),samples:[]};
+  const file = serializeDeck(stored.deck,stored.slotGoal,{includeCurrentBlock:true});
+  const b = replaceWorkspace(empty,previewWorkspaceImport(empty,file).replacement);
+  assert.equal(b.deck.activeFocus.runningSince,null);
+  assert.equal(b.slotGoal.block.number,1);
+  assert.equal(a.deck.focusSessions[0].id,b.deck.focusSessions[0].id);
+  focusStop(a.deck,at(610));
+  focusStart(b.deck,task.id,at(620));
+  focusStop(b.deck,at(920));
+  const preview = previewFileMerge(a,serializeDeck(b.deck));
+  assert.equal(preview.additions.focusSessions.length,1);
+  assert.equal(mergeHistoryWarnings(a,preview).size,0);
+  const merged = resolveFileMerge(a,preview,new Map());
+  assert.deepEqual(merged.replacement.deck.focusSessions.map(row=>row.durationSeconds),[600,300]);
+});
+
+test('preview flags identical intervals with new IDs and overlaps, but keeps adjacent work', () => {
+  const a = setup(), task = a.deck.tasks[0];
+  focusStart(a.deck, task.id, at(0));
+  focusStop(a.deck,at(600));
+  const b = structuredClone(a.deck), local = a.deck.focusSessions[0];
+  const copy = offset => ({...local,id:crypto.randomUUID(),startedAt:stamp(offset),endedAt:stamp(offset+600)});
+  const duplicate = copy(0), overlap = copy(590), adjacent = copy(600);
+  b.focusSessions = [duplicate,overlap,adjacent];
+  const preview = previewFileMerge(a,serializeDeck(b));
+  const warnings = mergeHistoryWarnings(a,preview);
+  assert.equal(warnings.size,2);
+  assert.equal(warnings.get(duplicate.id).duplicate,true);
+  assert.equal(warnings.get(overlap.id).duplicate,false);
+  assert.equal(warnings.get(overlap.id).local.id,local.id);
+  assert.throws(() => resolveFileMerge(a,preview,new Map()), /overlapping/);
+  const selected = resolveFileMerge(a,preview,new Map(),false,
+    new Set([duplicate,overlap].map(r=>'focusSessions-'+r.id)));
+  assert.deepEqual(selected.replacement.deck.focusSessions.map(row=>row.id),[local.id,adjacent.id]);
+  b.focusSessions = [{...copy(2400),id:local.id},duplicate];
+  const revised = previewFileMerge(a,serializeDeck(b));
+  const fromFile = new Map([[revised.conflicts[0].key,'file']]);
+  assert.equal(mergeHistoryWarnings(a,revised).size,1);
+  assert.equal(mergeHistoryWarnings(a,revised,fromFile).size,0);
+  assert.equal(resolveFileMerge(a,revised,fromFile).replacement.deck.focusSessions.length,2);
 });

@@ -174,15 +174,18 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
-                if let block = focus.transferableBlock(tasks: store.tasks) {
-                    Button { exportJSON(includeCurrentBlock: true) } label: {
-                        Label(language.format("导出交接 JSON · 第 %d/%d 段", "Export handoff JSON · Block %d/%d",
-                                              block.number, block.count), systemImage: "square.and.arrow.up.on.square")
+                if let timer = focus.active, focus.activeBlock == nil || focus.transferableBlock(tasks: store.tasks) != nil {
+                    let block = focus.transferableBlock(tasks: store.tasks)
+                    let action = timer.isPaused ? language.text("导出交接 JSON", "Export handoff JSON")
+                                                : language.text("暂停并交接 JSON", "Pause and hand off JSON")
+                    let suffix = block.map { language.format(" · 第 %d/%d 段", " · Block %d/%d", $0.number, $0.count) } ?? ""
+                    Button { exportJSON(timer: timer, block: block) } label: {
+                        Label(action + suffix, systemImage: "square.and.arrow.up.on.square")
                             .settingsAction()
                     }
                     .buttonStyle(.plain)
-                    Text(language.text("完整备份另含当前段。请在另一端通过「导入 JSON」替换工作区。此处的计时不会自动停止。",
-                                       "This full backup includes the current block. Use Import JSON on the other device to replace its workspace. The timer here stays as it is."))
+                    Text(language.text("保存时暂停本机计时。请先备份另一端，再用「导入 JSON」替换其工作区。只在一端继续计时。",
+                                       "Saving pauses this timer. Back up the other device before using Import JSON to replace its workspace. Resume on one device only."))
                         .font(.caption).foregroundStyle(DeckTheme.muted)
                 } else if focus.activeBlock != nil {
                     Text(language.text("当前排期与专注段不匹配。普通 JSON 仅保留计时和目标。",
@@ -515,20 +518,30 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func exportJSON(includeCurrentBlock: Bool = false) {
+    private func exportJSON(timer: ActiveFocus? = nil, block: FocusBlockTransfer? = nil) {
         do {
-            let data = try store.exportArchive(focusStore: focus, includeCurrentBlock: includeCurrentBlock)
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.json]
             panel.canCreateDirectories = true
-            let kind = includeCurrentBlock ? "handoff" : "backup"
+            let kind = timer != nil ? "handoff" : "backup"
             panel.nameFieldStringValue = "TaskDeck-\(kind)-\(Self.fileDateFormatter.string(from: Date())).json"
             panel.title = language.text("导出 TaskDeck 数据", "Export TaskDeck Data")
             guard panel.runModal() == .OK, let url = panel.url else { return }
+            let data: Data
+            if let timer {
+                data = try store.exportHandoff(focusStore: focus, expected: timer, block: block)
+            } else {
+                data = try store.exportArchive(focusStore: focus)
+            }
             try data.write(to: url, options: .atomic)
-            showStatus(language.text("JSON 导出完成。", "JSON export completed."), isError: false)
+            showStatus(timer == nil ? language.text("JSON 导出完成。", "JSON export completed.")
+                                    : language.text("本机已暂停，交接 JSON 已导出。", "Timer paused. Handoff JSON exported."), isError: false)
         } catch {
-            showStatus(language.text("导出失败：", "Export failed: ") + error.localizedDescription, isError: true)
+            let message = error is TaskDeckImportError
+                ? language.text("请核对当前计时后重试。", "Check the current timer and retry.") : error.localizedDescription
+            let hint = timer != nil && focus.active?.isPaused == true
+                ? language.text(" 计时已暂停，可重试或继续。", " The timer is paused. Retry or resume.") : ""
+            showStatus(language.text("导出失败：", "Export failed: ") + message + hint, isError: true)
         }
     }
 
@@ -895,6 +908,8 @@ private struct SharedFileReview: View {
     }
 
     var body: some View {
+        let warnings = merge.historyWarnings(choices)
+        let blocked = warnings.values.first { $0.replacing || chosenSessions.contains($0.incoming.id) }
         VStack(alignment: .leading, spacing: 14) {
             Text(language.text("核对合并内容", "Review merge")).font(.title2.bold())
             Text(selection.url.path).lineLimit(2).textSelection(.enabled).font(.caption.monospaced())
@@ -906,7 +921,7 @@ private struct SharedFileReview: View {
                 )).font(.headline)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        additions
+                        additions(warnings)
                         ForEach(merge.conflicts) { item in conflict(item) }
                         Text(language.text(
                             "仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。合并前自动备份本机数据库，预算各自保留。",
@@ -914,6 +929,11 @@ private struct SharedFileReview: View {
                         )).foregroundStyle(DeckTheme.muted)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let blocked {
+                    Text(blocked.incoming.taskTitle + " · " + historyMessage(blocked) +
+                         language.text("。请取消选择或改用本机记录。", ". Deselect it or keep the local record."))
+                        .font(.caption).foregroundStyle(DeckTheme.warning).lineLimit(3)
                 }
                 if partial {
                     Text(language.text("部分合并仅更新本机，原共享文件保持不变。",
@@ -937,7 +957,7 @@ private struct SharedFileReview: View {
                     Button(updateFile && outbound ? language.text("合并并写回", "Merge and update") : language.text("仅本机合并", "Merge locally")) {
                         commit()
                     }
-                    .disabled(!merge.conflicts.allSatisfy { $0.resolved(by: choices) })
+                    .disabled(blocked != nil || !merge.conflicts.allSatisfy { $0.resolved(by: choices) })
                     .buttonStyle(.borderedProminent)
                 }
             }
@@ -949,7 +969,12 @@ private struct SharedFileReview: View {
         .environment(\.colorScheme, .dark)
     }
 
-    @ViewBuilder private var additions: some View {
+    private func historyMessage(_ warning: TaskDeckFileMerge.HistoryWarning) -> String {
+        let reason = warning.duplicate ? language.text("疑似重复", "Possible duplicate") : language.text("时段重叠", "Time overlap")
+        return reason + language.text(" · 本机 ", " · Local ") + warning.local.taskTitle + " · " + warning.local.startedAt.formatted()
+    }
+
+    @ViewBuilder private func additions(_ warnings: [UUID: TaskDeckFileMerge.HistoryWarning]) -> some View {
         if !merge.newTasks.isEmpty || !merge.newSessions.isEmpty {
             Text(language.text("仅文件中存在 · 新增专注时长 +", "Only in this file · Added focus time +") + addedDuration)
                 .font(.headline).monospacedDigit()
@@ -986,6 +1011,9 @@ private struct SharedFileReview: View {
                 })) {
                     VStack(alignment: .leading) {
                         Text(row.taskTitle)
+                        if let warning = warnings[row.id] {
+                            Text(historyMessage(warning)).font(.caption).foregroundStyle(DeckTheme.warning)
+                        }
                         Text(language.text("专注 · ", "Focus · ") + row.startedAt.formatted() + " · " + duration(row.durationSeconds))
                             .font(.caption).monospacedDigit().foregroundStyle(DeckTheme.muted)
                     }

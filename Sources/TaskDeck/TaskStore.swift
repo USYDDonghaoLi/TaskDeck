@@ -956,6 +956,24 @@ final class TaskStore: ObservableObject {
         ))
     }
 
+    // A handoff must carry the same session ID that was persisted on the source.
+    // Read back a single database snapshot before encoding. A failed file write
+    // leaves the saved timer paused so a retry cannot allocate another interval.
+    func exportHandoff(focusStore: FocusStore, expected: ActiveFocus,
+                       block: FocusBlockTransfer?, now: Date = Date()) throws -> Data {
+        guard let database, focusStore.databaseURL == databaseURL, focusStore.active == expected,
+              focusStore.transferableBlock(tasks: tasks) == block,
+              expected.isPaused || focusStore.savePause(now: now) else { throw TaskDeckImportError.stalePreview }
+        let saved = try database.loadScheduleState()
+        guard let timer = saved.active, timer.isPaused, timer == focusStore.active,
+              expected.taskID == timer.taskID, expected.initiatedAt == timer.initiatedAt,
+              focusStore.transferableBlock(tasks: saved.tasks) == block else { throw TaskDeckImportError.stalePreview }
+        return try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+            tasks: saved.tasks, focusSessions: saved.sessions, activeFocus: timer,
+            focusGoalSeconds: focusStore.portableGoalSeconds, focusBlock: block
+        ))
+    }
+
     func listBackups() throws -> [DatabaseBackupInfo] {
         guard let database else {
             throw TaskDatabaseError(operation: "List backups", message: "Database is unavailable")

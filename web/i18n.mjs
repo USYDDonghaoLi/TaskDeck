@@ -77,6 +77,7 @@ const zh = {
   "This file shares an ID with sample data. Remove the samples before merging.": "此文件中的 ID 与示例数据冲突，请先移除示例数据再合并。",
   "Two open copies of a repeating task would remain. Keep the linked series or move the duplicate to Trash before merging.": "重复任务会出现两条待办。请保留已关联的版本，或将多余的一条移到回收站后再合并。",
   "Keep linked repeating tasks together or skip the entire chain.": "请一起选择关联的重复任务，或跳过整组任务。",
+  "The timer changed. Reopen settings.": "计时已变更，请重新打开设置。",
   "Two devices recorded overlapping time. Correct the records before merging.": "两端记录的专注时段有重叠，请先核对并修正记录。",
   "The workspace changed. Review the shared file again.": "工作区已变化，请重新核对共享文件。",
   "Choose a version for every field group or record.": "请为每一组字段或整条记录选择来源。",

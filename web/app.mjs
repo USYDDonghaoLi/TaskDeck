@@ -1,5 +1,5 @@
 import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repeatMask, repeatPreview, occurrenceMove, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
-  previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
+  previewFileMerge, resolveFileMerge, mergeHistoryWarnings, pauseForHandoff, readSharedFile, verifySharedFile, updateSharedFile,
   decodeWorkspace, snapshotTiming, withoutSamples, serializeRecovery, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
@@ -892,7 +892,10 @@ function dataDialog() {
   }
   const point = state.recovery;
   const sample = state.samples.includes(state.deck.activeFocus?.taskID);
-  const block = !sample && transferableBlock(state.deck,state.slotGoal);
+  const timer = !sample && state.deck.activeFocus;
+  const block = timer && transferableBlock(state.deck,state.slotGoal);
+  const staleBlock = timer && !block && matchingSlotGoal(state.deck,state.slotGoal)?.block;
+  const handoffLabel = timer?.runningSince ? tr('Pause and hand off JSON','暂停并交接 JSON') : tr('Export handoff JSON','导出交接 JSON');
   const form=dialog(ui('Workspace settings'),`${language}<p>${ui('Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data.')}</p>
     <div class="shortcuts"><button type="button" class="secondary" data-action="budget">${ui('Daily budget')}</button>
     <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
@@ -900,11 +903,10 @@ function dataDialog() {
     ${state.deck.tasks.some(t => t.availableAt) ? `<p>${tr('Backups with earliest starts require TaskDeck 3.21 or later.', '含最早开始时间的备份需要 TaskDeck 3.21 或更高版本。')}</p>` :
       state.deck.tasks.some(t => t.recurrenceOriginAt) ? `<p>${tr('Backups with one-off moves require TaskDeck 3.19 or later.', '含单次改期的备份需要 TaskDeck 3.19 或更高版本。')}</p>` : ''}
     <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
-    ${block ? `<button type="button" class="secondary" id="exportBlock">${tr('Export handoff JSON · Block ','导出交接 JSON · 第 ')}${block.number}/${block.count}${tr('',' 段')}</button>
-      <p>${tr('This full backup includes the current block. Import it on the other device to replace its workspace. The timer here stays as it is.',
-             '完整备份另含当前段。在另一端导入备份替换工作区。此处的计时不会自动停止。')}</p>`
-      : !sample && state.slotGoal?.block && matchingSlotGoal(state.deck,state.slotGoal)
-        ? `<p>${tr('The schedule no longer matches this block. A regular backup preserves the timer and goal.',
+    ${timer && !staleBlock ? `<button type="button" class="secondary" id="exportBlock">${handoffLabel}${block ? tr(' · Block ',' · 第 ') + block.number + '/' + block.count + tr('',' 段') : ''}</button>
+      <p>${tr('Saving pauses this timer. Back up the other device before using Import JSON to replace its workspace. Resume on one device only.',
+             '保存时暂停本机计时。请先备份另一端，再用「导入 JSON」替换其工作区。只在一端继续计时。')}</p>`
+      : staleBlock ? `<p>${tr('The schedule no longer matches this block. A regular backup preserves the timer and goal.',
                   '当前排期与专注段不匹配。普通 JSON 仅保留计时和目标。')}</p>` : ''}
     <div class="sectionTitle">${tr('Merge across devices', '跨设备合并')}</div>
     <p>${tr('Export JSON on the other device. Select it here to compare tasks, Trash and focus history without replacing this workspace. No account or upload.', '在另一端导出 JSON，选取文件即可对比任务、回收站和专注记录，保留本机独有数据。无需账号，文件不会上传。')}</p>
@@ -920,13 +922,24 @@ function dataDialog() {
       <button type="button" class="small" id="discardRecovery">${ui('Delete recovery point')}</button></div>` : ''}
     <div class="sectionTitle">${tr('Replace from a backup', '从备份替换')}</div>
     <label>${ui('Import a TaskDeck JSON backup')}<input type="file" id="upload" accept=".json,application/json"></label>`);
-  if (block) $('#exportBlock').onclick = () => {
-    const deck = withoutSamples(state);
-    if (pendingRefresh || JSON.stringify(block) !== JSON.stringify(transferableBlock(deck,state.slotGoal))) {
+  if (timer && !staleBlock) $('#exportBlock').onclick = async () => {
+    if (form.inert) return;
+    if (saved === null) return error(tr('Enable browser storage to save the pause before handing off.',
+                                       '请先启用浏览器存储以保存暂停记录，再交接。'));
+    if (pendingRefresh || JSON.stringify(block) !== JSON.stringify(transferableBlock(state.deck,state.slotGoal))) {
       return error(tr('The timer changed. Reopen settings.','计时已变更，请重新打开设置。'));
     }
-    download(`TaskDeck-handoff-${dayKey()}.taskdeck.json`,
-      serializeDeck(deck,state.slotGoal,{includeCurrentBlock:true}),'application/json');
+    form.inert = true;
+    try {
+      if (!await change((deck,copy) => pauseForHandoff(copy,timer))) return;
+      download(`TaskDeck-handoff-${dayKey()}.taskdeck.json`,
+        serializeDeck(withoutSamples(state),state.slotGoal,{includeCurrentBlock:true}),'application/json');
+      modal.close();
+      toast(tr('Timer paused. Check Downloads for the handoff JSON.', '计时已暂停，请在下载中确认交接 JSON。'));
+    } catch {
+      dataDialog();
+      error(tr('Download failed. The timer is paused. Retry or resume.','下载失败。计时已暂停，可重试或继续。'));
+    } finally { form.inert = false; }
   };
   $('#mergeFile').onchange = async e => {
     const file = e.target.files[0];
@@ -3638,6 +3651,7 @@ function fileMergeDialog(preview, file, handle) {
   const form = dialog(tr('Review merge', '核对合并内容'), `
     <div class="recordSummary"><strong>${esc(file.name)}</strong>
       <p id="mergeTotals" role="status"></p>
+      <p id="historyWarning" class="isLate" role="alert" hidden></p>
       <p>${tr('Only here', '本机独有')} ${localOnly} · ${tr('Identical', '相同')} ${identical} · ${tr('Conflicts', '冲突')} ${conflicts.length}</p></div>
     ${incoming.length ? `<details open class="recordSummary"><summary>${tr('Only in this file', '仅文件中存在')} · ${incoming.length}</summary>
       <p>${tr('Choose tasks and focus records separately. Check records to add their time to reports.', '任务与专注记录分别选择。勾选的专注记录将计入报告。')}</p>
@@ -3646,7 +3660,8 @@ function fileMergeDialog(preview, file, handle) {
       ${rows.map(({row,field},i) => `<label class="inline"><input type="checkbox" data-merge-row name="${incoming[i]}" ${field === 'tasks' ? 'checked' : ''}>
         <span>${label(row)}<br><small>${field === 'tasks' ? tr('Task created', '任务创建于') : tr('Focus', '专注')}
         · ${esc(recordLocal(row.startedAt ?? row.createdAt).replace('T',' '))}
-        ${field === 'tasks' ? '' : ' · ' + recordDuration(row.durationSeconds)}</small></span></label>`).join('')}</details>
+        ${field === 'tasks' ? '' : ' · ' + recordDuration(row.durationSeconds)}</small>
+        ${field === 'tasks' ? '' : '<small class="isLate" data-history-warning hidden></small>'}</span></label>`).join('')}</details>
       <p id="partialMerge" hidden>${tr('Partial merge only changes this device. The source file stays intact.', '部分合并仅更新本机，不会改写或替换源文件。')}</p>` : ''}
     <p>${tr('Only a Trash marker carries a deletion. Permanently removed records may return from another copy. Budgets and sample data stay separate.', '仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。预算和示例数据各自保留。')}</p>
     ${conflicts.map(conflictView).join('')}
@@ -3708,7 +3723,23 @@ function fileMergeDialog(preview, file, handle) {
     };
   }
   const inputs = [...form.querySelectorAll('[data-merge-row]')];
+  const warningLabels = [...form.querySelectorAll('[data-history-warning]')];
   const updateTotals = () => {
+    const data = new FormData(form);
+    const warnings = mergeHistoryWarnings(state, preview, data);
+    const warningText = warning => (warning.duplicate ? tr('Possible duplicate','疑似重复') : tr('Time overlap','时段重叠')) +
+      tr(' · Local ', ' · 本机 ') + warning.local.taskTitle + ' · ' + recordLocal(warning.local.startedAt).replace('T',' ');
+    warningLabels.forEach((element,i) => {
+      const warning = warnings.get(additions.focusSessions[i].id);
+      element.hidden = !warning;
+      element.textContent = warning ? ' · ' + warningText(warning) : '';
+    });
+    const blocked = [...warnings.values()].find(warning => warning.replacing || data.has('focusSessions-' + warning.incoming.id));
+    const problem = form.querySelector('#historyWarning');
+    problem.hidden = !blocked;
+    problem.textContent = blocked ? blocked.incoming.taskTitle + ' · ' + warningText(blocked) +
+      tr('. Deselect it or keep the local record.', '。请取消选择或改用本机记录。') : '';
+    form.querySelector('button[type="submit"]').disabled = Boolean(blocked);
     let tasks = 0, sessions = 0, seconds = 0;
     inputs.forEach((input, i) => {
       if (!input.checked) return;
