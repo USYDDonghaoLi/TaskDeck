@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.16.4 (Build 53) - Keep distinct tasks with matching titles in batch previews
+
+Batch entry keeps tasks with matching titles and different details selected. Exact matches with open tasks are skipped by default. Review the selection before adding.
+
 ## 3.16.3 (Build 52) - Check projected repeats across scheduling tools
 
 Drag, batch rescheduling and budget changes flag projected repeats and suggest a free time on the same day. Pick the suggestion directly when moving an item.

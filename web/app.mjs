@@ -3610,6 +3610,10 @@ function captureDialog(seed = '') {
         '复制备注、估时、方向、优先级和未勾选的步骤。不带日期、提醒或计时。')}</small>
       </label>
     </div>
+    <div id="captureSelect" hidden>
+      <button type="button" class="small" id="captureAll">${tr('Select all','全选')}</button>
+      <button type="button" class="small" id="captureSkip">${tr('Skip matches','跳过重复项')}</button>
+    </div>
     <div id="captureRows" class="batchRows" hidden></div>
     <p>${tr('Only the latest batch can be undone in this tab, before editing, tracking or reloading.',
       '仅可在当前标签页撤销最近一批。请在编辑、计时或刷新之前撤销。')}</p>`,
@@ -3628,7 +3632,7 @@ function captureDialog(seed = '') {
       const templateID = data.get('source');
       try {
         preview = previewCapture(state.deck,data.get(templateID?'copyTitle':'lines'),{templateID,direction});
-        rows.innerHTML = preview.rows.map(({task,duplicate})=>{
+        rows.innerHTML = preview.rows.map(({task,duplicate,sameTitle})=>{
           const fields = [
             task.dueAt ? dayKey(task.dueAt)+' '+time(task.dueAt) : ui('Inbox'),
             minutes(task.estimatedMinutes),task.direction || ui('Uncategorized'),ui(task.priority),
@@ -3641,7 +3645,8 @@ function captureDialog(seed = '') {
             <input type="checkbox" name="include" value="${task.id}" ${!duplicate||preview.usesTemplate?'checked':''}>
             <span><strong>${esc(task.title)}</strong>
               <span>${esc(fields.join(' · '))}</span>
-              ${duplicate?`<span class="isLate">${tr('Possible duplicate · Same title','可能重复 · 标题相同')}</span>`:''}
+              ${duplicate?`<span class="isLate">${tr('Match · Same title and details','重复 · 标题和任务详情相同')}</span>`:
+                sameTitle?`<span>${tr('Same title · Different details','同名 · 任务详情不同')}</span>`:''}
             </span>
           </label>`;
         }).join('');
@@ -3661,6 +3666,7 @@ function captureDialog(seed = '') {
     $('#captureName').hidden = !copying;
     $('#captureInput').hidden = !!preview;
     rows.hidden = $('#captureBack').hidden = !preview;
+    $('#captureSelect').hidden = !preview || preview.usesTemplate || !preview.rows.some(row=>row.duplicate);
     const selected = rows.querySelectorAll('input:checked').length;
     submit.disabled = preview ? !selected : !copying && !lines.value.trim();
     submit.textContent = preview ? tr(`Add ${selected} tasks`,`添加 ${selected} 项`) : tr('Preview','预览');
@@ -3670,6 +3676,16 @@ function captureDialog(seed = '') {
     rows.replaceChildren();
     update();
     (source.value ? copyTitle : lines).focus();
+  };
+  $('#captureAll').onclick = () => {
+    for (const input of rows.querySelectorAll('input')) input.checked = true;
+    update();
+  };
+  $('#captureSkip').onclick = () => {
+    rows.querySelectorAll('input').forEach((input,i) => {
+      if (preview.rows[i].duplicate) input.checked = false;
+    });
+    update();
   };
   rows.onchange = update;
   source.onchange = update;

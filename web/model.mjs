@@ -2474,13 +2474,25 @@ export async function updateSharedFile(handle, expected, data, isCurrent) {
 // Create previews in isolation. Only selected rows are inserted, in one workspace change.
 export function previewCapture(deck, raw, {templateID, direction = '', now = new Date()} = {}) {
   const key = title => title.trim().toLowerCase().normalize('NFC');
-  const existing = new Set(deck.tasks.filter(task => !task.deletedAt).map(task => key(task.title)));
-  const row = fields => {
-    const task = prepareTask(deck, fields, now, null);
-    const duplicate = existing.has(key(task.title));
-    existing.add(key(task.title));
-    return {task, duplicate};
+  // Compare parsed details. IDs, timestamps and the previous estimate are not user input.
+  const details = task => JSON.stringify([
+    task.direction.normalize('NFC'), task.notes.normalize('NFC'), task.estimatedMinutes, task.priority,
+    task.dueAt, task.deadlineDay, task.scheduleLocked, task.plannedBlocks.map(p=>[p.startAt,p.minutes]),
+    task.reminderEnabled, task.reminderAt, task.recurrence, task.recurrenceInterval, task.recurrenceAnchorDay,
+    task.recurrenceFromCompletion, task.subtasks.map(s=>[s.title.normalize('NFC'),!!s.completedAt])
+  ]);
+  const indexed = new Map();
+  const inspect = task => {
+    const title = key(task.title);
+    const matches = indexed.get(title);
+    const signature = task.completedAt ? null : details(task);
+    const duplicate = !!matches?.has(signature);
+    if (!matches) indexed.set(title,new Set());
+    if (signature) indexed.get(title).add(signature);
+    return {task, duplicate, sameTitle:!!matches};
   };
+  for (const task of deck.tasks) if (!task.deletedAt) inspect(task);
+  const row = fields => inspect(prepareTask(deck,fields,now,null));
   const original = JSON.stringify(deck.tasks);
   if (templateID) {
     const source = deck.tasks.find(task => task.id === templateID && !task.deletedAt);

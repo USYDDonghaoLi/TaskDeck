@@ -1366,8 +1366,17 @@ private struct CaptureSheet: View {
 
     private func review(_ plan: CapturePreview) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(language.format("已选 %d / %d 项", "%d of %d selected", selected.count, plan.rows.count))
-                .foregroundStyle(DeckTheme.cyan)
+            HStack {
+                Text(language.format("已选 %d / %d 项", "%d of %d selected", selected.count, plan.rows.count))
+                    .foregroundStyle(DeckTheme.cyan)
+                Spacer()
+                if !plan.usesTemplate && plan.rows.contains(where: { $0.duplicate }) {
+                    Button(language.text("全选", "Select all")) { selected = Set(plan.rows.map(\.id)) }
+                    Button(language.text("跳过重复项", "Skip matches")) {
+                        selected.subtract(plan.rows.filter(\.duplicate).map(\.id))
+                    }
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(plan.rows) { row in
@@ -1379,8 +1388,11 @@ private struct CaptureSheet: View {
                                 Text(detail(row.task)).font(.caption).foregroundStyle(DeckTheme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                                 if row.duplicate {
-                                    Text(language.text("可能重复 · 标题相同", "Possible duplicate · Same title"))
+                                    Text(language.text("重复 · 标题和任务详情相同", "Match · Same title and details"))
                                         .font(.caption).foregroundStyle(DeckTheme.warning)
+                                } else if row.sameTitle {
+                                    Text(language.text("同名 · 任务详情不同", "Same title · Different details"))
+                                        .font(.caption).foregroundStyle(DeckTheme.cyan)
                                 }
                             }
                         }.toggleStyle(.checkbox)

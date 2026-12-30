@@ -462,7 +462,7 @@ struct LogicCheck {
         let unsafe = try db.previewImport(JSONSerialization.data(withJSONObject: raw))
         precondition((try? unsafe.resolvingTimer(.pause)) == nil)
 
-        let recent = Date().addingTimeInterval(-90)
+        let recent = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down) - 90)
         var live = active
         live.runningSince = recent
         try db.replaceAll(tasks: [task], sessions: [], active: live, reason: "initial")
@@ -3056,13 +3056,26 @@ extension LogicCheck {
                                templateID: template, now: now, calendar: calendar)
         }
         let draft = try plan("Refund\r\nTomorrow at 3pm Review 1h\n\nReview\nOutline")
-        precondition(draft.rows.map(\.duplicate) == [true,false,true,false])
-        let review = draft.rows[1].task
+        precondition(draft.rows.map(\.duplicate) == [false,false,false,false])
+        precondition(draft.rows.map(\.sameTitle) == [true,false,true,false])
+        let schedule = try plan("Today at 9am Review\nTomorrow at 3pm Review\nToday at 9am Review")
+        precondition(schedule.rows.map(\.duplicate) == [false,false,true])
+        precondition(schedule.rows.map(\.sameTitle) == [false,true,true])
+        let different = try plan("Refund 20m\nRefund 20m #Home\nRefund 20m !1\nRefund 20m #Home")
+        precondition(different.rows.map(\.duplicate) == [true,false,false,true])
+        let reviewIDs = Set(schedule.rows.filter { !$0.duplicate }.map(\.id))
+        precondition(reviewIDs.count == 2)
+        try store.applyCapture(schedule, ids: reviewIDs)
+        precondition(store.undoCaptureCount == 2)
+        try store.undoCapture(now: now)
+        let current = try plan("Refund\r\nTomorrow at 3pm Review 1h\n\nReview\nOutline")
+        precondition(current.rows.map(\.duplicate) == [false,false,false,false])
+        let review = current.rows[1].task
         precondition(review.estimatedMinutes == 60 && review.direction == "Work" && review.dueAt != nil)
-        let ids: Set<UUID> = [review.id, draft.rows[3].id]
-        try store.applyCapture(draft, ids: ids)
+        let ids: Set<UUID> = [review.id, current.rows[3].id]
+        try store.applyCapture(current, ids: ids)
         precondition(store.undoCaptureCount == 2 && store.activeTasks.count == 4)
-        precondition((try? store.applyCapture(draft, ids: ids)) == nil)
+        precondition((try? store.applyCapture(current, ids: ids)) == nil)
         let unrelated = TaskItem(direction: "Other", title: "Other", estimatedMinutes: 10, createdAt: now)
         try db.mutateTasks(reason: "other") { $0.append(unrelated); return true }
         try store.undoCapture(now: now)

@@ -1292,7 +1292,25 @@ struct CapturePreview {
         var id: UUID { task.id }
         let task: TaskItem
         let duplicate: Bool
+        let sameTitle: Bool
     }
+
+    // Identity and creation time are generated per row. Compare the task the user will actually get.
+    private static func sameDetails(_ lhs: TaskItem, _ rhs: TaskItem) -> Bool {
+        guard !lhs.isCompleted,
+              lhs.direction == rhs.direction, lhs.notes == rhs.notes,
+              lhs.estimatedMinutes == rhs.estimatedMinutes, lhs.priority == rhs.priority,
+              lhs.dueAt == rhs.dueAt, lhs.deadlineDay == rhs.deadlineDay,
+              lhs.plannedBlocks == rhs.plannedBlocks, lhs.scheduleLocked == rhs.scheduleLocked,
+              lhs.reminderEnabled == rhs.reminderEnabled, lhs.reminderAt == rhs.reminderAt,
+              lhs.recurrence == rhs.recurrence, lhs.recurrenceInterval == rhs.recurrenceInterval,
+              lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
+              lhs.recurrenceFromCompletion == rhs.recurrenceFromCompletion else { return false }
+        return lhs.subtasks.elementsEqual(rhs.subtasks) {
+            $0.title == $1.title && $0.isCompleted == $1.isCompleted
+        }
+    }
+
     let original: TaskDatabase.ScheduleState
     let rows: [Row]
     let usesTemplate: Bool
@@ -1307,7 +1325,14 @@ struct CapturePreview {
         func key(_ title: String) -> String {
             title.trimmingCharacters(in: trim).lowercased().precomposedStringWithCanonicalMapping
         }
-        var titles = Set(state.tasks.filter { !$0.isDeleted }.map { key($0.title) })
+        var indexed = Dictionary(grouping: state.tasks.filter { !$0.isDeleted }) { key($0.title) }
+        func inspect(_ task: TaskItem) -> Row {
+            let title = key(task.title)
+            let existing = indexed[title] ?? []
+            let duplicate = existing.contains { Self.sameDetails($0, task) }
+            if !duplicate { indexed[title, default: []].append(task) }
+            return Row(task: task, duplicate: duplicate, sameTitle: !existing.isEmpty)
+        }
         if let id = templateID {
             guard let source = state.tasks.first(where: { $0.id == id && !$0.isDeleted }) else { throw Issue.changed }
             let name = text.trimmingCharacters(in: trim)
@@ -1319,7 +1344,7 @@ struct CapturePreview {
                                 notes: source.notes, estimatedMinutes: source.estimatedMinutes,
                                 priority: source.priority, createdAt: now, subtasks: steps)
             guard TaskItem.hasTitle(task.title) else { throw Issue.invalidLines }
-            rows = [Row(task: task, duplicate: titles.contains(key(task.title)))]
+            rows = [inspect(task)]
             return
         }
         let lines = text.split(whereSeparator: { $0.isNewline }).map { $0.trimmingCharacters(in: trim) }.filter { !$0.isEmpty }
@@ -1331,7 +1356,7 @@ struct CapturePreview {
                                 estimatedMinutes: item.estimatedMinutes ?? 25, priority: item.priority ?? .normal,
                                 dueAt: item.dueAt, reminderEnabled: item.reminderAt != nil, recurrence: item.recurrence,
                                 createdAt: now, deadlineDay: item.deadlineDay, reminderAt: item.reminderAt)
-            return Row(task: task, duplicate: !titles.insert(key(task.title)).inserted)
+            return inspect(task)
         }
     }
 }

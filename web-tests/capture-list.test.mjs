@@ -31,7 +31,8 @@ test('preview parses each line once, flags duplicates, skips deselected lines an
   const before=structuredClone(deck);
   const preview=previewCapture(deck,'refund\r\nTomorrow at 3pm Review 1h\n\nReview\nOutline',{now,direction:'Work'});
   assert.deepEqual(deck,before);
-  assert.deepEqual(preview.rows.map(row=>row.duplicate),[true,false,true,false]);
+  assert.deepEqual(preview.rows.map(row=>row.duplicate),[false,false,false,false]);
+  assert.deepEqual(preview.rows.map(row=>row.sameTitle),[true,false,true,false]);
   const [_,review,,outline]=ids(preview);
   assert.throws(()=>applyCapture(deck,preview,[]));
   assert.throws(()=>applyCapture(deck,preview,[review,review]));
@@ -87,5 +88,40 @@ test('one changed, completed or tracked task protects the whole capture from und
     const before=structuredClone(deck);
     assert.throws(()=>undoCapture(deck,receipt,later));
     assert.deepEqual(deck,before);
+  }
+});
+
+test('same title on different days stays selected and exact matches are optional',()=>{
+  const deck=newDeck();
+  const text='Today at 9am Review\nTomorrow at 3pm Review\nToday at 9am Review';
+  const plan=previewCapture(deck,text,{now});
+  assert.deepEqual(plan.rows.map(row=>row.duplicate),[false,false,true]);
+  assert.deepEqual(plan.rows.map(row=>row.sameTitle),[false,true,true]);
+  const receipt=applyCapture(deck,plan,plan.rows.filter(row=>!row.duplicate).map(row=>row.task.id));
+  assert.equal(receipt.length,2);
+  assert.deepEqual(previewCapture(deck,text,{now}).rows.map(row=>row.duplicate),[true,true,true]);
+  undoCapture(deck,receipt,later);
+  const again=previewCapture(deck,text,{now});
+  assert.deepEqual(again.rows.map(row=>row.duplicate),[false,false,true]);
+  assert.equal(applyCapture(deck,again,ids(again)).length,3);
+});
+
+test('matching uses parsed fields, keeping an intentional repeat of completed work',()=>{
+  const deck=newDeck();
+  const a=saveTask(deck,{title:'Refund',direction:'Work',estimatedMinutes:20},now);
+  const check=() => previewCapture(deck,'Refund 20m\nRefund 20m #Home\nRefund 20m !1\nRefund 20m #Home\nRefund 10m',
+    {now,direction:'Work'}).rows.map(row=>row.duplicate);
+  assert.deepEqual(check(),[true,false,false,true,false]);
+  toggleTask(deck,a.id,later);
+  assert.deepEqual(check(),[false,false,false,true,false]);
+  const entry='Tomorrow at 3pm Review';
+  const fields=previewCapture(deck,entry,{now}).rows[0].task;
+  const changes=[{notes:'Different'},{subtasks:['Step']},{recurrence:'weekly'},{deadlineDay:'2027-01-18'},
+    {reminderEnabled:true,reminderAt:now},{scheduleLocked:true}];
+  for (const change of changes) {
+    const existing=newDeck();
+    saveTask(existing,{...fields,...change},now);
+    const next=previewCapture(existing,entry,{now}).rows[0];
+    assert.ok(next.sameTitle && !next.duplicate);
   }
 });
