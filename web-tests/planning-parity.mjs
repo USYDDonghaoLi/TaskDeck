@@ -14,6 +14,17 @@ const raw = [
   '30m #Design !1', '  Notes   #123  name@localhost   ', 'Review @明天 #设计 1h30m',
   'Read @今天/09:00 #Désign', 'Plan @收件箱 15m', 'Review @2027-01-01/24:00',
   'Long 999999999999999999999h', 'Limit 3601m', 'Limit 3600m', 'History @1500-02-28',
+  '明天下午三点或四点开会', 'Tomorrow 3pm or 5pm review', 'Tomorrow at 6pm review for 1 hour', '明天十点开会 预计45分钟',
+  '明天下午三点开项目会议 1小时 提前15分钟提醒', '每周五下午四点写周报 30分钟', '下周三之前完成论文初稿 6小时 高优先级',
+  '明天上午九点半开会 #工作 !1', '每个工作日上午九点整理邮件', '每天中午十二点散步 30分钟',
+  '每周日下午四点半写总结', '每周六早上十点喝咖啡', '今天 明天 午饭', '每周一、周三写报告',
+  '明天凌晨两点半开会', '明天上午十点十五分联络客户 提前30分钟提醒', '明天14:30开会 2小时 提前1小时提醒',
+  'Write by next Wednesday 6 hours high priority', 'Every Friday at 4pm write report 30 minutes',
+  'Tomorrow 3pm review 1 hour remind me 15 min before', 'Day after tomorrow 14:30 plan !2', 'Daily planning 30 minutes',
+  'Today 1 hour', 'Work tomorrow 2:30am', 'Work every weekday at 12 pm', 'Every Friday and Monday plan',
+  'Tomorrow @today call', '明天 开会 1小时 30m', 'By tomorrow work @today/12:00 #QA', 'Every day 3:05 pm standup',
+  '提交 @明天/09:00 提前25分钟提醒', '下午开会 提前25分钟提醒', '每周四下午两点半核查报告', '后天零八点零五分出发',
+  'Tomorrow 3pm 🎨 review #设计 25m', 'Work next Sunday 00:00', 'Call tomorrow at 25:00', 'Call tomorrow at 2:30am',
 ];
 const entries = raw.map(value => ({raw: value, ...parseQuickEntry(value, now)}));
 assert.equal(entries[0].title, 'Draft');

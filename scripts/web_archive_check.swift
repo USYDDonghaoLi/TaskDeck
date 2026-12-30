@@ -159,8 +159,8 @@ struct WebArchiveCheck {
     private struct PlanningFixture: Decodable {
         struct Entry: Decodable {
             var raw, title: String
-            var direction, priority: String?
-            var dueAt: Date?
+            var direction, priority, deadlineDay, recurrence: String?
+            var dueAt, reminderAt: Date?
             var estimatedMinutes: Int?
             var isInbox, hasTokens: Bool
         }
@@ -201,6 +201,8 @@ struct WebArchiveCheck {
             let result = QuickEntry.parse(item.raw, now: input.now, calendar: calendar)
             guard result.title == item.title, result.direction == item.direction,
                   result.priority?.rawValue == item.priority, result.estimatedMinutes == item.estimatedMinutes,
+                  result.reminderAt == item.reminderAt, result.deadlineDay == item.deadlineDay,
+                  result.recurrence.rawValue == (item.recurrence ?? "none"),
                   result.dueAt == item.dueAt, result.isInbox == item.isInbox, result.hasTokens == item.hasTokens else {
                 preconditionFailure("Quick entry mismatch in \(zone): \(item.raw) -> \(result) vs \(item)")
             }
@@ -220,11 +222,11 @@ struct WebArchiveCheck {
             direction: "Design", title: "Check colors", notes: "Light & dark\nReview contrast",
             estimatedMinutes: 25, originalEstimatedMinutes: 60,
             priority: .important, dueAt: start.addingTimeInterval(3600),
-            reminderEnabled: true, recurrence: .weekly, createdAt: start,
+            reminderEnabled: true, recurrence: paused ? .selectedDays(5) : .weekly, createdAt: start,
             subtasks: [
                 Subtask(title: "Light", createdAt: start, completedAt: start.addingTimeInterval(90)),
                 Subtask(title: "Dark", position: 1, createdAt: start)
-            ], deadlineDay: "2027-01-20", recurrenceInterval: 3, recurrenceFromCompletion: true,
+            ], deadlineDay: "2027-01-20", recurrenceInterval: paused ? 1 : 3, recurrenceFromCompletion: true,
             reminderAt: start.addingTimeInterval(1_801),
             plannedBlocks: [ScheduledPart(startAt: start.addingTimeInterval(3600), minutes: 10),
                             ScheduledPart(startAt: start.addingTimeInterval(7200), minutes: 15)], scheduleLocked: true
@@ -279,8 +281,9 @@ struct WebArchiveCheck {
         }
         precondition(added == TaskItem(
             id: added.id, direction: "Planning", title: "Review notes",
-            estimatedMinutes: 15, priority: .urgent, dueAt: original.exportedAt, reminderEnabled: true, recurrence: .monthly,
-            createdAt: original.exportedAt, deadlineDay: "2027-02-01", recurrenceInterval: 2, recurrenceFromCompletion: true,
+            estimatedMinutes: 15, priority: .urgent, dueAt: original.exportedAt, reminderEnabled: true,
+            recurrence: original.activeFocus?.runningSince == nil ? .lastWeekday : .monthly,
+            createdAt: original.exportedAt, deadlineDay: "2027-02-01", recurrenceInterval: original.activeFocus?.runningSince == nil ? 1 : 2, recurrenceFromCompletion: true,
             reminderAt: original.exportedAt.addingTimeInterval(123),
             plannedBlocks: [ScheduledPart(startAt: original.exportedAt, minutes: 10)], scheduleLocked: true
         ), "Web-created task did not import as expected")

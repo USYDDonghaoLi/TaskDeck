@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.7.0 (Build 38) - Natural quick entry and custom repeats
+
+Quick entry recognizes local phrases such as “tomorrow at 3pm team meeting 1h” and lets you use the original line. Save up to 20 local templates and recalculate relative dates on reuse. Repeat on selected weekdays or the last Monday–Friday day of each month. The next three dates assume on-time completion and ignore holidays.
+
 ## 3.6.0 (Build 37) - Daily priorities and batch edits
 
 Pin today's priorities and start focus directly. Carry chosen items into tomorrow's priorities without changing their dates. The Mac menu bar and widget prioritize today's picks. Preview dates, direction and priority changes in batches. Active timers, split blocks and locks are protected. Carryover uses the last planned day. Budgets and widgets total each day’s parts. Deadline warnings use the last occupied second.

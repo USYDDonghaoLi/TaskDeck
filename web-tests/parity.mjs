@@ -16,8 +16,8 @@ assert.deepEqual(scheduled.plannedBlocks.map(p => p.minutes), [10,15]);
 assert.equal(scheduled.scheduleLocked, true);
 assert.equal(deck.focusSessions.at(-1).durationSeconds, 0);
 assert.equal(inbox.dueAt, null);
-assert.equal(scheduled.recurrence, 'weekly');
-assert.equal(scheduled.recurrenceInterval, 3);
+assert.equal(scheduled.recurrence, state === 'paused' ? 'days-5' : 'weekly');
+assert.equal(scheduled.recurrenceInterval, state === 'paused' ? 1 : 3);
 assert.equal(scheduled.recurrenceFromCompletion, true);
 assert.equal(scheduled.deadlineDay, '2027-01-20');
 assert.equal(inbox.deadlineDay, '2028-02-29');
@@ -60,7 +60,7 @@ saveTask(deck, {
   title: 'Review notes', direction: 'Planning', estimatedMinutes: 15, priority: 'urgent', dueAt:now,
   reminderEnabled:true, reminderAt:new Date(+now + 123_000),
   plannedBlocks:[{startAt:now,minutes:10}], scheduleLocked:true,
-  recurrence:'monthly', deadlineDay:'2027-02-01', recurrenceInterval:2, recurrenceFromCompletion:true
+  recurrence:state === 'paused' ? 'lastWeekday' : 'monthly', deadlineDay:'2027-02-01', recurrenceInterval:2, recurrenceFromCompletion:true
 }, now);
 deck.budgetMinutes = 330;
 const edited = serializeDeck(deck);

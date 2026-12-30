@@ -489,10 +489,27 @@ struct TaskComposerView: View {
         }
     }
 
+    private var repeatKind: Binding<TaskRecurrence> {
+        Binding(get: {
+            if case .selectedDays = recurrence { return .selectedDays(31) }
+            return recurrence
+        }, set: { recurrence = $0 })
+    }
+
+    private var repeatPreview: String {
+        let original = editingTask.flatMap { task -> Int? in
+            guard let date = task.dueAt, Calendar.current.isDate(date, inSameDayAs: dueAt) else { return nil }
+            return task.recurrenceAnchorDay
+        }
+        return recurrence.previewDates(start: dueAt, interval: recurrenceInterval,
+                                      fromCompletion: recurrenceFromCompletion, anchor: original)
+            .map { DayStamp.string($0) }.joined(separator: "  ·  ")
+    }
+
     @ViewBuilder
     private var repeatOptions: some View {
         HStack {
-            Picker(language.text("重复规则", "Repeat"), selection: $recurrence) {
+            Picker(language.text("重复规则", "Repeat"), selection: repeatKind) {
                 ForEach(TaskRecurrence.allCases) { item in
                     Text(item.title(in: language.current)).tag(item)
                 }
@@ -507,12 +524,29 @@ struct TaskComposerView: View {
                 .accessibilityValue(recurrence.cadence(interval: recurrenceInterval, in: language.current))
             }
         }
+        if case .selectedDays(let mask) = recurrence {
+            HStack(spacing: 5) {
+                ForEach(0..<7, id: \.self) { index in
+                    let bit = 1 << index
+                    let label = language.current == .simplifiedChinese
+                        ? ["一","二","三","四","五","六","日"][index]
+                        : ["Mo","Tu","We","Th","Fr","Sa","Su"][index]
+                    Button(label) { if mask != bit { recurrence = .selectedDays(mask ^ bit) } }
+                        .buttonStyle(.bordered)
+                        .tint(mask & bit != 0 ? DeckTheme.cyan : DeckTheme.muted)
+                        .accessibilityValue(mask & bit != 0 ? language.text("已选择", "Selected") : "")
+                }
+            }
+        }
         if recurrence != .none {
             Picker(language.text("重复起点", "Repeat from"), selection: $recurrenceFromCompletion) {
                 Text(language.text("计划日期", "Planned date")).tag(false)
                 Text(language.text("完成日期", "Completion date")).tag(true)
             }
             .pickerStyle(.segmented)
+            Text(language.text("后续三次（假定按时完成）", "Next three if completed on plan") + "  " + repeatPreview)
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(DeckTheme.cyan)
+                .fixedSize(horizontal: false, vertical: true)
             let cadence = recurrence.cadence(interval: recurrenceInterval, in: language.current)
             let hint = recurrence == .monthly
                 ? language.text("保留计划时刻。短月没有对应日期时使用月底。", "Keeps the planned time. Shorter months use the last available day.")

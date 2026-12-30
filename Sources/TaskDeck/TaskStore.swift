@@ -9,6 +9,9 @@ struct QuickEntry: Equatable, Sendable {
     var priority: TaskPriority?
     var dueAt: Date?
     var isInbox = false
+    var deadlineDay: String?
+    var recurrence: TaskRecurrence = .none
+    var reminderAt: Date?
 
     var hasTokens: Bool {
         estimatedMinutes != nil || direction != nil || priority != nil || dueAt != nil || isInbox
@@ -25,7 +28,7 @@ struct QuickEntry: Equatable, Sendable {
         .subtracting(CharacterSet(charactersIn: "\u{0085}\u{200B}"))
     private static let directionPattern = try? NSRegularExpression(pattern: #"\A#\p{L}[\p{L}\p{M}\p{Nd}_-]*\z"#)
 
-    static func parse(_ raw: String, now: Date = Date(), calendar: Calendar = .current) -> QuickEntry {
+    private static func parseTokens(_ raw: String, now: Date, calendar: Calendar) -> QuickEntry {
         let literal = QuickEntry(title: raw.trimmingCharacters(in: whitespace))
         let words = literal.title.unicodeScalars.split(whereSeparator: whitespace.contains).map { Substring($0) }
         guard words.count > 1 else { return literal }
@@ -1038,5 +1041,180 @@ struct SavedTaskView: Identifiable, Codable, Equatable {
     func canSave(in views: [SavedTaskView]) -> Bool {
         TaskItem.hasTitle(name) && name.count <= 48 &&
             !views.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+}
+
+// These phrases intentionally use the same local date validation and
+// ambiguity rules as the Web parser. The raw draft remains editable.
+extension QuickEntry {
+    private static let reminderPattern = try? NSRegularExpression(pattern: #"(?:^|\s)(?:提前\s*([0-9]{1,4})\s*(分钟|小时)\s*提醒|remind(?: me)?\s+([0-9]{1,4})\s*(minutes?|mins?|hours?|hrs?)\s+before)(?=\s|$)"#, options: .caseInsensitive)
+    private static let chineseDay = try? NSRegularExpression(pattern: #"(?:^|\s)(今天|明天|后天|(?:本|这|下|每)周[一二三四五六日天]|每天|每个?工作日)(之前|前|截止)?(?:\s*(早上|上午|下午|晚上|中午|凌晨)?\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})(?:点(半|(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})分)?|[:：]([0-9]{2})))?"#, options: .caseInsensitive)
+    private static let englishDay = try? NSRegularExpression(pattern: #"(?:^|\s)(?:(by|before)\s+)?(today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))(?:\s+(?:at\s+)?([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)|\s+(?:at\s+)?([0-9]{1,2}):([0-9]{2}))?(?=\s|$)"#, options: .caseInsensitive)
+    private static let invalidTail = try? NSRegularExpression(pattern: #"^(?:早上|上午|下午|晚上|中午|凌晨|今天|明天|后天|(?:本|这|下|每)周|[、，,至和-](?:周|[一二三四五六日天])|[0-9]+[:：点]|[零〇一二两三四五六七八九十]+点|[:：]|(?:或|和|至|到|[-~])(?:今天|明天|后天|上午|下午|中午|晚上|凌晨|[0-9零一二两三四五六七八九十])|(?:at|or|and|to)\s+(?:at\s+)?[0-9]|[0-9]+\s*(?:am|pm)\b|(?:and|or|to)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))"#, options: .caseInsensitive)
+    private static let estimatePattern = try? NSRegularExpression(pattern: #"(?:^|\s)(?:预计|用时|for\s+)?([0-9]{1,4})\s*(分钟|小时|hours?|hrs?|minutes?|mins?)(?=\s|$)"#, options: .caseInsensitive)
+    private static let priorityPattern = try? NSRegularExpression(pattern: #"(?:^|\s)(高优先级|紧急|普通优先级|high priority|urgent|normal priority)(?=\s|$)"#, options: .caseInsensitive)
+
+    private struct Phrase {
+        let parts: [String?]
+        let tail: String
+        subscript(index: Int) -> String? { parts[index]?.lowercased() }
+    }
+
+    private static func quickNumber(_ raw: String) -> Int {
+        if let value = Int(raw) { return value }
+        let input = raw.replacingOccurrences(of: "两", with: "二").replacingOccurrences(of: "〇", with: "零")
+        let digits = Array("零一二三四五六七八九")
+        func digit(_ text: Substring) -> Int? {
+            guard text.count == 1, let first = text.first else { return nil }
+            return digits.firstIndex(of: first)
+        }
+        if let value = digit(input[...]) { return value }
+        if input.first == "零", let value = digit(input.dropFirst()), value > 0 { return value }
+        let parts = input.split(separator: "十", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return -1 }
+        let tens = parts[0].isEmpty ? 1 : digit(parts[0]) ?? -1
+        let units = parts[1].isEmpty ? 0 : digit(parts[1]) ?? -1
+        guard tens > 0, units > 0 || parts[1].isEmpty else { return -1 }
+        return tens * 10 + units
+    }
+
+    private static func applyDay(_ day: Phrase, chinese: Bool, now: Date, calendar: Calendar, entry: inout QuickEntry) -> Bool {
+        let phrase = (chinese ? day[1] : day[2]) ?? ""
+        let deadline = (chinese ? day[2] : day[1]) != nil
+        let period = chinese ? day[3] : day[5]
+        let hourText = chinese ? day[4] : (day[3] ?? day[6])
+        let minuteText = chinese ? (day[5]?.replacingOccurrences(of: "分", with: "") ?? day[6]) : (day[4] ?? day[7])
+        var hour = hourText.map(quickNumber) ?? 9
+        let minute = minuteText == "半" ? 30 : minuteText.map(quickNumber) ?? 0
+        if let period {
+            guard (1...12).contains(hour) else { return false }
+            switch period {
+            case "下午", "晚上", "pm": hour = hour % 12 + 12
+            case "中午": if hour < 11 { hour += 12 }
+            default: hour %= 12
+            }
+        }
+        guard (0...23).contains(hour), (0...59).contains(minute) else { return false }
+        var offset = 0
+        switch phrase {
+        case "今天", "today": break
+        case "明天", "tomorrow": offset = 1
+        case "后天", "day after tomorrow": offset = 2
+        case "每天", "every day": entry.recurrence = .daily
+        case "每工作日", "每个工作日", "every weekday": entry.recurrence = .weekdays
+        default:
+            let names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+            let weekday = phrase.suffix(1).replacingOccurrences(of: "天", with: "日")
+            let index = chinese ? "一二三四五六日".map(String.init).firstIndex(of: weekday)
+                : names.firstIndex(of: String(phrase.split(separator: " ").last ?? ""))
+            guard let index else { return false }
+            offset = index - (calendar.component(.weekday, from: now) + 5) % 7
+            if phrase.hasPrefix("下") || phrase.hasPrefix("next ") { offset += 7 }
+            if phrase.hasPrefix("每") || phrase.hasPrefix("every ") {
+                entry.recurrence = .weekly
+                if offset < 0 { offset += 7 }
+            }
+        }
+        guard !deadline || (entry.recurrence == .none && hourText == nil) else { return false }
+        for _ in 0..<4 {
+            guard let target = calendar.date(byAdding: .day, value: offset, to: now) else { return false }
+            if entry.recurrence == .weekdays && [1, 7].contains(calendar.component(.weekday, from: target)) {
+                offset += 1
+                continue
+            }
+            let key = DayStamp.string(target, calendar: calendar)
+            if deadline {
+                guard DayStamp.isValid(key) else { return false }
+                entry.deadlineDay = key
+                if entry.dueAt == nil { entry.isInbox = true }
+                return true
+            }
+            let token = "@" + key + String(format: "/%02d:%02d", hour, minute)
+            guard case let .date(dueAt) = parseSchedule(token[...], now: now, timeZone: calendar.timeZone) else { return false }
+            if entry.recurrence == .none || dueAt > now {
+                entry.dueAt = dueAt
+                return true
+            }
+            offset += entry.recurrence == .weekly ? 7 : 1
+        }
+        return false
+    }
+
+    static func parse(_ raw: String, now: Date = Date(), calendar: Calendar = .current) -> QuickEntry {
+        let literal = QuickEntry(title: raw.trimmingCharacters(in: whitespace))
+        let local = DayStamp.gregorian(calendar.timeZone)
+        guard !literal.title.isEmpty, literal.title.utf16.count <= 1024 else {
+            return parseTokens(raw, now: now, calendar: local)
+        }
+        var remainder = literal.title
+        var ambiguous = false
+        func take(_ pattern: NSRegularExpression?) -> Phrase? {
+            let text = remainder as NSString
+            let matches = pattern?.matches(in: remainder, range: NSRange(location: 0, length: text.length)) ?? []
+            if matches.count > 1 { ambiguous = true }
+            guard matches.count == 1, let match = matches.first else { return nil }
+            let parts = (0..<match.numberOfRanges).map { index -> String? in
+                let range = match.range(at: index)
+                return range.location == NSNotFound ? nil : text.substring(with: range)
+            }
+            let tail = text.substring(from: NSMaxRange(match.range)).trimmingCharacters(in: whitespace)
+            remainder = text.replacingCharacters(in: match.range, with: " ")
+            return Phrase(parts: parts, tail: tail)
+        }
+        let reminder = take(reminderPattern)
+        let zh = take(chineseDay)
+        let en = take(englishDay)
+        let estimate = take(estimatePattern)
+        let priority = take(priorityPattern)
+        guard !ambiguous, zh == nil || en == nil else { return literal }
+        guard reminder != nil || zh != nil || en != nil || estimate != nil || priority != nil else {
+            return parseTokens(raw, now: now, calendar: local)
+        }
+        let words = remainder.unicodeScalars.split(whereSeparator: whitespace.contains).map { String($0) }
+        let tokens = words.map { parseTokens("x " + $0, now: now, calendar: local) }
+        guard !tokens.allSatisfy(\.hasTokens) else { return literal }
+        var entry = parseTokens(words.joined(separator: " "), now: now, calendar: local)
+        func duration(_ amount: String?, _ unit: String?) -> Int? {
+            guard let amount, let quantity = Int(amount), let unit else { return nil }
+            let minutes = quantity * (unit == "小时" || unit.hasPrefix("h") ? 60 : 1)
+            return (1...TaskItem.maximumEstimatedMinutes).contains(minutes) ? minutes : nil
+        }
+        if let day = zh ?? en {
+            guard invalidTail?.firstMatch(in: day.tail, range: NSRange(day.tail.startIndex..., in: day.tail)) == nil,
+                  applyDay(day, chinese: zh != nil, now: now, calendar: local, entry: &entry),
+                  entry.deadlineDay != nil || !tokens.contains(where: { $0.dueAt != nil || $0.isInbox }) else { return literal }
+        }
+        if let estimate {
+            guard !tokens.contains(where: { $0.estimatedMinutes != nil }),
+                  let minutes = duration(estimate[1], estimate[2]) else { return literal }
+            entry.estimatedMinutes = minutes
+        }
+        if let priority {
+            guard !tokens.contains(where: { $0.priority != nil }) else { return literal }
+            switch priority[1] {
+            case "高优先级", "high priority": entry.priority = .important
+            case "紧急", "urgent": entry.priority = .urgent
+            default: entry.priority = .normal
+            }
+        }
+        if let reminder {
+            guard let plan = entry.dueAt,
+                  let lead = duration(reminder[1] ?? reminder[3], reminder[2] ?? reminder[4]) else { return literal }
+            let stamp = plan.addingTimeInterval(-Double(lead * 60))
+            guard DayStamp.supportsReminder(stamp) else { return literal }
+            entry.reminderAt = stamp
+        }
+        return entry
+    }
+
+    static func templates(_ lines: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for line in lines where line.utf16.count <= 1024 {
+            let text = line.trimmingCharacters(in: whitespace)
+            if !text.isEmpty && seen.insert(text).inserted { result.append(text) }
+            if result.count == 20 { break }
+        }
+        return result
     }
 }

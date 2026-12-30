@@ -4,7 +4,7 @@ import {
   budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord, deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, inputInstant, reminderQueue,
-  parseQuickEntry, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
+  parseQuickEntry, quickTemplates, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
 const day = '2026-03-06';
@@ -907,4 +907,59 @@ test('invalid or ambiguous imports and edits do not replace valid data', () => {
   assert.throws(() => saveTask(deck, {id: task.id, estimatedMinutes: 0}));
   assert.throws(() => saveTask(deck, {title: 'Other', subtasks: task.subtasks}));
   assert.deepEqual(deck, parseDeck(encoded));
+});
+
+test('bilingual capture separates plans, reminders and deadlines and persists the preview', () => {
+  const now = at('12:00');
+  const parse = raw => parseQuickEntry(raw, now);
+  const meeting = parse('明天下午三点开项目会议 1小时 提前15分钟提醒');
+  assert.equal(meeting.title, '开项目会议');
+  assert.equal(meeting.estimatedMinutes, 60);
+  assert.equal(meeting.dueAt, iso('2026-03-07T15:00'));
+  assert.equal(meeting.reminderAt, iso('2026-03-07T14:45'));
+  assert.deepEqual(parse('Tomorrow at 3pm Project meeting 1 hour remind me 15 minutes before'),
+    {...meeting, title:'Project meeting'});
+  const report = parse('每周五下午四点写周报 30分钟');
+  assert.equal(report.title, '写周报');
+  assert.equal(report.recurrence, 'weekly');
+  assert.equal(report.dueAt, iso('2026-03-06T16:00'));
+  assert.deepEqual(parse('Write report every Friday at 4 pm 30 minutes'), {...report, title:'Write report'});
+  assert.equal(parseQuickEntry('每周五下午四点写周报', at('16:00')).dueAt, iso('2026-03-13T16:00'));
+  const deadline = parse('下周三之前完成论文初稿 6小时 高优先级');
+  assert.deepEqual(deadline, {title:'完成论文初稿', estimatedMinutes:360, direction:null, priority:'important',
+    dueAt:null, isInbox:true, deadlineDay:'2026-03-11', hasTokens:true});
+  assert.deepEqual(parse('Draft paper by next Wednesday 6 hours high priority'), {...deadline, title:'Draft paper'});
+  const deck = newDeck();
+  for (const draft of [meeting, report, deadline]) saveTask(deck, {...draft, direction:draft.direction ?? '', reminderEnabled:!!draft.reminderAt}, now);
+  const saved = parseDeck(serializeDeck(deck));
+  assert.equal(saved.tasks.find(row => row.title === meeting.title).reminderAt, meeting.reminderAt);
+  assert.equal(saved.tasks.find(row => row.title === report.title).recurrence, 'weekly');
+  assert.equal(saved.tasks.find(row => row.title === deadline.title).deadlineDay, deadline.deadlineDay);
+  assert.equal(parse('每个工作日上午九点半整理邮件').dueAt, iso('2026-03-09T09:30'));
+  const hybrid = parse('核对数据 @明天/09:15 #设计 !2 提前20分钟提醒');
+  assert.equal(hybrid.reminderAt, iso('2026-03-07T08:55'));
+  assert.equal(hybrid.title, '核对数据');
+  assert.equal(hybrid.direction, '设计');
+  assert.equal(hybrid.priority, 'important');
+});
+
+test('natural entry rejects conflicting and invalid phrases without consuming title fragments', () => {
+  for (const raw of ['明天下午三点或四点开会', 'Tomorrow 3pm or 5pm review', '明天下午十三点开会', '明天 @today 开会', '明天10点写作 1小时 30m', '明天 开会 1小时 30分钟',
+    '每周五下午四点 30分钟', 'Work 2 hours 30m', 'Today tomorrow call', 'Every Friday and Monday plan',
+    '每周一、周三写报告', 'Write high priority !1', 'Tomorrow at 25:30 run', 'Tomorrow 3pm 1 hour',
+    'Write remind me 10 minutes before', '明天09:80开会', '明天下午四点开会 提前0分钟提醒']) {
+    const entry = parseQuickEntry(raw, at('12:00'));
+    assert.equal(entry.title, raw);
+    assert.equal(entry.hasTokens, false);
+  }
+});
+
+test('template lines are bounded, deduplicated and evaluated against the current day on reuse', () => {
+  const templates = quickTemplates(['  ', null, '  明天开会 ', '明天开会', 'a'.repeat(1025)]);
+  assert.deepEqual(templates, ['明天开会']);
+  assert.deepEqual(quickTemplates('damaged'), []);
+  assert.equal(quickTemplates(Array.from({length:30}, (_, i) => 'Line ' + i)).length, 20);
+  const task = day => parseQuickEntry(templates[0], new Date(day + 'T12:00')).dueAt;
+  assert.equal(task('2026-03-06'), iso('2026-03-07T09:00'));
+  assert.equal(task('2026-03-07'), iso('2026-03-08T09:00'));
 });

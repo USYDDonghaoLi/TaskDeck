@@ -141,12 +141,43 @@ enum DayStamp {
     }
 }
 
-enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
+enum TaskRecurrence: RawRepresentable, Hashable, Codable, CaseIterable, Identifiable, Sendable {
     case none
     case daily
     case weekdays
     case weekly
     case monthly
+    case selectedDays(Int)
+    case lastWeekday
+
+    static let allCases: [Self] = [.none, .daily, .weekdays, .weekly, .monthly, .selectedDays(31), .lastWeekday]
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "none": self = .none
+        case "daily": self = .daily
+        case "weekdays": self = .weekdays
+        case "weekly": self = .weekly
+        case "monthly": self = .monthly
+        case "lastWeekday": self = .lastWeekday
+        default:
+            guard rawValue.hasPrefix("days-"), let mask = Int(rawValue.dropFirst(5)),
+                  (1...127).contains(mask), rawValue == "days-\(mask)" else { return nil }
+            self = .selectedDays(mask)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .none: return "none"
+        case .daily: return "daily"
+        case .weekdays: return "weekdays"
+        case .weekly: return "weekly"
+        case .monthly: return "monthly"
+        case .lastWeekday: return "lastWeekday"
+        case .selectedDays(let mask): return "days-\(mask)"
+        }
+    }
 
     var id: String { rawValue }
 
@@ -161,11 +192,40 @@ enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
         case .weekdays: return language == .simplifiedChinese ? "工作日" : "Weekdays"
         case .weekly: return language == .simplifiedChinese ? "每周" : "Weekly"
         case .monthly: return language == .simplifiedChinese ? "每月" : "Monthly"
+        case .selectedDays: return language == .simplifiedChinese ? "指定星期" : "Selected days"
+        case .lastWeekday: return language == .simplifiedChinese ? "每月最后工作日" : "Last weekday"
         }
     }
 
     var symbol: String { self == .none ? "arrow.right" : "repeat" }
-    var supportsInterval: Bool { self != .none && self != .weekdays }
+    var supportsInterval: Bool { self == .daily || self == .weekly || self == .monthly }
+
+    private func matches(_ day: Date, in calendar: Calendar) -> Bool {
+        let weekday = calendar.component(.weekday, from: day)
+        switch self {
+        case .weekdays: return (2...6).contains(weekday)
+        case .selectedDays(let mask): return mask & (1 << ((weekday + 5) % 7)) != 0
+        case .lastWeekday:
+            guard (2...6).contains(weekday), let days = calendar.range(of: .day, in: .month, for: day) else { return false }
+            let left = days.count - calendar.component(.day, from: day)
+            return left == 0 || weekday == 6 && left <= 2
+        default: return true
+        }
+    }
+
+    func previewDates(start: Date, interval: Int, fromCompletion: Bool, anchor: Int? = nil,
+                      calendar: Calendar = .current) -> [Date] {
+        var cursor = start
+        var result: [Date] = []
+        let original = anchor ?? DayStamp.gregorian(calendar.timeZone).component(.day, from: start)
+        for _ in 0..<3 {
+            guard let next = nextDate(after: cursor, completedAt: cursor, calendar: calendar, interval: interval,
+                                      fromCompletion: fromCompletion, anchorDay: original) else { break }
+            result.append(next)
+            cursor = next
+        }
+        return result
+    }
 
     /// Compute each candidate from the same anchor. A missed February must
     /// not permanently shorten a January 31 schedule while catching up.
@@ -182,7 +242,7 @@ enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
               let end = DayStamp.civilDay(completedAt, calendar: local) else { return nil }
         let clock = local.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
         let unit: Calendar.Component = self == .monthly ? .month : .day
-        let stride = self == .weekdays ? 1 : interval * (self == .weekly ? 7 : 1)
+        let stride = supportsInterval ? interval * (self == .weekly ? 7 : 1) : 1
         let elapsed = civil.dateComponents([unit], from: anchor, to: end).value(for: unit) ?? 0
         var step = max(1, elapsed / stride) * stride
         while let day = civil.date(byAdding: unit, value: step, to: anchor) {
@@ -198,8 +258,7 @@ enum TaskRecurrence: String, Codable, CaseIterable, Identifiable, Sendable {
             guard let next = local.date(from: candidate),
                   local.component(.year, from: next) <= 9999,
                   civil.component(.year, from: next) <= 9999 else { return nil }
-            let weekday = local.component(.weekday, from: next)
-            if next > completedAt && (self != .weekdays || (2...6).contains(weekday)) { return next }
+            if next > completedAt && matches(next, in: local) { return next }
             step += stride
         }
         return nil

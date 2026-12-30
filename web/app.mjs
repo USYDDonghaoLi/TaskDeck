@@ -1,4 +1,4 @@
-import {newDeck, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
@@ -8,7 +8,7 @@ import {newDeck, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTa
   effectiveReminderAt, reminderQueue, inputInstant,
   visibleStart, displayMinutes, deadlineReference,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
-  parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
+  parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
 readLanguage();
@@ -864,23 +864,30 @@ $('#focus').onchange=async e=>{
 };
 const quickField = $('#quick input');
 let literalTitle = false, composing = false;
+let quickReference = new Date();
 
 // Preview and save resolve missing fields against the same list context.
 function quickDraft() {
-  const parsed = parseQuickEntry(quickField.value);
+  const parsed = parseQuickEntry(quickField.value, quickReference);
   const values = literalTitle ? {} : parsed;
   const task = {
     title: values.title ?? quickField.value.trim(),
     direction: values.direction ?? direction,
     dueAt: values.isInbox ? null : values.dueAt ?? targetDay(),
     estimatedMinutes: values.estimatedMinutes ?? 25,
-    priority: values.priority ?? 'normal'
+    priority: values.priority ?? 'normal',
+    deadlineDay: values.deadlineDay ?? null,
+    recurrence: values.recurrence ?? 'none',
+    reminderAt: values.reminderAt ?? null,
+    reminderEnabled: Boolean(values.reminderAt)
   };
   const schedule = task.dueAt ? dayKey(task.dueAt) + ' ' + time(task.dueAt) : ui('Inbox');
   return {task, schedule, hasTokens: parsed.hasTokens};
 }
 
 function renderQuickPreview() {
+  // A weekly occurrence must not roll forward between preview and Enter.
+  quickReference = new Date();
   if (!quickField.value.trim()) literalTitle = false;
   const {task, schedule, hasTokens} = quickDraft();
   $('#quickHint').hidden = hasTokens;
@@ -889,11 +896,15 @@ function renderQuickPreview() {
   if (!hasTokens) return;
   $('#quickSummary strong').textContent = task.title;
   $('#quickSummary span').textContent = [
-    schedule, minutes(task.estimatedMinutes), task.direction || ui('Uncategorized'), ui(task.priority)
-  ].join(' · ');
+    schedule, minutes(task.estimatedMinutes), task.direction || ui('Uncategorized'), ui(task.priority),
+    task.recurrence !== 'none' && ui(task.recurrence[0].toUpperCase() + task.recurrence.slice(1)),
+    task.deadlineDay && ui('Deadline') + ' ' + task.deadlineDay,
+    task.reminderAt && ui('Reminder') + ' ' + dayKey(task.reminderAt) + ' ' + time(task.reminderAt)
+  ].filter(Boolean).join(' · ');
   $('#quickToggle').textContent = literalTitle ? ui('Use detected fields') : ui('Use as typed');
 }
 
+$('#quickTemplates').onclick = quickTemplateDialog;
 quickField.addEventListener('compositionstart', () => { composing = true; });
 quickField.addEventListener('compositionend', () => { composing = false; renderQuickPreview(); });
 quickField.onkeydown = event => {
@@ -1031,7 +1042,7 @@ function editor(t) {
     <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${ui(name)}</button>`).join('')}</div>
     <div class="pair">
       <label>${ui('Priority')}<select name="priority">${choices(['normal','important','urgent'],t?.priority)}</select></label>
-      <label>${ui('Repeat')}<select name="recurrence">${choices(['none','daily','weekdays','weekly','monthly'],t?.recurrence)}</select></label>
+      <label>${ui('Repeat')}<select name="recurrence">${choices(['none','daily','weekdays','weekly','monthly'],t?.recurrence)}${option('selectedDays',tr('Selected days','指定星期'),repeatMask(t?.recurrence) ? 'selectedDays' : '')}${option('lastWeekday',tr('Last weekday of month','每月最后工作日'),t?.recurrence)}</select></label>
     </div>
     <div class="pair" data-repeat-options hidden>
       <label><span data-interval-label>${ui('Interval')}</span>
@@ -1042,6 +1053,8 @@ function editor(t) {
         <option value="completion" ${t?.recurrenceFromCompletion ? 'selected' : ''}>${ui('Completion date')}</option>
       </select></label>
     </div>
+    <div data-repeat-days hidden>${tr('Mo Tu We Th Fr Sa Su','一 二 三 四 五 六 日').split(' ').map((name,i) => `<label class="inline"><input type="checkbox" name="weekday" value="${1<<i}" ${(repeatMask(t?.recurrence)||31)&(1<<i)?'checked':''}>${name}</label>`).join('')}</div>
+    <p data-repeat-preview aria-live="polite" hidden></p>
     <div class="reminderFields">
       <label>${ui('Reminder')}<select name="reminderMode">
         ${option('off', ui('Off'), reminderMode)}
@@ -1079,7 +1092,7 @@ function editor(t) {
       estimatedMinutes: Number(data.get('estimatedMinutes')), priority: data.get('priority'), dueAt,
       deadlineDay: data.get('deadlineDay') || null, reminderEnabled: data.get('reminderMode') !== 'off',
       reminderAt: data.get('reminderMode') === 'custom' ? customReminder(data.get('reminderAt')) : null,
-      recurrence: data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
+      recurrence: data.get('recurrence') === 'selectedDays' ? 'days-' + selectedMask() : data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
       recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks
     }, now);
     if (data.has('keepSample')) keepSample(copy, t.id);
@@ -1111,6 +1124,9 @@ function editor(t) {
       warning.textContent = ui(e.message);
     }
   }
+  const dayBox = form.querySelector('[data-repeat-days]');
+  const nextLabel = form.querySelector('[data-repeat-preview]');
+  const selectedMask = () => [...dayBox.querySelectorAll('input:checked')].reduce((mask,item)=>mask | Number(item.value),0);
   function syncSchedule() {
     for (const field of [fields.time, fields.recurrence]) field.disabled = !fields.day.value;
     syncReminder();
@@ -1119,6 +1135,21 @@ function editor(t) {
     form.querySelector('[data-repeat-options]').hidden = repeat === 'none';
     fields.recurrenceFromCompletion.disabled = repeat === 'none';
     fields.recurrenceInterval.disabled = !unit;
+    dayBox.hidden = repeat !== 'selectedDays';
+    nextLabel.hidden = repeat === 'none';
+    fields.recurrence.setCustomValidity(repeat === 'selectedDays' && !selectedMask()
+      ? tr('Choose at least one day.', '至少选择一天。') : '');
+    if (!nextLabel.hidden) {
+      try {
+        const days = repeatPreview({dueAt:new Date(fields.day.value+'T'+fields.time.value),
+          recurrence:repeat === 'selectedDays' ? 'days-'+selectedMask() : repeat,
+          recurrenceInterval:unit ? Number(fields.recurrenceInterval.value) : 1,
+          recurrenceFromCompletion:fields.recurrenceFromCompletion.value === 'completion',
+          recurrenceAnchorDay:repeat === 'monthly' && fields.recurrenceFromCompletion.value !== 'completion'
+            && initial && dayKey(initial) === fields.day.value ? t?.recurrenceAnchorDay : undefined});
+        nextLabel.textContent = tr('Next three if completed on plan', '后续三次（假定按时完成）') + ' · ' + days.join('  ·  ');
+      } catch { nextLabel.textContent = fields.recurrence.validationMessage || tr('Check the repeat settings.', '请检查重复设置。'); }
+    }
     fields.recurrenceInterval.closest('label').hidden = !unit;
     if (unit) form.querySelector('[data-interval-label]').textContent = ui('Interval ({0})', unit);
     form.querySelector('[data-deadline-warning]').textContent = t?.completedAt ? ''
@@ -1135,7 +1166,9 @@ function editor(t) {
   fields.reminderMode.addEventListener('change', syncReminder);
   fields.reminderAt.addEventListener('input', syncReminder);
   fields.deadlineDay.addEventListener('input', syncSchedule);
-  fields.recurrence.addEventListener('change', syncSchedule);
+  for (const control of [fields.recurrence,fields.recurrenceFromCompletion,fields.recurrenceInterval,fields.time,dayBox]) {
+    control.addEventListener('change', syncSchedule);
+  }
   form.addEventListener('click', event => {
     const control = event.target.closest('[data-schedule], [data-add-step], [data-remove-step]');
     if (!control) return;
@@ -2663,4 +2696,58 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
     }
   });
   draw();
+}
+
+// Templates are optional, device-local raw text. Reopening a template always
+// recalculates relative dates and shows a draft, never a committed task.
+function quickTemplateDialog() {
+  const key = 'taskdeck.quickTemplates.v1';
+  const draft = quickTemplates([quickField.value])[0];
+  let previous, lines = [], writable = true;
+  try {
+    previous = localStorage.getItem(key);
+    const savedLines = previous === null ? [] : JSON.parse(previous);
+    writable = Array.isArray(savedLines) && savedLines.length <= 20 && savedLines.every(line => typeof line === 'string');
+    lines = quickTemplates(savedLines);
+  } catch { writable = false; }
+  const examples = [
+    tr('Every Friday at 4pm write report 30 minutes', '每周五下午四点写周报 30分钟'),
+    tr('By next Wednesday draft paper 6 hours high priority', '下周三之前完成论文初稿 6小时 高优先级'),
+    tr('Draft @tomorrow/14:30 30m #Design !1', '撰写初稿 @明天/14:30 30m #设计 !1')
+  ];
+  const all = [...lines, ...examples];
+  const button = (line, index) => `<button class="secondary" type="button" data-template="${index}">${esc(line)}</button>`;
+  const form = dialog(ui('Quick templates'), `
+    <p>${tr('Choose a line to replace the quick draft. Relative dates are recalculated. Keep up to 20 templates in this browser.', '选择模板可替换快速添加草稿，并重新计算相对日期。此浏览器最多保存 20 条模板。')}</p>
+    <button id="saveTemplate" class="primary" type="button" ${!writable || !draft || lines.includes(draft) || lines.length >= 20 ? 'disabled' : ''}>
+      ${tr('Save current line as template', '将当前原文存为模板')}</button>
+    ${lines.map((line, index) => `<div class="templateRow">${button(line, index)}
+      <button type="button" class="small" data-remove-template="${index}">${ui('Delete')}</button></div>`).join('')}
+    <div class="sectionTitle">${tr('Try an example', '试用示例')}</div>
+    ${examples.map((line, index) => button(line, lines.length + index)).join('')}`);
+  if (!writable) error(tr('Template storage is unavailable. Your tasks are unaffected.', '模板存储不可用，已有任务不受影响。'));
+  function persist(next) {
+    try {
+      if (!writable || localStorage.getItem(key) !== previous) {
+        error(tr('Templates changed elsewhere. Reopen this list to refresh.', '其他页面已修改模板，请重新打开此列表。'));
+        return;
+      }
+      localStorage.setItem(key, JSON.stringify(quickTemplates(next)));
+      quickTemplateDialog();
+    } catch { error(tr('Could not save templates in this browser.', '无法在此浏览器保存模板。')); }
+  }
+  $('#saveTemplate').onclick = () => persist([draft, ...lines]);
+  form.querySelectorAll('[data-template]').forEach(control => {
+    control.onclick = () => {
+      quickField.value = all[Number(control.dataset.template)];
+      literalTitle = false;
+      renderQuickPreview();
+      modal.close();
+      quickField.focus({preventScroll:true});
+    };
+  });
+  form.querySelectorAll('[data-remove-template]').forEach(control => {
+    control.disabled = !writable;
+    control.onclick = () => persist(lines.filter((_, index) => index !== Number(control.dataset.removeTemplate)));
+  });
 }

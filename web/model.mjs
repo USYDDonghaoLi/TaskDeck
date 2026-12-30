@@ -1,6 +1,11 @@
 // TaskDeck v5. Dates on disk use the whole-second ISO format read by Swift JSONDecoder.
 const priorities = ['normal', 'important', 'urgent'];
-const repeats = ['none', 'daily', 'weekdays', 'weekly', 'monthly'];
+const repeats = ['none', 'daily', 'weekdays', 'weekly', 'monthly', 'lastWeekday'];
+export function repeatMask(rule) {
+  if (typeof rule !== 'string' || !/^days-[1-9]\d{0,2}$/.test(rule)) return 0;
+  const mask = Number(rule.slice(5));
+  return mask <= 127 ? mask : 0;
+}
 // The native session store uses a signed 32-bit integer for elapsed seconds.
 const maxFocusSeconds = 2147483647;
 const validEstimate = value => Number.isInteger(value) && value >= 1 && value <= 3600;
@@ -103,7 +108,7 @@ function quickToken(word, now) {
   return null;
 }
 
-export function parseQuickEntry(raw, now = new Date()) {
+function parseQuickTokens(raw, now) {
   const entry = {title: raw.trim(), estimatedMinutes: null, direction: null, priority: null,
     dueAt: null, isInbox: false, hasTokens: false};
   const words = entry.title.split(/\s+/);
@@ -231,7 +236,7 @@ function readTask(fields, now, previous) {
   check(validEstimate(estimatedMinutes), 'Estimate must be between 1 and 3600 minutes.');
   const originalEstimatedMinutes = validEstimate(input.originalEstimatedMinutes)
     ? input.originalEstimatedMinutes : estimatedMinutes;
-  check(priorities.includes(priority) && repeats.includes(recurrence), 'Invalid priority or recurrence.');
+  check(priorities.includes(priority) && (repeats.includes(recurrence) || repeatMask(recurrence) !== 0), 'Invalid priority or recurrence.');
   check(input.reminderEnabled == null || typeof input.reminderEnabled === 'boolean', 'Invalid reminder.');
   const oldSteps = new Map(previous?.subtasks.map(step => [step.id, step]));
   const subtasks = list(input.subtasks ?? []).map((item, position) => {
@@ -247,7 +252,7 @@ function readTask(fields, now, previous) {
     estimatedMinutes, originalEstimatedMinutes, priority, dueAt, deadlineDay, recurrence,
     ...(anchorDay != null ? {recurrenceAnchorDay: anchorDay} : {}),
     ...readSchedule(input, previous, dueAt, estimatedMinutes),
-    recurrenceInterval: recurrence === 'none' || recurrence === 'weekdays' ? 1 : interval,
+    recurrenceInterval: ['daily','weekly','monthly'].includes(recurrence) ? interval : 1,
     recurrenceFromCompletion: recurrence !== 'none' && fromCompletion,
     reminderEnabled: !!(input.reminderEnabled && (dueAt || reminderAt)),
     reminderAt: input.reminderEnabled ? reminderAt : null,
@@ -690,6 +695,13 @@ function nextOccurrence(task, now, skipping = false) {
       'The next plan is outside the supported range.');
     if (candidate <= now) continue;
     if (task.recurrence === 'weekdays' && [0, 6].includes(candidate.getDay())) continue;
+    const mask = repeatMask(task.recurrence);
+    if (mask && !(mask & (1 << ((candidate.getDay() + 6) % 7)))) continue;
+    if (task.recurrence === 'lastWeekday') {
+      const nextWork = new Date(candidate);
+      nextWork.setDate(candidate.getDate() + (candidate.getDay() === 5 ? 3 : 1));
+      if ([0,6].includes(candidate.getDay()) || nextWork.getMonth() === candidate.getMonth()) continue;
+    }
     const shift = calendarStamp(candidate) - calendarStamp(origin);
     let deadlineDay = null;
     if (task.deadlineDay) {
@@ -707,6 +719,17 @@ function nextOccurrence(task, now, skipping = false) {
     return {dueAt: iso(candidate), deadlineDay, reminderAt,
       ...(monthly && !task.recurrenceFromCompletion ? {recurrenceAnchorDay: task.recurrenceAnchorDay ?? origin.getDate()} : {})};
   }
+}
+
+export function repeatPreview(fields) {
+  if (!fields.dueAt || fields.recurrence === 'none') return [];
+  const task = readTask({...fields,title:'Preview'}, new Date());
+  const result = [];
+  for (let i = 0; i < 3; i++) {
+    Object.assign(task, nextOccurrence(task, date(task.dueAt)));
+    result.push(dayKey(task.dueAt));
+  }
+  return result;
 }
 
 function findTask(deck, id) {
@@ -1444,4 +1467,122 @@ export function dailyReview(deck, daily, now = new Date()) {
   const finished = new Set(done.map(row => row.id));
   const other = [...focus.keys()].filter(id => !finished.has(id)).map(detail).sort((a,b) => b.actual - a.actual);
   return {day, top, open, overdue, pastDeadline, deadlines, planned, plan: budget(deck, now), tomorrowIDs, done, other, seconds};
+}
+
+// Natural phrases use the same local calendar validation as explicit @ tokens.
+// Leave uncertain lines intact instead of silently selecting one interpretation.
+function quickNumber(raw) {
+  if (/^[0-9]+$/.test(raw)) return Number(raw);
+  const value = raw.replaceAll('两', '二').replaceAll('〇', '零');
+  const digit = char => '零一二三四五六七八九'.indexOf(char);
+  if (value.length === 1 && value !== '十') return digit(value);
+  if (/^零[一二三四五六七八九]$/.test(value)) return digit(value[1]);
+  const parts = /^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/.exec(value);
+  return parts ? (parts[1] ? digit(parts[1]) : 1) * 10 + digit(parts[2]) : -1;
+}
+
+function phraseSchedule(zh, en, now) {
+  const day = zh ? zh[1] : en[2].toLowerCase();
+  const deadline = Boolean(zh ? zh[2] : en[1]);
+  const period = zh ? zh[3] : en[5]?.toLowerCase();
+  const hourText = zh ? zh[4] : en[3] ?? en[6];
+  const minuteText = zh ? zh[5]?.replace(/分$/, '') ?? zh[6] : en[4] ?? en[7];
+  let hour = hourText ? quickNumber(hourText) : 9;
+  const minute = minuteText === '半' ? 30 : minuteText ? quickNumber(minuteText) : 0;
+  if (period) {
+    if (hour < 1 || hour > 12) return null;
+    if (['下午','晚上','pm'].includes(period)) hour = hour % 12 + 12;
+    else if (period === '中午') { if (hour < 11) hour += 12; }
+    else hour %= 12;
+  }
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+  let offset = 0, recurrence;
+  if (['明天','tomorrow'].includes(day)) offset = 1;
+  else if (['后天','day after tomorrow'].includes(day)) offset = 2;
+  else if (['每天','every day'].includes(day)) recurrence = 'daily';
+  else if (['每工作日','每个工作日','every weekday'].includes(day)) recurrence = 'weekdays';
+  else if (!['今天','today'].includes(day)) {
+    const names = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
+    const target = zh ? '一二三四五六日'.indexOf(day.at(-1).replace('天','日')) : names.indexOf(day.split(' ').at(-1));
+    if (target < 0) return null;
+    offset = target - (date(now).getDay() + 6) % 7;
+    if (/^(下|next )/.test(day)) offset += 7;
+    if (/^(每|every )/.test(day)) { recurrence = 'weekly'; if (offset < 0) offset += 7; }
+  }
+  if (deadline && (recurrence || hourText)) return null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const target = plusDays(now, offset);
+    if (recurrence === 'weekdays' && [0,6].includes(target.getDay())) { offset++; continue; }
+    const key = dayKey(target);
+    if (deadline) return {deadlineDay:key};
+    const dueAt = quickToken('@' + key + '/' + pad(hour) + ':' + pad(minute), now)?.[1];
+    if (!dueAt) return null;
+    if (!recurrence || Date.parse(dueAt) > +date(now)) return recurrence ? {dueAt, recurrence} : {dueAt};
+    offset += recurrence === 'weekly' ? 7 : 1;
+  }
+  return null;
+}
+
+export function parseQuickEntry(raw, now = new Date()) {
+  const title = raw.trim();
+  if (!title || title.length > 1024) return parseQuickTokens(raw, now);
+  const literal = {title, estimatedMinutes:null, direction:null, priority:null, dueAt:null, isInbox:false, hasTokens:false};
+  let remainder = title, ambiguous = false;
+  function take(pattern) {
+    const matches = [...remainder.matchAll(pattern)];
+    if (matches.length > 1) ambiguous = true;
+    if (matches.length !== 1) return null;
+    const match = matches[0];
+    const tail = remainder.slice(match.index + match[0].length);
+    match.tail = tail.trimStart();
+    remainder = remainder.slice(0, match.index) + ' ' + tail;
+    return match;
+  }
+  const reminder = take(/(?:^|\s)(?:提前\s*([0-9]{1,4})\s*(分钟|小时)\s*提醒|remind(?: me)?\s+([0-9]{1,4})\s*(minutes?|mins?|hours?|hrs?)\s+before)(?=\s|$)/ig);
+  const zh = take(/(?:^|\s)(今天|明天|后天|(?:本|这|下|每)周[一二三四五六日天]|每天|每个?工作日)(之前|前|截止)?(?:\s*(早上|上午|下午|晚上|中午|凌晨)?\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})(?:点(半|(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})分)?|[:：]([0-9]{2})))?/ig);
+  const en = take(/(?:^|\s)(?:(by|before)\s+)?(today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))(?:\s+(?:at\s+)?([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)|\s+(?:at\s+)?([0-9]{1,2}):([0-9]{2}))?(?=\s|$)/ig);
+  const estimate = take(/(?:^|\s)(?:预计|用时|for\s+)?([0-9]{1,4})\s*(分钟|小时|hours?|hrs?|minutes?|mins?)(?=\s|$)/ig);
+  const priority = take(/(?:^|\s)(高优先级|紧急|普通优先级|high priority|urgent|normal priority)(?=\s|$)/ig);
+  if (ambiguous || (zh && en)) return literal;
+  if (!reminder && !zh && !en && !estimate && !priority) return parseQuickTokens(raw, now);
+  const words = remainder.trim().split(/\s+/);
+  const tokens = words.map(word => quickToken(word, now));
+  if (!remainder.trim() || tokens.every(Boolean)) return literal;
+  const seen = field => tokens.some(token => token?.[0] === field);
+  const entry = parseQuickTokens(words.join(' '), now);
+  const duration = (n, unit) => Number(n) * (/^(小时|h)/i.test(unit) ? 60 : 1);
+  if (zh || en) {
+    if (/^(?:早上|上午|下午|晚上|中午|凌晨|今天|明天|后天|(?:本|这|下|每)周|[、，,至和-](?:周|[一二三四五六日天])|[0-9]+[:：点]|[零〇一二两三四五六七八九十]+点|[:：]|(?:或|和|至|到|[-~])(?:今天|明天|后天|上午|下午|中午|晚上|凌晨|[0-9零一二两三四五六七八九十])|(?:at|or|and|to)\s+(?:at\s+)?[0-9]|[0-9]+\s*(?:am|pm)\b|(?:and|or|to)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))/i.test((zh ?? en).tail)) return literal;
+    const schedule = phraseSchedule(zh, en, now);
+    if (!schedule || (schedule.dueAt && seen('dueAt'))) return literal;
+    Object.assign(entry, schedule);
+    if (schedule.deadlineDay && !entry.dueAt) entry.isInbox = true;
+  }
+  if (estimate) {
+    const minutes = duration(estimate[1], estimate[2]);
+    if (seen('estimatedMinutes') || !validEstimate(minutes)) return literal;
+    entry.estimatedMinutes = minutes;
+  }
+  if (priority) {
+    if (seen('priority')) return literal;
+    const text = priority[1].toLowerCase();
+    entry.priority = ['高优先级','high priority'].includes(text) ? 'important' :
+      ['紧急','urgent'].includes(text) ? 'urgent' : 'normal';
+  }
+  if (reminder) {
+    const lead = duration(reminder[1] ?? reminder[3], reminder[2] ?? reminder[4]);
+    if (!entry.dueAt || !validEstimate(lead)) return literal;
+    const stamp = iso(new Date(Date.parse(entry.dueAt) - lead * 60000));
+    if (stamp < '1583-01-01T00:00:00Z') return literal;
+    entry.reminderAt = stamp;
+  }
+  entry.hasTokens = true;
+  return entry;
+}
+
+export function quickTemplates(lines) {
+  if (!Array.isArray(lines)) return [];
+  const valid = lines.filter(line => typeof line === 'string' && line.length <= 1024 && line.trim());
+  return [...new Set(valid.map(line => line.trim()))].slice(0, 20);
 }

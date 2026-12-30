@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {newDeck, saveTask, dayKey, smartPreview, dailyReview, skipOccurrence, serializeDeck,
+import {newDeck, repeatPreview, saveTask, dayKey, smartPreview, dailyReview, skipOccurrence, serializeDeck,
   previewWorkspaceImport, keepSample, focusStart, parseDeck} from '../web/model.mjs';
+
+test('Selected weekdays and the final weekday of a month are predictable', () => {
+  const dueAt = new Date(2027,0,1,9);
+  assert.deepEqual(repeatPreview({dueAt,recurrence:'days-5'}),['2027-01-04','2027-01-06','2027-01-11']);
+  assert.deepEqual(repeatPreview({dueAt,recurrence:'lastWeekday'}),['2027-01-29','2027-02-26','2027-03-31']);
+  for (const recurrence of ['days-0','days-128','days-01']) assert.throws(()=>repeatPreview({dueAt,recurrence}));
+});
 
 test('A later move frees a slot for a previously blocked selection', () => {
   const deck = newDeck(), now = new Date(2027,0,5,8);

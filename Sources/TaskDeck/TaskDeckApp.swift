@@ -352,6 +352,20 @@ final class QuickCaptureDraft: ObservableObject {
     @Published var priority: TaskPriority = .normal
     @Published private(set) var saveFailed = false
 
+    private static let templateKey = "TaskDeck.quickTemplates.v1"
+    @Published private(set) var templates = QuickEntry.templates(UserDefaults.standard.stringArray(forKey: QuickCaptureDraft.templateKey) ?? [])
+
+    func saveTemplate() {
+        guard templates.count < 20 else { return }
+        templates = QuickEntry.templates([raw] + templates)
+        UserDefaults.standard.set(templates, forKey: Self.templateKey)
+    }
+
+    func removeTemplate(_ text: String) {
+        templates.removeAll { $0 == text }
+        UserDefaults.standard.set(templates, forKey: Self.templateKey)
+    }
+
     func preview(at date: Date) -> QuickEntry {
         parseDetails ? QuickEntry.parse(raw, now: date) : QuickEntry(title: raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -365,7 +379,10 @@ final class QuickCaptureDraft: ObservableObject {
             estimatedMinutes: entry.estimatedMinutes ?? estimatedMinutes,
             priority: entry.priority ?? priority,
             dueAt: entry.dueAt,
-            reminderEnabled: false
+            reminderEnabled: entry.reminderAt != nil,
+            recurrence: entry.recurrence,
+            deadlineDay: entry.deadlineDay,
+            reminderAt: entry.reminderAt
         ) != nil else {
             saveFailed = true
             return false
@@ -394,6 +411,7 @@ private struct MenuBarQuickAddView: View {
                 Text(language.text("快速添加", "Quick Capture"))
                     .font(.system(size: 15, weight: .black))
                 Spacer()
+                templateMenu
                 Toggle(language.text("解析详情", "Parse details"), isOn: $draft.parseDetails)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 10, weight: .semibold))
@@ -417,12 +435,15 @@ private struct MenuBarQuickAddView: View {
                 .foregroundStyle(DeckTheme.cyan)
             }
             VStack(alignment: .leading, spacing: 6) {
-                TextField(language.text("输入任务", "Enter a task"), text: $draft.raw)
+                TextField(language.text("输入任务", "Enter a task"), text: Binding(
+                    get: { draft.raw },
+                    set: { reference = Date(); draft.raw = $0 }
+                ))
                     .quickAddField()
                     .focused($titleFocused)
                     .onSubmit(save)
                     .accessibilityLabel(language.text("任务描述", "Task description"))
-                Text(language.text("示例  撰写初稿 @明天/14:30 30m #设计 !1", "e.g. Draft @tomorrow/14:30 30m #Design !1"))
+                Text(language.text("试试  明天下午三点开会 1小时 提前15分钟提醒", "Try  Tomorrow 3pm review 1 hour remind me 15 min before"))
                     .font(.system(size: 10))
                     .foregroundStyle(DeckTheme.muted)
             }
@@ -502,11 +523,64 @@ private struct MenuBarQuickAddView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in reference = Date() }
     }
 
+    private var templateMenu: some View {
+        let line = QuickEntry.templates([draft.raw]).first
+        return Menu {
+            Button(language.text("将当前原文存为模板", "Save current line as template")) {
+                draft.saveTemplate()
+            }
+            .disabled(line == nil || draft.templates.count >= 20 || draft.templates.contains(line ?? ""))
+            if !draft.templates.isEmpty {
+                Section(language.text("本机模板", "On this Mac")) {
+                    ForEach(draft.templates, id: \.self) { text in
+                        Button(String(text.prefix(55))) { loadTemplate(text) }.help(text)
+                    }
+                }
+                Menu(language.text("删除模板", "Delete template")) {
+                    ForEach(draft.templates, id: \.self) { text in
+                        Button(String(text.prefix(55))) { draft.removeTemplate(text) }.help(text)
+                    }
+                }
+            }
+            Section(language.text("试用示例", "Try an example")) {
+                ForEach([
+                    language.text("每周五下午四点写周报 30分钟", "Every Friday at 4pm write report 30 minutes"),
+                    language.text("下周三之前完成论文初稿 6小时 高优先级", "By next Wednesday draft paper 6 hours high priority"),
+                    language.text("撰写初稿 @明天/14:30 30m #设计 !1", "Draft @tomorrow/14:30 30m #Design !1")
+                ], id: \.self) { text in
+                    Button(text) { loadTemplate(text) }
+                }
+            }
+        } label: {
+            Text(language.text("模板", "Templates"))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .font(.system(size: 10, weight: .semibold))
+        .help(language.text("最多保存 20 条本机模板。加载时会重新计算日期。", "Save up to 20 lines locally. Relative dates are recalculated when loaded."))
+    }
+
+    private func loadTemplate(_ text: String) {
+        reference = Date()
+        draft.raw = text
+        draft.parseDetails = true
+        titleFocused = true
+    }
+
     private func preview(_ entry: QuickEntry) -> some View {
         let direction = (entry.direction ?? draft.direction).trimmingCharacters(in: .whitespacesAndNewlines)
         let estimate = DailyPlan.duration(entry.estimatedMinutes ?? draft.estimatedMinutes)
         let priority = (entry.priority ?? draft.priority).title(in: language.current)
         let date = entry.dueAt?.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(language.current.locale))
+        var details: [String] = []
+        if let deadline = entry.deadlineDay { details.append(language.text("截止 ", "Deadline ") + deadline) }
+        if entry.recurrence != .none { details.append(entry.recurrence.title(in: language.current)) }
+        if let reminder = entry.reminderAt {
+            details.append(language.text("提醒 ", "Reminder ") + reminder.formatted(
+                .dateTime.month(.abbreviated).day().hour().minute().locale(language.current.locale)
+            ))
+        }
+        details.append(direction.isEmpty ? language.text("未分类", "Uncategorized") : direction)
         return VStack(alignment: .leading, spacing: 5) {
             Text(TaskItem.hasTitle(entry.title) ? entry.title : language.text("任务预览", "Task preview"))
                 .font(.system(size: 12, weight: .bold))
@@ -518,9 +592,11 @@ private struct MenuBarQuickAddView: View {
                 Text("\(estimate) · \(priority)")
             }
             .foregroundStyle(DeckTheme.cyan)
-            Text(direction.isEmpty ? language.text("未分类", "Uncategorized") : direction)
+            Text(details.joined(separator: " · "))
                 .foregroundStyle(DeckTheme.muted)
-                .lineLimit(1)
+                .lineLimit(2)
+                .frame(height: 26, alignment: .topLeading)
+                .help(details.joined(separator: " · "))
         }
         .font(.system(size: 10, weight: .semibold))
         .padding(10)

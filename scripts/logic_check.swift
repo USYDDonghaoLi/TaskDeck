@@ -48,6 +48,17 @@ struct LogicCheck {
     }
 
     private static func checkRepeatSchedules() throws {
+        let utc = DayStamp.gregorian(.gmt)
+        let origin = ISO8601DateFormatter().date(from: "2027-01-01T09:00:00Z")!
+        let custom = TaskRecurrence.selectedDays(5)
+        let dates = custom.previewDates(start: origin, interval: 1, fromCompletion: false, calendar: utc)
+        precondition(dates.map { utc.component(.day, from: $0) } == [4, 6, 11])
+        let endings = TaskRecurrence.lastWeekday.previewDates(start: origin, interval: 1, fromCompletion: false, calendar: utc)
+        precondition(endings.map { utc.component(.day, from: $0) } == [29, 26, 31])
+        let encodedRule = try JSONEncoder().encode(custom)
+        let decodedRule = try JSONDecoder().decode(TaskRecurrence.self, from: encodedRule)
+        precondition(decodedRule == custom && String(decoding: encodedRule, as: UTF8.self) == "\"days-5\"")
+        precondition(TaskRecurrence(rawValue: "days-0") == nil && TaskRecurrence(rawValue: "days-128") == nil)
         let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
         func date(_ month: Int, _ day: Int, _ hour: Int = 9, _ minute: Int = 0, year: Int = 2026) -> Date {
             calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
@@ -909,6 +920,27 @@ struct LogicCheck {
         precondition(full.hasTokens && full.title == "Write release")
         precondition(full.estimatedMinutes == 65 && full.direction == "Studio_设计-7" && full.priority == .urgent)
         precondition(full.dueAt == date(2026, 3, 8, 9, 15) && !full.isInbox)
+        let meeting = parse("明天下午三点开项目会议 1小时 提前15分钟提醒")
+        precondition(meeting.title == "开项目会议" && meeting.estimatedMinutes == 60)
+        precondition(meeting.dueAt == date(2026, 3, 8, 15) && meeting.reminderAt == date(2026, 3, 8, 14, 45))
+        let report = parse("每周五下午四点写周报 30分钟")
+        precondition(report.title == "写周报" && report.recurrence == .weekly && report.estimatedMinutes == 30)
+        precondition(report.dueAt == date(2026, 3, 13, 16))
+        let milestone = parse("下周三之前完成论文初稿 6小时 高优先级")
+        precondition(milestone.deadlineDay == "2026-03-11" && milestone.dueAt == nil && milestone.isInbox)
+        precondition(milestone.title == "完成论文初稿" && milestone.estimatedMinutes == 360 && milestone.priority == .important)
+        precondition(parse("By next Wednesday finish paper 6 hours high priority").deadlineDay == milestone.deadlineDay)
+        precondition(parse("Every Friday at 4pm write report 30 minutes").dueAt == report.dueAt)
+        precondition(parse("Tomorrow 3pm review 1 hour remind me 15 min before").reminderAt == meeting.reminderAt)
+        precondition(parse("每个工作日上午九点半整理邮件").dueAt == date(2026, 3, 9, 9, 30))
+        for phrase in ["明天下午三点或四点开会", "Tomorrow 3pm or 5pm review", "明天凌晨两点半开会", "明天下午十三点开会", "明天 @today 开会", "明天10点写作 1小时 30m",
+                       "明天 开会 1小时 30分钟", "每周五下午四点 30分钟", "Review 2 hours 30m", "Today tomorrow call",
+                       "Call tomorrow at 2:30am", "Every Friday and Monday plan", "Write high priority !1"] {
+            precondition(parse(phrase) == QuickEntry(title: phrase), "Ambiguous entry changed: " + phrase)
+        }
+        let reusable = QuickEntry.templates(["  ", "明天开会", " 明天开会 ", String(repeating: "a", count: 1025)])
+        precondition(reusable == ["明天开会"])
+        precondition(QuickEntry.templates((0..<30).map(String.init)).count == 20)
         let plain = parse("  Draft   with\ttabs  ")
         precondition(!plain.hasTokens && plain.title == "Draft   with\ttabs")
         precondition(!parse("  \t ").hasTokens && parse("  \t ").title.isEmpty)
