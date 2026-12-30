@@ -785,8 +785,7 @@ function confirmWorkspace(replacement, mode) {
     <p>${restore
       ? tr('Daily priorities and weekly goals come from this recovery point. Only current, valid choices are kept. Older copies may have none.', '今日重点和周目标将以本机恢复点为准，只保留日期和任务仍有效的选择。旧恢复点可能没有这些记录。')
       : tr('Replacing clears daily priorities and weekly goals. You can restore them with this browser’s recovery point.', '外部导入会重置今日重点和周目标。可从本浏览器的恢复点撤销。')}</p>
-    ${state.recovery?.originalFile ? `<p>${tr('This also replaces the saved original shared file.', '此操作也将替换之前保留的共享文件原件。')}</p>
-      <button type="button" class="secondary" id="preserveOriginal">${tr('Download original shared file', '下载共享文件原件')}</button>` : ''}
+    ${state.sharedOriginal ? `<p>${tr('The saved original shared file stays in Settings.', '设置中的共享文件原件会单独保留。')}</p>` : ''}
     ${state.commitments || replacement.commitments ? `<p>${tr(
       'Saved weekly plans stay with their local workspace. JSON imports start without them.',
       '已确认的每周计划仅跟随本机工作区。导入的 JSON 不带这些计划。')}</p>` : ''}
@@ -807,8 +806,6 @@ function confirmWorkspace(replacement, mode) {
       }
       return ok;
     });
-  form.querySelector('#preserveOriginal')?.addEventListener('click', () =>
-    download('TaskDeck-before-merge.json', state.recovery.originalFile, 'application/json'));
   form.querySelector('footer [data-action=close]').focus();
 }
 function switchLanguage(next) {
@@ -828,6 +825,20 @@ function switchLanguage(next) {
 modal.addEventListener('change', event => {
   if (event.target.id === 'languageChoice') switchLanguage(event.target.value);
 });
+function originalDetails(original) {
+  const name = original.name || tr('Unknown file', '未知文件名');
+  const stamp = Number.isFinite(Date.parse(original.savedAt))
+    ? recordLocal(original.savedAt).replace('T',' ') : tr('Time unknown', '保存时间未知');
+  return `<div class="recordSummary"><strong>${tr('Original before write-back', '回写前的原件')}</strong>
+    <p>${esc(String(name))} · ${esc(stamp)}</p>
+    <button type="button" class="secondary" id="downloadOriginal">${tr('Download original shared file', '下载共享文件原件')}</button></div>`;
+}
+
+function offerOriginal(form, original) {
+  const button = form.querySelector('#downloadOriginal');
+  if (button) button.onclick = () => download('TaskDeck-before-merge.json', original.source, 'application/json');
+}
+
 function dataDialog() {
   const language = `<label class="languageChoice">${ui('Language')}
     <select id="languageChoice">
@@ -849,11 +860,13 @@ function dataDialog() {
     <p>${tr('Export JSON on the other device. Select it here to compare tasks, Trash and focus history without replacing this workspace. No account or upload.', '在另一端导出 JSON，选取文件即可对比任务、回收站和专注记录，保留本机独有数据。无需账号，文件不会上传。')}</p>
     <label>${tr('Merge a local copy', '合并本地副本')}<input type="file" id="mergeFile" accept=".json,application/json"></label>
     ${typeof window.showOpenFilePicker === 'function' ? `<button type="button" class="secondary" id="sharedFile">${tr('Open a shared JSON file', '打开共享 JSON 文件')}</button>` : ''}
+    ${state.sharedOriginal ? `${originalDetails(state.sharedOriginal)}
+      <p>${tr('Kept separately from the recovery point. Clearing site data removes this copy.', '原件与工作区恢复点分别保存。清除站点数据也会清除此副本。')}</p>
+      <button type="button" class="small" id="discardOriginal">${tr('Delete local original', '删除本机原件副本')}</button>` : ''}
     ${point ? `<div class="sectionTitle">${ui('Recovery point')}</div>
       <p>${ui('Saved before the last import, merge or restore. Only available in this browser.')}</p>
       <div class="shortcuts"><button type="button" class="secondary" id="restoreWorkspace">${ui('Restore previous workspace')}</button>
       <button type="button" class="secondary" id="downloadRecovery">${tr('Export recovery point', '导出恢复点')}</button>
-      ${typeof point.originalFile === 'string' ? `<button type="button" class="secondary" id="downloadOriginal">${tr('Original shared file', '下载合并前的共享文件')}</button>` : ''}
       <button type="button" class="small" id="discardRecovery">${ui('Delete recovery point')}</button></div>` : ''}
     <div class="sectionTitle">${tr('Replace from a backup', '从备份替换')}</div>
     <label>${ui('Import a TaskDeck JSON backup')}<input type="file" id="upload" accept=".json,application/json"></label>`);
@@ -864,6 +877,20 @@ function dataDialog() {
   };
   const sharedButton = $('#sharedFile');
   if (sharedButton) sharedButton.onclick = () => openFileMerge(form);
+  if (state.sharedOriginal) {
+    const stored = state.sharedOriginal;
+    offerOriginal(form, stored);
+    $('#discardOriginal').onclick = () => {
+      const confirm = dialog(tr('Delete the saved original?', '删除保留的原件副本？'),
+        `${originalDetails(stored)}<p>${tr('Only the browser copy will be deleted. The shared file and recovery point stay intact.', '只删除浏览器中的原件副本。共享文件和工作区恢复点不变。')}</p>`,
+        tr('Delete local original', '删除本机原件副本'), () => change((deck, copy) => {
+          if (state.sharedOriginal !== stored) throw new Error('The workspace changed. Review the shared file again.');
+          delete copy.sharedOriginal;
+        }));
+      offerOriginal(confirm,stored);
+      confirm.querySelector('footer [data-action=close]').focus();
+    };
+  }
   if (point) {
     $('#downloadRecovery').onclick = () => {
       try {
@@ -871,8 +898,6 @@ function dataDialog() {
         download('TaskDeck-recovery.json', serializeDeck(withoutSamples(recovered), recovered.slotGoal), 'application/json');
       } catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
     };
-    const original = $('#downloadOriginal');
-    if (original) original.onclick = () => download('TaskDeck-before-merge.json', point.originalFile, 'application/json');
     $('#restoreWorkspace').onclick = () => {
       try { confirmWorkspace(previewWorkspaceRestore(state), 'restore'); }
       catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
@@ -3444,13 +3469,19 @@ function fileMergeDialog(preview, file, handle) {
     ${canUpdate ? `<label class="inline"><input type="checkbox" name="share">${handle
         ? tr('Also update this shared file if needed. Save the original in Settings.', '如有本机变更，一并更新共享文件。原文件保存在设置中。')
         : tr('Download the merged JSON for the other device', '下载合并后的 JSON，用于另一端')}</label>` : ''}
+    ${canUpdate && handle && state.sharedOriginal && state.sharedOriginal.source !== source ? `<div id="originalWarning" hidden>
+      ${originalDetails(state.sharedOriginal)}
+      <p>${tr('Only one original is kept. Download it before writing to', '本机仅保留一份原件，请先下载。此次回写文件为')} ${esc(file.name)}</p>
+      <label class="inline"><input type="checkbox" name="replaceOriginal">${tr('Replace this saved original if the shared file is updated.', '若回写共享文件，允许替换此原件副本。')}</label>
+    </div>` : ''}
     <p>${ui('The current workspace, including samples, will become your only recovery point in this browser.')}</p>`,
     tr('Merge', '合并'), async data => {
       const share = data.has('share');
       let committed = false;
       try {
         const excluded = excludedRows(data);
-        const result = resolveFileMerge(state, preview, data, Boolean(handle && share), excluded);
+        const result = resolveFileMerge(state, preview, data, Boolean(handle && share), excluded,
+          {name:file.name, replaceOriginal:data.has('replaceOriginal')});
         if (result.updateFile && await handle.requestPermission({mode:'readwrite'}) !== 'granted') {
           error(tr('Write access denied. Clear the update option to merge locally.', '未获得写入权限。取消更新共享文件即可仅在本机合并。'));
           return false;
@@ -3485,6 +3516,7 @@ function fileMergeDialog(preview, file, handle) {
         return false;
       }
     });
+  offerOriginal(form,state.sharedOriginal);
   for (const button of form.querySelectorAll('[data-use]')) {
     button.onclick = () => {
       const record = button.closest('[data-record-conflict]');
@@ -3507,10 +3539,15 @@ function fileMergeDialog(preview, file, handle) {
     if (share) {
       if (partial) share.checked = false;
       share.disabled = partial;
+      const warning = form.querySelector('#originalWarning');
+      if (warning) {
+        warning.hidden = !share.checked;
+        if (warning.hidden) form.elements.replaceOriginal.checked = false;
+      }
     }
   };
+  form.addEventListener('change', updateTotals);
   if (inputs.length) {
-    form.addEventListener('change', updateTotals);
     for (const [id, selected] of [['#mergeAll',true], ['#mergeNone',false]]) {
       form.querySelector(id).onclick = () => {
         for (const input of inputs) input.checked = selected;

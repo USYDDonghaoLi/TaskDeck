@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+共享文件原件在浏览器独立保留，清除站点数据也会清除原件。
+
 计时间隔在本机计算。
 
 周承诺只记录周界、确认日、任务标识和分钟。保存在本地数据库或浏览器工作区及相应恢复副本中，不随交换 JSON 导出。合并保留本机承诺，替换工作区会重置。
@@ -95,6 +97,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+The original stays in this browser until removed, replaced or site data is cleared.
 
 Timer gaps are calculated locally.
 

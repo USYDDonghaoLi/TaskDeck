@@ -218,7 +218,7 @@ test('file merge is explicit per conflict, preserves local-only records and keep
   assert.equal(JSON.parse(merged.output).budgetMinutes, 720);
   assert.doesNotMatch(merged.output, /Demo|Remote version|recovery/);
   const persisted = decodeWorkspace(encodeWorkspace(merged.replacement));
-  assert.equal(persisted.recovery.originalFile, source);
+  assert.equal(persisted.sharedOriginal.source, source);
   assert.deepEqual(previewWorkspaceRestore(persisted).deck, local.deck);
   const again = resolveFileMerge(persisted, previewFileMerge(persisted, merged.output), new Map(), true);
   assert.equal(again.changed, false);
@@ -403,7 +403,7 @@ test('independent edits require explicit sources, with the entire plan selected 
   assert.equal(result.updateFile,true);
   assert.equal(result.changed,true);
   assert.deepEqual(result.replacement.deck.tasks[0],{...task,title:'Revised',priority:'urgent'});
-  assert.equal(result.replacement.recovery.originalFile,source);
+  assert.equal(result.replacement.sharedOriginal.source,source);
   assert.deepEqual(previewWorkspaceRestore(result.replacement).deck.tasks,[task]);
   assert.equal(previewFileMerge(result.replacement,result.output).conflicts.length,0);
   select.set(plan.key,'file');
@@ -459,4 +459,54 @@ test('merging unrelated edits cannot silently form a cycle or shared repeat succ
     file.tasks[1] = structuredClone(b);
   }
   assert.equal(c.generatedNextTaskID,null);
+});
+
+test('the original survives unrelated merges, replacements, restoration and deletion of a recovery point', () => {
+  const a = personalExample(), b = newDeck();
+  saveTask(b, {title:'From file'});
+  const source = serializeDeck(b) + '\n';
+  const write = resolveFileMerge(a,previewFileMerge(a,source),new Map(),true,new Set(),{name:'shared.json'});
+  const load = x => decodeWorkspace(encodeWorkspace(x));
+  const saved = load(write.replacement);
+  assert.equal(saved.sharedOriginal.source,source);
+  assert.equal(saved.sharedOriginal.name,'shared.json');
+  assert.ok(Number.isFinite(Date.parse(saved.sharedOriginal.savedAt)));
+  const extra = newDeck();
+  saveTask(extra,{title:'Another file'});
+  const next = resolveFileMerge(saved,previewFileMerge(saved,serializeDeck(extra)),new Map());
+  assert.equal(next.changed,true);
+  assert.equal(next.updateFile,false);
+  assert.equal(load(next.replacement).sharedOriginal.source,source);
+  const replaced = load(replaceWorkspace(next.replacement,previewWorkspaceImport(next.replacement,serializeDeck(extra)).replacement));
+  assert.equal(replaced.sharedOriginal.source,source);
+  const restored = load(replaceWorkspace(replaced,previewWorkspaceRestore(replaced)));
+  discardRecovery(restored);
+  assert.equal(load(restored).sharedOriginal.source,source);
+  assert.doesNotMatch(serializeDeck(restored.deck),/sharedOriginal|shared\.json/);
+  const legacy = JSON.parse(encodeWorkspace(a));
+  legacy.recovery = {...legacy,originalFile:source};
+  const migrated = load(decodeWorkspace(JSON.stringify(legacy)));
+  assert.deepEqual(migrated.sharedOriginal,{source});
+  assert.equal(migrated.recovery.originalFile,undefined);
+  assert.equal(previewWorkspaceRestore(migrated).deck.tasks.length,1);
+});
+
+test('replacing a different original needs approval and quota errors preserve every old copy', () => {
+  const local=personalExample(), other=newDeck();
+  local.sharedOriginal={source:serializeDeck(newDeck()),name:'older.json'};
+  saveTask(other,{title:'Incoming'});
+  const source=serializeDeck(other);
+  const preview=previewFileMerge(local,source);
+  assert.throws(()=>resolveFileMerge(local,preview,new Map(),true),/Confirm replacement/);
+  const result=resolveFileMerge(local,preview,new Map(),true,new Set(),{name:'next.json',replaceOriginal:true});
+  assert.equal(result.updateFile,true);
+  const storage=storageFor(local), raw=storage.raw;
+  storage.setItem=()=>{throw new Error('Quota');};
+  for (let i=0;i<2;i++) {
+    assert.throws(()=>saveWorkspace(storage,key,raw,result.replacement,'merge'),/Nothing was replaced/);
+    assert.equal(storage.raw,raw);
+    assert.deepEqual(decodeWorkspace(storage.raw).sharedOriginal,local.sharedOriginal);
+  }
+  assert.equal(result.replacement.sharedOriginal.source,source);
+  assert.equal(result.replacement.sharedOriginal.name,'next.json');
 });

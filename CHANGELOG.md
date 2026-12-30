@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.16.2 (Build 51) - Keep original shared files separate from recovery points
+
+The browser keeps the original file from the latest write-back separately from workspace recovery. Download or remove it in Settings. On Mac each original stays beside the shared file.
+
 ## 3.16.1 (Build 50) - Review active timers before restoring a snapshot
 
 Imports pause a running timer at the snapshot by default. Review the interval before counting the gap. An unreliable timestamp requires a decision. Reopening the same workspace keeps a live timer running.

@@ -367,6 +367,19 @@ private extension WebArchiveCheck {
         let originals = files.filter { $0.lastPathComponent.hasPrefix("TaskDeck-before-merge-") }
         precondition(originals.count == 1)
         try TaskDeckSharedFile.check(originals[0], expected: bytes)
+        // A second write keeps both independent originals. A stale retry keeps all three files.
+        try TaskDeckSharedFile.update(url, expected: output, data: bytes)
+        let laterFiles = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let laterOriginals = laterFiles.filter { $0.lastPathComponent.hasPrefix("TaskDeck-before-merge-") }
+        precondition(laterOriginals.count == 2)
+        let laterOriginal = laterOriginals.first { $0 != originals[0] }!
+        do {
+            try TaskDeckSharedFile.update(url, expected: output, data: output)
+            preconditionFailure("A stale retry changed the shared file")
+        } catch TaskDeckMergeError.changed {}
+        try TaskDeckSharedFile.check(originals[0], expected: bytes)
+        try TaskDeckSharedFile.check(laterOriginal, expected: output)
+        try TaskDeckSharedFile.check(url, expected: bytes)
         try verifyMergeGuards(db, original: native)
         try verifyFieldMerge(db, original: native, directory: directory)
         FileHandle.standardOutput.write(output)

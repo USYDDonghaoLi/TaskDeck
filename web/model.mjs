@@ -1207,7 +1207,8 @@ function workspacePayload({deck, samples, slotGoal, daily, weekly, interrupted, 
 }
 
 export function encodeWorkspace(workspace) {
-  return JSON.stringify({...workspacePayload(workspace), recovery: workspace.recovery, revision: newID()});
+  return JSON.stringify({...workspacePayload(workspace), recovery: workspace.recovery,
+    sharedOriginal: workspace.sharedOriginal, revision: newID()});
 }
 
 function readPayload(data) {
@@ -1220,7 +1221,14 @@ function readPayload(data) {
 export function decodeWorkspace(raw) {
   const data = JSON.parse(raw);
   // Defer validation of the recovery point. A bad snapshot must not lock a healthy workspace.
-  return {...readPayload(data), recovery:data.recovery};
+  // Older builds attached the original to the one-deep recovery point. Lift it
+  // once without parsing or reserializing the original file contents.
+  const original = data.sharedOriginal;
+  const legacy = data.recovery?.originalFile;
+  const sharedOriginal = typeof original?.source === 'string' ? original
+    : typeof legacy === 'string' ? {source:legacy} : undefined;
+  if (typeof legacy === 'string') delete data.recovery.originalFile;
+  return {...readPayload(data), recovery:data.recovery, sharedOriginal};
 }
 
 export function previewWorkspaceImport(current, source) {
@@ -1286,7 +1294,8 @@ export function replaceWorkspace(current, replacement, choice = 'pause', now = n
   check(!current.deck.activeFocus, 'Stop the running or paused timer before importing or restoring a workspace.');
   replacement = resolveSnapshot(replacement, choice, now);
   // Assign explicitly to clear local plans even when the caller updates the workspace in place.
-  return {...replacement, commitments:readCommitments(replacement.commitments), recovery: workspacePayload(current)};
+  return {...replacement, commitments:readCommitments(replacement.commitments),
+    sharedOriginal:current.sharedOriginal, recovery:workspacePayload(current)};
 }
 
 export function discardRecovery(workspace) {
@@ -2354,7 +2363,7 @@ function checkMergedSeries(local, file, merged) {
 }
 
 // A partial merge is local only. Never turn unchecked rows into file deletions.
-export function resolveFileMerge(current, preview, choices, writeBack = false, excluded = new Set()) {
+export function resolveFileMerge(current, preview, choices, writeBack = false, excluded = new Set(), fileInfo = {}) {
   check(preview.snapshot === JSON.stringify(current), 'The workspace changed. Review the shared file again.');
   const {file, source, additions, conflicts, localOnly} = preview;
   const deck = structuredClone(current.deck);
@@ -2396,7 +2405,10 @@ export function resolveFileMerge(current, preview, choices, writeBack = false, e
   if (updateFile) {
     // Save the exact selected file before opening a writer, even if the local
     // workspace is already up to date. Quota failure aborts both operations.
-    replacement.recovery.originalFile = source;
+    check(!current.sharedOriginal || current.sharedOriginal.source === source || fileInfo.replaceOriginal === true,
+      'Confirm replacement of the saved original before updating this shared file.');
+    const name = typeof fileInfo.name === 'string' ? fileInfo.name.split(/[\\/]/).at(-1).slice(0,255) : '';
+    replacement.sharedOriginal = {source, name, savedAt:iso(new Date())};
   }
   return {changed, updateFile, fileChanged, replacement, output: partial ? source : output};
 }

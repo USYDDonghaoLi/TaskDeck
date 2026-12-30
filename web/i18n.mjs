@@ -529,6 +529,7 @@ const zh = {
   "Stop the running or paused timer before importing a task list.": "导入任务列表前，请先结束运行中或已暂停的计时。",
   "No recovery point is available.": "没有可用的恢复点。",
   "Could not coordinate this save. Try again.": "无法协调此次保存，请重试。",
+  "Confirm replacement of the saved original before updating this shared file.": "回写共享文件前，请先确认是否替换保留的原件副本。",
   "Could not save the workspace and its recovery point. Check available storage. Nothing was replaced.": "无法保存工作区及其恢复点。请检查可用存储空间。没有替换任何数据。",
   "Could not save. Check browser storage and export a backup.": "无法保存。请检查浏览器存储并导出备份。",
   "Planned today": "计划在今天"
