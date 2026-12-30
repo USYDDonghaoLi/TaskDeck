@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.20.0 (Build 57) - Separate planned and unplanned focus in weekly reviews
+
+Weekly reviews distinguish committed work, unplanned time and tasks without a timer record. Copy the selected week as Markdown on Mac or download it on Web.
+
 ## 3.19.0 (Build 56) - Change one occurrence without shifting future repeats
 
 Change only this occurrence by default, or shift the series. Preview the next three dates. One-off edits preserve the usual reminder and deadline pattern.

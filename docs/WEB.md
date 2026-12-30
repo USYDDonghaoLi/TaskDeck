@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.19.0 (Build 56) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.20.0 (Build 57) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.20.0 · Separate planned and unplanned focus in weekly reviews
+
+Weekly reviews distinguish committed work, unplanned time and tasks without a timer record. Copy the selected week as Markdown on Mac or download it on Web.
 
 ### 3.19.0 · Change one occurrence without shifting future repeats
 

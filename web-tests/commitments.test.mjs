@@ -51,10 +51,15 @@ test('an explicit weekly plan protects the original split minutes across dayligh
     const fragment = (a,b,seconds) => ({taskID:split.id,startedAt:a.toISOString(),endedAt:b.toISOString(),durationSeconds:seconds});
     deck.focusSessions = [fragment(local(2),local(2),0)];
     assert.equal(compareWeekPlan(workspace,monday).actual,0);
+    const timing = compareWeekPlan(workspace,monday).breakdown.rows;
+    assert.equal(timing.find(row=>row.id===split.id).seconds,0);
+    assert.equal(timing.find(row=>row.id===first.id).seconds,null);
     assert.equal(compareWeekPlan(workspace,'2026-03-09').actual,null);
     deck.focusSessions.push(fragment(local(8,23),local(9,1),7200));
     const next = compareWeekPlan(workspace,'2026-03-09');
     assert.equal(next.actual,3600);
+    assert.equal(next.breakdown.committedSeconds,3600);
+    assert.equal(next.breakdown.incidentalSeconds,0);
     assert.equal(next.committed,135);
     assert.deepEqual(next.changes.map(c=>c.weeks),[2,2]);
     assert.equal(compareWeekPlan(workspace,monday).changes[0].weeks,1);
@@ -64,6 +69,55 @@ test('an explicit weekly plan protects the original split minutes across dayligh
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;
   }
+});
+
+test('equal weekly totals reveal untracked commitments and unscheduled focus, independent of status',()=>{
+  const deck = newDeck(), workspace = {deck};
+  const planned = saveTask(deck,{title:'Same',estimatedMinutes:60,dueAt:local(2)},local(1));
+  const incoming = saveTask(deck,{title:'Same',estimatedMinutes:60},local(3));
+  deck.focusSessions = [8,9].map(hour=>({
+    taskID:incoming.id,taskTitle:'Hidden',startedAt:local(3,hour).toISOString(),
+    endedAt:local(3,hour+1).toISOString(),durationSeconds:1800
+  }));
+  const before = compareWeekPlan(workspace,monday);
+  assert.equal(before.actual,3600);
+  assert.equal(before.breakdown,undefined);
+  save(workspace,2);
+  planned.title = 'Renamed';
+  planned.completedAt = local(4).toISOString();
+  const report = compareWeekPlan(workspace,monday);
+  assert.deepEqual([report.committed,report.latest,report.actual,report.added,report.changes.length],[60,60,3600,0,0]);
+  assert.deepEqual(report.breakdown,{
+    committedSeconds:0,incidentalSeconds:3600,
+    rows:[{id:planned.id,task:planned,committedMinutes:60,seconds:null},
+          {id:incoming.id,task:incoming,committedMinutes:null,seconds:3600}]
+  });
+  trashTask(deck,incoming.id,local(5));
+  const hidden = compareWeekPlan(workspace,monday).breakdown;
+  assert.equal(hidden.incidentalSeconds,3600);
+  assert.equal(hidden.rows.at(-1).task,undefined);
+  assert.doesNotMatch(JSON.stringify(hidden),/Hidden|Same/);
+});
+
+test('moving a commitment outside the week and adding a new plan does not reclassify recorded focus',()=>{
+  const {workspace,first} = example();
+  const {deck} = workspace;
+  save(workspace,2);
+  first.dueAt = local(9).toISOString();
+  const added = saveTask(deck,{title:'Later',dueAt:local(4),estimatedMinutes:30},local(3));
+  deck.focusSessions = [first,added].map((task,index)=>({
+    taskID:task.id,startedAt:local(4,8).toISOString(),endedAt:local(4,9).toISOString(),
+    durationSeconds:index ? 61 : 1800
+  }));
+  trashTask(deck,first.id,local(5));
+  const report = compareWeekPlan(workspace,monday);
+  assert.equal(report.added,1);
+  const {committedSeconds,incidentalSeconds,rows} = report.breakdown;
+  assert.equal(committedSeconds,1800);
+  assert.equal(incidentalSeconds,61);
+  assert.equal(committedSeconds+incidentalSeconds,report.actual);
+  assert.equal(rows.find(row=>row.id===first.id).task,undefined);
+  assert.equal(rows.find(row=>row.id===added.id).committedMinutes,null);
 });
 
 test('deleted titles stay hidden, new tasks are counted and only four weekly plans are retained',()=>{

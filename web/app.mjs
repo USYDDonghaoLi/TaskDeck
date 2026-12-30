@@ -2389,6 +2389,8 @@ function recordEditor(context, record) {
   update();
 }
 
+const markdownLine = line => line.replace(/\s+/g,' ').replace(/[\\`*_{}\[\]()<>|~&]/g,'\\$&');
+
 function report() {
   const form = dialog(ui('Reports'), `
     <div class="pair noPrint">
@@ -2463,9 +2465,8 @@ function report() {
         `<li>${esc(line)}${detail ? `<span>${esc(detail)}</span>` : ''}</li>`).join('')+`</ul>`:
         `<p>${esc(empty)}</p>`)).join('');
     save.onclick = () => {
-      const md = line => line.replace(/\s+/g,' ').replace(/[\\`*_{}\[\]()<>|~&]/g,'\\$&');
       const text = [`# TaskDeck · ${range}`,summary,`## ${coverage}\n\n${comparison}`,...sections.map(([label,lines,empty])=>
-        `## ${label}\n\n`+(lines.length?lines.map(([line,detail])=>'- '+md(line)+(detail?' — '+detail:'')).join('\n'):empty))].join('\n\n');
+        `## ${label}\n\n`+(lines.length?lines.map(([line,detail])=>'- '+markdownLine(line)+(detail?' — '+detail:'')).join('\n'):empty))].join('\n\n');
       download(`TaskDeck-${mode}-${days[0]}.md`,text+'\n','text/markdown;charset=utf-8');
     };
   }
@@ -3283,12 +3284,51 @@ function openWeeklyReview() {
       ${editable && !task.scheduleLocked ? `<button type="button" class="small" data-week-replan="${task.id}">${tr('Replan','重排')}</button>` : ''}
     </div>`;
   }
+  const tracked = seconds => seconds === null ? tr('Untracked','未计时') :
+    seconds === 0 ? tr('0s','0秒') : exact(seconds);
+  function effortDetails(result) {
+    const {saved,breakdown,actual,latest,committed} = result;
+    if (!breakdown) return '';
+    const metrics = [
+      [tr('Recorded on commitments','承诺内已记录'), tracked(breakdown.committedSeconds)],
+      [tr('Incidental','临时投入'), tracked(breakdown.incidentalSeconds)]
+    ];
+    const note = tr('Grouped by the saved plan. Status is current.','按保存时的任务归类，显示当前完成状态。');
+    const rows = breakdown.rows.map(({task,committedMinutes,seconds})=>{
+      const group = committedMinutes === null ? tr('Incidental','临时投入')
+        : tr('Committed ','已承诺 ')+minutes(committedMinutes);
+      const title = task ? task.title : tr('Deleted or unavailable task','任务已删除或不可用');
+      const status = !task ? '' : task.completedAt ? tr(' · Completed',' · 已完成') : tr(' · Open',' · 未完成');
+      const elapsed = (seconds === null ? '' : tr('Recorded ','已记录 '))+tracked(seconds);
+      return [title, group+' · '+elapsed+status];
+    });
+    downloadComparison = () => {
+      const totals = [
+        tr('Saved ','已确认 ')+saved.savedDay,
+        tr('Committed ','已承诺 ')+minutes(committed),
+        tr('Latest ','最新安排 ')+minutes(latest),
+        tr('Actual ','实际专注 ')+tracked(actual)
+      ];
+      const text = ['# TaskDeck · '+tr('Weekly plan comparison','周计划对照')+' · '+saved.week,'',
+        totals.join(' · '),'',metrics.map(parts=>parts.join(' ')).join(' · '),'',note,'',
+        ...rows.map(([title,detail])=>'- '+markdownLine(title)+' — '+detail)].join('\n');
+      download('TaskDeck-Plan-'+saved.week+'.md',text+'\n','text/markdown;charset=utf-8');
+    };
+    return `<details class="weekEffort"><summary>${icon('down')}${tr('Committed and incidental focus','承诺内与临时投入')}</summary>
+      <div class="commitmentTotals">${metrics.map(([label,value])=>`<div><small>${label}</small><strong>${value}</strong></div>`).join('')}</div>
+      <p>${note}</p>
+      <div class="weekScroll">${rows.map(([title,detail])=>`<div class="commitmentRow">
+        <div><strong>${esc(title)}</strong><small>${esc(detail)}</small></div></div>`).join('')}</div>
+      <button type="button" class="small" data-week-action="download">${tr('Download comparison as Markdown','下载周对照 Markdown')}</button>
+    </details>`;
+  }
+  let downloadComparison;
   function drawComparison() {
+    downloadComparison = null;
     const weeks = review.trends.map(row=>row.start).reverse();
     if (!weeks.includes(comparisonWeek)) comparisonWeek = review.week;
     const result = compareWeekPlan(state,comparisonWeek);
     const {actual,latest,committed,saved,added,changes} = result;
-    const elapsed = actual === 0 ? tr('0s','0秒') : durationLabel(actual ?? 0);
     const unavailable = changes.filter(row=>!row.task).length;
     const moved = changes.filter(row=>row.task && !row.current).length;
     const metric = (name,value) => `<div><small>${name}</small><strong>${value}</strong></div>`;
@@ -3300,13 +3340,14 @@ function openWeeklyReview() {
       <div class="commitmentTotals">
         ${metric(tr('Committed','已承诺'),saved ? minutes(committed) : tr('Not saved','未记录'))}
         ${metric(tr('Latest','最新安排'),minutes(latest))}
-        ${metric(tr('Actual','实际专注'),actual === null ? tr('Untracked','未计时') : elapsed)}
+        ${metric(tr('Actual','实际专注'),tracked(actual))}
       </div>
       ${saved ? `<p role="status">${esc(saved.savedDay)} ${tr(
         'saved · '+moved+' moved out · '+added+' added · '+unavailable+' unavailable',
         '已确认 · 移出 '+moved+' · 新增 '+added+' · 不可用 '+unavailable)}</p>` : ''}
       <p>${tr('Blocks count by start date. Actual includes saved sessions. Repeat flags mark open tasks committed in multiple weeks.',
         '按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。')}</p>
+      ${effortDetails(result)}
       ${changes.length ? `<div class="weekScroll">${changes.map(comparisonRow).join('')}</div>` : ''}`;
     if (comparisonWeek === review.week && !saved) {
       if (savedStorageAvailable()) {
@@ -3403,6 +3444,7 @@ function openWeeklyReview() {
     if (pendingRefresh) return error(draftWarning);
     const {weekEdit,weekReplan,weekAction,goal,weekCarry} = control.dataset;
     if (weekReplan) return openSmartPlan([weekReplan]);
+    if (weekAction === 'download') return downloadComparison?.();
     if (weekAction) {
       const stale = tr('The plan changed. Reopen weekly review.','计划有变化，请重新打开周复盘。');
       if (weekAction === 'confirm') {

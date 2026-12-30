@@ -3267,6 +3267,36 @@ extension LogicCheck {
 }
 
 extension LogicCheck {
+    private static func checkWeeklyEffort(now: Date, calendar: Calendar) {
+        var planned = TaskItem(direction: "A", title: "One", estimatedMinutes: 60, dueAt: now)
+        let incoming = TaskItem(direction: "B", title: "One", estimatedMinutes: 60)
+        let saved = WeeklyCommitment(tasks: [planned], now: now, calendar: calendar)
+        let session = FocusSession(taskID: incoming.id, taskTitle: "Private old name", direction: "Work",
+                                   startedAt: now, endedAt: now.addingTimeInterval(3600), durationSeconds: 3600)
+        func compare(_ history: [WeeklyCommitment], _ tasks: [TaskItem]) -> WeeklyComparison {
+            WeeklyComparison(weekStart: saved.start, history: history, tasks: tasks, sessions: [session], calendar: calendar)
+        }
+        let unsaved = compare([], [planned, incoming])
+        precondition(unsaved.actual == 3600 && unsaved.breakdown == nil && unsaved.markdown(in: .english) == nil)
+        planned.completedAt = now
+        planned.title = "Revised [name]\n**x**"
+        let report = compare([saved], [planned, incoming])
+        precondition(saved.minutes == 60 && report.latest == 60 && report.actual == 3600)
+        precondition(report.added == 0 && report.changes.isEmpty)
+        let effort = report.breakdown!
+        precondition(effort.committedSeconds == 0 && effort.incidentalSeconds == 3600 && effort.rows.count == 2)
+        precondition(effort.rows[0].id == planned.id && effort.rows[0].seconds == nil)
+        precondition(effort.rows[1].id == incoming.id && effort.rows[1].seconds == 3600)
+        let english = report.markdown(in: .english)!
+        precondition(english.contains("Revised \\[name\\] \\*\\*x\\*\\*"))
+        precondition(english.contains("Untracked · Completed") && english.contains("Incidental · Recorded 1h · Open"))
+        let hidden = compare([saved], [planned])
+        precondition(hidden.breakdown?.incidentalSeconds == 3600 && hidden.breakdown?.rows.last?.task == nil)
+        let translated = hidden.markdown(in: .simplifiedChinese)!
+        precondition(translated.contains("未计时 · 已完成") && translated.contains("任务已删除或不可用"))
+        precondition(!translated.contains("Private old name"))
+    }
+
     private static func checkWeeklyCommitments() throws {
         let root = temporaryRoot("WeeklyCommitmentCheck")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3331,6 +3361,10 @@ extension LogicCheck {
         let missing = WeeklyComparison(weekStart: snapshot.start, history: records, tasks: [split],
                                       sessions: [point], calendar: calendar)
         precondition(missing.changes.first?.task == nil && missing.actual == 0)
+        let pointRow = missing.breakdown?.rows.first { $0.id == draft.id }
+        precondition(pointRow?.task == nil && pointRow?.seconds == 0)
+        precondition(missing.breakdown?.rows.first { $0.id == split.id }?.seconds == nil)
+        precondition(!missing.markdown(in: .english)!.contains("Old"))
         let laterWeek = WeeklyCommitment(tasks: [later,split], now: stamp(9), calendar: calendar)
         try laterWeek.save(to: db, workspace: state.workspace, now: stamp(9), calendar: calendar)
         let crossed = FocusSession(taskID: split.id, taskTitle: "Cross", direction: "Work",
@@ -3338,6 +3372,8 @@ extension LogicCheck {
         let next = WeeklyComparison(weekStart: laterWeek.start, history: try load(), tasks: [later,split],
                                     sessions: [crossed], calendar: calendar)
         precondition(next.actual == 3600 && next.saved?.minutes == 135)
+        precondition(next.breakdown?.committedSeconds == 3600 && next.breakdown?.incidentalSeconds == 0)
+        checkWeeklyEffort(now: now, calendar: calendar)
         precondition(next.changes.count == 2 && next.changes.allSatisfy { $0.weeks == 2 })
         for day in [16,23,30] {
             let empty = WeeklyCommitment(tasks: [later,split], now: stamp(day), calendar: calendar)

@@ -1038,6 +1038,64 @@ struct WeeklyComparison: Sendable {
         let current: Int
         let weeks: Int
     }
+    struct Effort: Identifiable, Sendable {
+        let id: UUID
+        let task: TaskItem?
+        let committedMinutes: Int?
+        let seconds: Int?
+
+        func label(in language: AppLanguage) -> (title: String, detail: String) {
+            let cn = language == .simplifiedChinese
+            let group = committedMinutes.map { (cn ? "已承诺 " : "Committed ") + DailyPlan.duration($0) }
+                ?? (cn ? "临时投入" : "Incidental")
+            let prefix = seconds == nil ? "" : (cn ? "已记录 " : "Recorded ")
+            let tracked = prefix + WeeklyComparison.duration(seconds, in: language)
+            guard let task else {
+                return (cn ? "任务已删除或不可用" : "Deleted or unavailable task", group + " · " + tracked)
+            }
+            let status = task.isCompleted ? (cn ? "已完成" : "Completed") : (cn ? "未完成" : "Open")
+            return (task.title, [group, tracked, status].joined(separator: " · "))
+        }
+    }
+
+    struct Breakdown: Sendable {
+        let committedSeconds: Int
+        let incidentalSeconds: Int
+        let rows: [Effort]
+    }
+
+    static func duration(_ seconds: Int?, in language: AppLanguage) -> String {
+        guard let seconds else { return language == .simplifiedChinese ? "未计时" : "Untracked" }
+        if seconds < 60 { return "\(seconds)s" }
+        return DailyPlan.duration(seconds / 60) + (seconds % 60 == 0 ? "" : " \(seconds % 60)s")
+    }
+
+    func markdown(in language: AppLanguage) -> String? {
+        guard let saved, let breakdown else { return nil }
+        let cn = language == .simplifiedChinese
+        let title = cn ? "周计划对照" : "Weekly plan comparison"
+        let metrics = [
+            (cn ? "已确认 " : "Saved ") + saved.savedDay,
+            (cn ? "已承诺 " : "Committed ") + DailyPlan.duration(saved.minutes),
+            (cn ? "最新安排 " : "Latest ") + DailyPlan.duration(latest),
+            (cn ? "实际专注 " : "Actual ") + Self.duration(actual, in: language)
+        ]
+        let totals = [
+            (cn ? "承诺内已记录 " : "Recorded on commitments ") + Self.duration(breakdown.committedSeconds, in: language),
+            (cn ? "临时投入 " : "Incidental ") + Self.duration(breakdown.incidentalSeconds, in: language)
+        ]
+        let note = cn ? "按保存时的任务归类，显示当前完成状态。" : "Grouped by the saved plan. Status is current."
+        let lines = breakdown.rows.map { row in
+            let label = row.label(in: language)
+            let plain = label.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let escaped = plain.map { "\\`*_{}[]()<>|~&".contains($0) ? "\\\($0)" : String($0) }.joined()
+            return "- " + escaped + " — " + label.detail
+        }
+        return (["# TaskDeck · \(title) · \(saved.week)", "", metrics.joined(separator: " · "), "",
+                 totals.joined(separator: " · "), "", note, ""] + lines).joined(separator: "\n")
+    }
+
+    let breakdown: Breakdown?
     let saved: WeeklyCommitment?
     let latest: Int
     let actual: Int?
@@ -1055,13 +1113,28 @@ struct WeeklyComparison: Sendable {
         let interval = snapshot?.interval ?? DateInterval(start: weekStart, end: end)
         let current = WeeklyCommitment.plan(tasks, in: interval)
         latest = current.reduce(0) { $0 + $1.minutes }
-        let recorded = sessions.compactMap { $0.clipped(to: interval)?.durationSeconds }
-        actual = recorded.isEmpty ? nil : recorded.reduce(0, +)
-        guard let snapshot else { changes = []; added = 0; return }
+        var secondsByID: [UUID: Int] = [:]
+        for record in sessions {
+            guard let slice = record.clipped(to: interval) else { continue }
+            secondsByID[record.taskID, default: 0] += slice.durationSeconds
+        }
+        actual = secondsByID.isEmpty ? nil : secondsByID.values.reduce(0, +)
+        guard let snapshot else { breakdown = nil; changes = []; added = 0; return }
         let original = Set(snapshot.items.map(\.id))
         added = current.filter { !original.contains($0.id) }.count
         let currentByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.minutes) })
         let available = Dictionary(uniqueKeysWithValues: tasks.filter { !$0.isDeleted }.map { ($0.id, $0) })
+        // Classify by saved identity, even after a rename, reschedule or deletion.
+        let committed = snapshot.items.map { item in
+            Effort(id: item.id, task: available[item.id], committedMinutes: item.minutes, seconds: secondsByID[item.id])
+        }
+        let incidental = secondsByID.compactMap { id, seconds -> Effort? in
+            guard !original.contains(id) else { return nil }
+            return Effort(id: id, task: available[id], committedMinutes: nil, seconds: seconds)
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        breakdown = Breakdown(committedSeconds: committed.compactMap(\.seconds).reduce(0, +),
+                              incidentalSeconds: incidental.compactMap(\.seconds).reduce(0, +),
+                              rows: committed + incidental)
         var counts: [UUID: Int] = [:]
         for row in history where row.week <= week {
             for item in row.items { counts[item.id, default: 0] += 1 }

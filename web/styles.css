@@ -760,6 +760,10 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
 .weekChoice h3{font-size:14px;letter-spacing:0}
 #comparisonWeek{width:auto;max-width:100%;font-size:12px;min-height:32px}
 .commitmentTotals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;background:var(--tint);padding:10px;border-radius:7px;margin:8px 0}
+.weekEffort{margin:8px 0 12px}
+.weekEffort summary{margin:4px 0;color:var(--accent)}
+.weekEffort .commitmentTotals{grid-template-columns:repeat(2,minmax(0,1fr))}
+.weekEffort button{margin-top:8px;max-width:100%;white-space:normal;height:auto;min-height:32px}
 .commitmentTotals>div{min-width:0;overflow-wrap:anywhere}
 .commitmentTotals strong{display:block;font:600 14px var(--mono);color:var(--accent);overflow-wrap:anywhere}
 .commitmentRow{padding:6px 0;border-top:1px solid var(--line)}

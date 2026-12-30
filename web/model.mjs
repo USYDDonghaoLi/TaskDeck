@@ -2734,18 +2734,30 @@ export function compareWeekPlan(workspace, week) {
   const start = saved?.start ?? +date(week), end = saved?.end ?? +plusDays(week,7);
   const current = plannedInWindow(deck,start,end);
   const sum = rows => rows.reduce((total,row)=>total+row.minutes,0);
+  const secondsByID = new Map();
   let actual = null;
   for (const record of deck.focusSessions) {
     const from = Date.parse(record.startedAt), to = Date.parse(record.endedAt);
     const seconds = weeklySeconds(record,start,end);
     if (seconds || (record.durationSeconds === 0 && from < end && (from === to ? from >= start : to > start))) {
       actual = (actual ?? 0) + seconds;
+      secondsByID.set(record.taskID,(secondsByID.get(record.taskID) ?? 0)+seconds);
     }
   }
   const result = {saved,latest:sum(current),actual,changes:[],added:0};
   if (!saved) return result;
   const tasks = new Map(deck.tasks.filter(t=>!t.deletedAt).map(t=>[t.id,t]));
   const original = new Set(saved.items.map(row=>row.id));
+  // A task's current schedule and completion status cannot change its saved group.
+  const committed = saved.items.map(({id,minutes})=>({
+    id,task:tasks.get(id),committedMinutes:minutes,seconds:secondsByID.get(id) ?? null
+  }));
+  const incidental = [...secondsByID.keys()].filter(id=>!original.has(id)).sort().map(id=>({
+    id,task:tasks.get(id),committedMinutes:null,seconds:secondsByID.get(id)
+  }));
+  const total = rows => rows.reduce((sum,row)=>sum+(row.seconds ?? 0),0);
+  result.breakdown = {committedSeconds:total(committed),incidentalSeconds:total(incidental),
+    rows:[...committed,...incidental]};
   const latest = new Map(current.map(row=>[row.id,row.minutes]));
   const counts = new Map();
   for (const row of history) {

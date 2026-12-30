@@ -1223,6 +1223,7 @@ private struct WeeklyCommitmentPanel: View {
     }
     @State private var proposed: Proposal?
     @State private var history: [WeeklyCommitment] = []
+    @State private var copiedWeek: String?
     @State private var offset = 0
     @State private var error = false
     @State private var scheduling: TaskItem?
@@ -1249,6 +1250,9 @@ private struct WeeklyCommitmentPanel: View {
                 let comparison = WeeklyComparison(weekStart: weeks[offset], history: history,
                                                   tasks: store.tasks, sessions: focus.sessions)
                 summary(comparison)
+                if let breakdown = comparison.breakdown {
+                    effortDetails(breakdown, report: comparison)
+                }
                 if comparison.saved == nil && offset == 0 {
                     Button {
                         proposed = Proposal(plan: WeeklyCommitment(tasks: store.tasks, now: Date()), workspace: store.dailyWorkspace)
@@ -1292,12 +1296,11 @@ private struct WeeklyCommitmentPanel: View {
     }
 
     @ViewBuilder private func summary(_ report: WeeklyComparison) -> some View {
-        let actual = report.actual.map { $0 == 0 ? "0s" : ReportActivity.duration($0, precise: true).lowercased() }
         HStack(spacing: 8) {
             metric(language.text("已承诺", "Committed"),
                    report.saved.map { DailyPlan.duration($0.minutes) } ?? language.text("未记录", "Not saved"))
             metric(language.text("最新安排", "Latest"), DailyPlan.duration(report.latest))
-            metric(language.text("实际专注", "Actual"), actual ?? language.text("未计时", "Untracked"))
+            metric(language.text("实际专注", "Actual"), WeeklyComparison.duration(report.actual, in: language.current))
         }.padding(10).background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 7))
         if let saved = report.saved {
             let removed = report.changes.filter { $0.current == 0 && $0.task != nil }.count
@@ -1309,6 +1312,49 @@ private struct WeeklyCommitmentPanel: View {
         Text(language.text("按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。",
                            "Blocks count by start date. Actual includes saved sessions. Repeat flags mark open tasks committed in multiple weeks."))
             .font(.caption).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func effortDetails(_ breakdown: WeeklyComparison.Breakdown, report: WeeklyComparison) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    metric(language.text("承诺内已记录", "Recorded on commitments"),
+                           WeeklyComparison.duration(breakdown.committedSeconds, in: language.current))
+                    metric(language.text("临时投入", "Incidental"),
+                           WeeklyComparison.duration(breakdown.incidentalSeconds, in: language.current))
+                }
+                Text(language.text("按保存时的任务归类，显示当前完成状态。",
+                                   "Grouped by the saved plan. Status is current."))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
+                if !breakdown.rows.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(breakdown.rows) { row in
+                                let label = row.label(in: language.current)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(label.title).lineLimit(1).help(label.title)
+                                    Text(label.detail).font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }.frame(height: min(160, CGFloat(breakdown.rows.count * 48)))
+                }
+                Button {
+                    guard let text = report.markdown(in: language.current) else { return }
+                    NSPasteboard.general.clearContents()
+                    if NSPasteboard.general.setString(text, forType: .string) {
+                        copiedWeek = report.saved?.week
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedWeek = nil }
+                    }
+                } label: {
+                    Text(copiedWeek == report.saved?.week ? language.text("已复制", "Copied")
+                         : language.text("复制周对照 Markdown", "Copy comparison as Markdown"))
+                }.buttonStyle(.bordered).controlSize(.small)
+            }.padding(.vertical, 6)
+        } label: {
+            Text(language.text("承诺内与临时投入", "Committed and incidental focus"))
+                .font(.system(size: 13, weight: .medium))
+        }
     }
 
     private func changeRow(_ change: WeeklyComparison.Change) -> some View {
