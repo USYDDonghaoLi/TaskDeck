@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import UserNotifications
 
 @main
 struct LogicCheck {
@@ -13,6 +14,8 @@ struct LogicCheck {
         try checkSchedulesAndWidgetCompletion()
         try checkRepeatSchedules()
         try checkDeadlinesAndSkipping()
+        try checkCustomReminders()
+        try checkReminderMigration()
         try checkScheduleMigration()
         try checkDailyPlanning()
         checkQuickEntry()
@@ -31,7 +34,7 @@ struct LogicCheck {
         try checkArchiveRoundTrip()
         try checkCompletionStreak()
         checkLanguagePreference()
-        print("TaskDeck storage, migration, backup, editing, planning, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
+        print("TaskDeck storage, migration, backup, editing, planning, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
 
     private static func checkRepeatSchedules() throws {
@@ -218,6 +221,129 @@ struct LogicCheck {
         let afterFailure = TaskStore(databaseURL: url, calendar: calendar)
         precondition(afterFailure.tasks.count == 5 && afterFailure.pendingTasks.contains { $0.id == overflow.id })
         precondition(FocusStore(databaseURL: url).active?.taskID == overflow.id)
+    }
+
+    @MainActor
+    private static func checkCustomReminders() throws {
+        let root = temporaryRoot("TaskDeckCustomReminders")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        func date(_ stamp: String) -> Date { ISO8601DateFormatter().date(from: stamp)! }
+        let first = date("2026-11-01T08:30:41Z")
+        let second = date("2026-11-01T09:30:41Z")
+        // Inspect requests only. Never register a notification or ask for access.
+        func requested(_ item: TaskItem, now: Date) -> Date? {
+            guard let request = TaskDeckShared.reminderRequest(for: item, language: .english, now: now) else {
+                return nil
+            }
+            let trigger = request.trigger as! UNCalendarNotificationTrigger
+            let components = trigger.dateComponents
+            precondition(request.identifier == item.id.uuidString && !trigger.repeats)
+            precondition(components.calendar?.identifier == .gregorian && components.timeZone?.secondsFromGMT() == 0)
+            return components.date
+        }
+
+        let inbox = store.add(direction: "", title: "No plan", estimatedMinutes: 15, dueAt: nil,
+                              reminderEnabled: true, reminderAt: second)!
+        precondition(inbox.effectiveReminderAt == second && requested(inbox, now: first) == second)
+        precondition(requested(inbox, now: second) == nil && calendar.component(.second, from: second) == 41)
+        let scheduled = store.reschedule(inbox, to: first)!
+        precondition(scheduled.reminderAt == second && requested(scheduled, now: first) == second)
+        let moved = store.reschedule(scheduled, to: nil)!
+        precondition(moved.reminderAt == second && moved.reminderEnabled && moved.dueAt == nil)
+        var draft = moved
+        draft.dueAt = second
+        draft.reminderAt = first
+        precondition(requested(draft, now: first) == nil)
+        draft.reminderAt = nil
+        let automatic = store.update(draft)!
+        precondition(automatic.effectiveReminderAt == second && requested(automatic, now: first) == second)
+        precondition(store.reschedule(automatic, to: nil)?.reminderEnabled == false)
+        draft.reminderAt = second
+        draft.reminderEnabled = false
+        precondition(store.update(draft)?.reminderAt == nil && requested(draft, now: first) == nil)
+        draft = inbox
+        draft.deletedAt = first
+        precondition(requested(draft, now: first) == nil)
+        draft.deletedAt = nil
+        draft.completedAt = first
+        precondition(requested(draft, now: first) == nil)
+        let unplanned = TaskItem(direction: "", title: "Legacy", estimatedMinutes: 5, reminderEnabled: true)
+        precondition(!unplanned.reminderEnabled && unplanned.effectiveReminderAt == nil)
+        let off = TaskItem(direction: "", title: "Disabled", estimatedMinutes: 5, reminderAt: second)
+        precondition(off.reminderAt == nil && !off.reminderEnabled)
+
+        // Move a 02:30 reminder into the spring gap. Skip must reject stale reminder changes.
+        let march = date("2026-03-07T17:00:00Z")
+        let repeatTask = store.add(direction: "", title: "Morning", estimatedMinutes: 25,
+                                   dueAt: march, reminderEnabled: true, recurrence: .daily,
+                                   reminderAt: date("2026-03-07T10:30:00Z"))!
+        var revision = repeatTask
+        revision.reminderAt = date("2026-03-07T10:30:41Z")
+        let revised = store.update(revision)!
+        precondition(store.skipOccurrence(repeatTask, now: march) == nil)
+        let skipped = store.skipOccurrence(revised, now: march)!
+        precondition(skipped.dueAt == date("2026-03-08T16:00:00Z"))
+        precondition(skipped.reminderAt == date("2026-03-08T10:30:41Z"))
+        let repeated = store.toggle(skipped, now: skipped.dueAt!)!
+        precondition(repeated.reminderAt == date("2026-03-09T10:30:41Z"))
+        let unscheduled = store.reschedule(repeated, to: nil)!
+        precondition(unscheduled.reminderAt == repeated.reminderAt && unscheduled.recurrence == .none)
+        let reloaded = TaskStore(databaseURL: url).tasks.first { $0.id == unscheduled.id }!
+        precondition(reloaded.reminderEnabled && reloaded.effectiveReminderAt == unscheduled.reminderAt)
+
+        let autumn = date("2026-10-31T16:00:00Z")
+        let widgetTask = store.add(direction: "", title: "Widget", estimatedMinutes: 5, dueAt: autumn,
+                               reminderEnabled: true, recurrence: .daily, deadlineDay: "2026-11-02",
+                               reminderAt: date("2026-10-31T08:30:41Z"))!
+        precondition(focus.beginOrToggle(widgetTask, now: autumn.addingTimeInterval(-30)))
+        let completion = try TaskDeckShared.completeTask(id: widgetTask.id, at: url, now: autumn, calendar: calendar)!
+        let successor = completion.nextTask!
+        precondition(successor.dueAt == date("2026-11-01T17:00:00Z") && successor.deadlineDay == "2026-11-03")
+        precondition(successor.reminderAt == first && requested(successor, now: autumn) == first)
+        focus.refreshFromDatabase()
+        precondition(focus.active == nil && focus.seconds(for: widgetTask.id) == 30)
+        var early = successor
+        early.reminderAt = second
+        early.recurrenceFromCompletion = true
+        precondition(early.nextOccurrence(after: autumn, calendar: calendar)?.reminderAt == second)
+
+        let outside = Date(timeIntervalSince1970: 253_402_300_800)
+        early.reminderAt = outside
+        precondition(store.update(early) == nil && requested(early, now: autumn) == nil)
+        precondition(store.add(direction: "", title: "Invalid", estimatedMinutes: 5, dueAt: nil,
+                               reminderEnabled: true, reminderAt: outside) == nil)
+        let overflow = store.add(direction: "", title: "Overflow", estimatedMinutes: 5, dueAt: march,
+                                 reminderEnabled: true, recurrence: .daily,
+                                 reminderAt: outside.addingTimeInterval(-1))!
+        precondition(store.skipOccurrence(overflow, now: march) == nil)
+        precondition(focus.beginOrToggle(overflow, now: march))
+        do {
+            _ = try TaskDeckShared.completeTask(id: overflow.id, at: url, now: march.addingTimeInterval(5), calendar: calendar)
+            preconditionFailure("Invalid reminder shift completed a task")
+        } catch let error as TaskDatabaseError {
+            precondition(error.operation == "Repeat task")
+        }
+        let persisted = TaskStore(databaseURL: url).tasks.first { $0.id == overflow.id }!
+        precondition(!persisted.isCompleted && persisted.generatedNextTaskID == nil && persisted.dueAt == march)
+        precondition(FocusStore(databaseURL: url).active?.taskID == overflow.id)
+        let utc = DayStamp.gregorian(.gmt)
+        let earliest = date("1583-01-01T00:00:00Z")
+        precondition(DayStamp.supportsReminder(earliest) && !DayStamp.supportsReminder(earliest.addingTimeInterval(-1)))
+        precondition(DayStamp.shiftedReminder(earliest, from: outside.addingTimeInterval(-1),
+                                             to: march, calendar: utc) == nil)
+        for boundary in [earliest, second.addingTimeInterval(0.75), outside.addingTimeInterval(-1)] {
+            let item = TaskItem(direction: "", title: "Boundary", estimatedMinutes: 5,
+                                reminderEnabled: true, reminderAt: boundary)
+            let json = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [item], focusSessions: [], activeFocus: nil))
+            guard case .archive(let result) = try TaskDeckArchiveCodec.decode(json) else {
+                preconditionFailure("Reminder failed to round-trip")
+            }
+            precondition(result.tasks[0].reminderAt?.timeIntervalSince1970 == boundary.timeIntervalSince1970.rounded(.down))
+        }
     }
 
     private static func checkQuickEntry() {
@@ -861,7 +987,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 5)
+        precondition(schemaVersion == 6)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -897,7 +1023,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v5") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v6") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -936,6 +1062,7 @@ struct LogicCheck {
             ALTER TABLE tasks DROP COLUMN deadline_day;
             ALTER TABLE tasks DROP COLUMN recurrence_interval;
             ALTER TABLE tasks DROP COLUMN recurrence_from_completion;
+            ALTER TABLE tasks DROP COLUMN reminder_at;
             UPDATE tasks SET original_estimated_minutes = NULL;
             PRAGMA user_version = 4;
             CREATE TRIGGER block_upgrade BEFORE UPDATE ON tasks
@@ -954,7 +1081,7 @@ struct LogicCheck {
         let oldVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
         let columns = try scalarRawSQLite(at: url, sql: """
             SELECT COUNT(*) FROM pragma_table_info('tasks')
-            WHERE name IN ('deadline_day','recurrence_interval','recurrence_from_completion')
+            WHERE name IN ('deadline_day','recurrence_interval','recurrence_from_completion','reminder_at')
             """)
         precondition(oldVersion == 4 && columns == 0)
         try executeRawSQLite(at: url, sql: "DROP TRIGGER block_upgrade")
@@ -962,8 +1089,8 @@ struct LogicCheck {
         let database = try TaskDatabase(url: url)
         let upgraded = try database.loadTasks()
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(upgraded == [task] && version == 5)
-        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v5") }!
+        precondition(upgraded == [task] && version == 6)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v6") }!
         let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         precondition(backupVersion == 4)
         var edited = task
@@ -982,7 +1109,8 @@ struct LogicCheck {
         for (index, field) in [
             "deadline_day = '2026-02-29'", "deadline_day = '2026-01-01' || char(0) || 'x'",
             "recurrence_interval = 0", "recurrence_interval = 100", "recurrence_interval = 1.5",
-            "recurrence_from_completion = 2"
+            "recurrence_from_completion = 2", "reminder_at = 'bad'", "reminder_at = 1e999",
+            "reminder_at = 253402300800", "reminder_at = -20000000000"
         ].enumerated() {
             let bad = database.backupDirectory.appendingPathComponent("bad-day-\(index).sqlite3")
             try FileManager.default.copyItem(at: url, to: bad)
@@ -1002,6 +1130,67 @@ struct LogicCheck {
         let restored = try database.loadTasks()
         let legacyBytes = try Data(contentsOf: cleanBackup)
         precondition(restored == [task] && legacyBytes == cleanLegacyBytes)
+    }
+
+    private static func checkReminderMigration() throws {
+        let root = temporaryRoot("TaskDeckReminderMigration")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let date = Date(timeIntervalSince1970: 1_788_000_015)
+        let task = TaskItem(direction: "Test", title: "Existing reminder", estimatedMinutes: 10,
+                            dueAt: date, reminderEnabled: true, createdAt: date)
+        let active = ActiveFocus(taskID: task.id, taskTitle: task.title, direction: task.direction,
+                                 initiatedAt: date, estimatedMinutes: 10, runningSince: date, accumulatedSeconds: 0)
+        try TaskDatabase(url: url).replaceAll(tasks: [task], sessions: [], active: active)
+        try executeRawSQLite(at: url, sql: "ALTER TABLE tasks DROP COLUMN reminder_at; PRAGMA user_version = 5;")
+        let before = try Data(contentsOf: url)
+        let legacy = try TaskDatabase(url: url, readOnly: true).loadTasks()
+        let unchanged = try Data(contentsOf: url)
+        precondition(legacy == [task] && legacy[0].effectiveReminderAt == date && before == unchanged)
+        let db = try TaskDatabase(url: url)
+        let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v6") }!
+        let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
+        let afterUpgrade = try db.loadTasks()
+        precondition(version == 6 && oldVersion == 5 && afterUpgrade == [task])
+        var custom = task
+        custom.reminderAt = date.addingTimeInterval(-123)
+        let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 5, reminderEnabled: true,
+                             createdAt: date.addingTimeInterval(1), reminderAt: date)
+        try db.replaceTasks([custom, inbox])
+        // Older builds write only known columns. The new column must survive their UPDATEs.
+        try executeRawSQLite(at: url, sql: "UPDATE tasks SET title = title; PRAGMA user_version = 5;")
+        for _ in 0..<2 {
+            let loaded = try TaskDatabase(url: url).loadTasks()
+            precondition(loaded == [custom, inbox])
+        }
+        let json = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [custom, inbox],
+                                                                  focusSessions: [], activeFocus: active))
+        guard case .archive(let archive) = try TaskDeckArchiveCodec.decode(json) else {
+            preconditionFailure("Expected reminder archive")
+        }
+        precondition(archive.schemaVersion == 5 && archive.tasks == [custom, inbox] && archive.activeFocus == active)
+        let defaultEncoded = try JSONEncoder().encode(inbox)
+        let defaultDecoded = try JSONDecoder().decode(TaskItem.self, from: defaultEncoded)
+        precondition(defaultDecoded == inbox)
+        let noCustom = Data(#"[{"title":"Off","reminderAt":"2026-11-01T09:30:41Z"},{"title":"None","reminderEnabled":true,"reminderAt":null}]"#.utf8)
+        let disabled = try TaskDeckArchiveCodec.decodeLegacyTasks(noCustom)
+        precondition(disabled.allSatisfy { !$0.reminderEnabled && $0.reminderAt == nil })
+        for field in [
+            #"123"#, #"true"#, #""""#, #""2026-02-29T00:00:00Z""#, #""2026-03-07T24:00:00Z""#,
+            #""2026-03-07T08:30:00.250Z""#, #""2026-03-07T08:30:00+00:00""#, #""1582-12-31T23:59:59Z""#
+        ] {
+            let bad = Data("[{\"title\":\"Invalid\",\"reminderEnabled\":false,\"reminderAt\":\(field)}]".utf8)
+            do {
+                _ = try TaskDeckArchiveCodec.decode(bad)
+                preconditionFailure("Invalid reminder was accepted: \(field)")
+            } catch is DecodingError {}
+        }
+        try db.restoreBackup(at: backup.url)
+        let restored = try db.loadTasks()
+        let runtime = try db.loadActiveFocus()
+        let restoredVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
+        precondition(restoredVersion == 6 && restored == [task] && runtime == active)
     }
 
     private static func checkEstimateAndTimingArchive() throws {

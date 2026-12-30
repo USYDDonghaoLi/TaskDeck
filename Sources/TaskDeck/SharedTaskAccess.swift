@@ -156,7 +156,7 @@ enum TaskDeckShared {
         var nextTask: TaskItem?
         if completed.generatedNextTaskID == nil, completed.recurrence != .none {
             guard let schedule = completed.nextOccurrence(after: now, calendar: calendar) else {
-                throw TaskDatabaseError(operation: "Repeat task", message: "The next date or deadline is out of range")
+                throw TaskDatabaseError(operation: "Repeat task", message: "The next plan, deadline or reminder is out of range")
             }
             let next = TaskItem(
                 direction: completed.direction,
@@ -173,7 +173,8 @@ enum TaskDeckShared {
                 },
                 deadlineDay: schedule.deadlineDay,
                 recurrenceInterval: completed.recurrenceInterval,
-                recurrenceFromCompletion: completed.recurrenceFromCompletion
+                recurrenceFromCompletion: completed.recurrenceFromCompletion,
+                reminderAt: schedule.reminderAt
             )
             tasks[index].generatedNextTaskID = next.id
             tasks.append(next)
@@ -188,14 +189,16 @@ enum TaskDeckShared {
         language: AppLanguage,
         now: Date = Date()
     ) -> UNNotificationRequest? {
-        guard task.reminderEnabled, !task.isDeleted, !task.isCompleted,
-              let date = task.dueAt, date > now else { return nil }
+        guard !task.isDeleted, !task.isCompleted, let date = task.effectiveReminderAt,
+              DayStamp.supportsPlan(date), DayStamp.supportsReminder(task.reminderAt),
+              date.timeIntervalSince1970.rounded(.down) > now.timeIntervalSince1970 else { return nil }
         let content = UNMutableNotificationContent()
         content.title = "TASKDECK // \(task.displayDirection(in: language).uppercased())"
         content.body = task.title
         content.sound = .default
-        let components = Calendar.current.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second], from: date
+        // An absolute trigger must distinguish both occurrences of a repeated local hour.
+        let components = DayStamp.gregorian(.gmt).dateComponents(
+            [.calendar, .timeZone, .year, .month, .day, .hour, .minute, .second], from: date
         )
         return UNNotificationRequest(
             identifier: task.id.uuidString,

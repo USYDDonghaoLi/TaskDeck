@@ -2,6 +2,7 @@ import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTas
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   focusRecords, focusRecordDirection, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
+  effectiveReminderAt, reminderQueue, inputInstant,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -87,6 +88,9 @@ function demo() {
 
 // Store the deck and sample ownership together. Never overwrite a corrupt or newer workspace.
 const storageKey = 'taskdeck.web.v1';
+const reminderKey = 'taskdeck.reminders.v1';
+let reminderCheckpoint = [], lastCheckpoint = '', shownReminders = [], remindersSuspended = false;
+let reminderLabels = [];
 let saved = null, state, locked = false;
 const encode = data => JSON.stringify({deck:JSON.parse(serializeDeck(data.deck)),samples:data.samples});
 function decode(raw) {
@@ -100,6 +104,10 @@ function warn(message) {
 try {
   saved = localStorage.getItem(storageKey);
   state = saved ? decode(saved) : demo();
+  if (saved) {
+    try { reminderCheckpoint = JSON.parse(sessionStorage.getItem(reminderKey)); }
+    catch { /* A fresh tab starts with only future reminders. */ }
+  }
   if (!saved) {
     const raw = encode(state);
     localStorage.setItem(storageKey,raw);
@@ -135,7 +143,7 @@ function error(message) {
   if (modal.open) $('#formError').textContent = message;
   else toast(message);
 }
-function change(mutate) {
+function change(mutate, replaceWorkspace = false) {
   try {
     if (locked) throw new Error('Workspace unavailable. Check Settings.');
     const copy = structuredClone(state);
@@ -144,6 +152,7 @@ function change(mutate) {
       const raw = encode(copy);
       if (localStorage.getItem(storageKey)!==saved) {
         clearRecordUndo();
+        suspendReminders();
         throw new Error('This workspace changed in another tab. Reload before editing.');
       }
       try { localStorage.setItem(storageKey,raw); }
@@ -151,6 +160,8 @@ function change(mutate) {
       saved = raw;
     }
     state = copy;
+    if (replaceWorkspace) reminderCheckpoint = [];
+    remindersSuspended = false;
     render();
     return true;
   } catch (e) { error(e.message); return false; }
@@ -159,12 +170,13 @@ window.addEventListener('storage', e => {
   if ((e.key!==storageKey && e.key!==null) || e.newValue===saved) return;
   clearRecordUndo();
   if (modal.open || !e.newValue) {
+    suspendReminders();
     const message = 'The workspace changed in another tab. Reload before saving.';
     if (modal.open) error(message);
     return warn(message);
   }
-  try { state = decode(e.newValue); saved = e.newValue; render(); }
-  catch { warn('Could not load changes from another tab.'); }
+  try { state = decode(e.newValue); saved = e.newValue; remindersSuspended = false; render(); }
+  catch { suspendReminders(); warn('Could not load changes from another tab.'); }
 });
 function complete(deck,copy,id) {
   const next = toggleTask(deck,id).generatedNextTaskID;
@@ -227,9 +239,12 @@ function row(t) {
   const plan = t.dueAt ? 'Plan ' + (planDay===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : 'Inbox';
   const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, planDay);
   const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">Deadline ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
+  const past = !done && t.reminderAt && Date.parse(t.reminderAt) <= Date.now();
+  const reminder = t.reminderAt ? `<span class="customReminder${past ? ' past' : ''}" data-reminder-at="${esc(t.reminderAt)}">
+    ${icon('bell')}<span>${past ? 'Past reminder' : 'Reminder'} ${esc(reminderLabel(t.reminderAt))}</span></span>` : '';
   const skip = !done && t.recurrence !== 'none' && !t.generatedNextTaskID
     ? `<button type="button" class="small" data-action="skip" ${active ? 'disabled' : ''}
-        title="${active ? 'Finish focus before skipping' : 'Move the plan and deadline to the next occurrence'}">Skip once</button>` : '';
+        title="${active ? 'Finish focus before skipping' : 'Move the plan, deadline and reminder to the next occurrence'}">Skip once</button>` : '';
   const steps = t.subtasks.length ? `<span>${icon('steps')}${t.subtasks.filter(s=>s.completedAt).length}/${t.subtasks.length}</span>` : '';
   const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" title="${t.priority}">${icon('flag')}</span>`;
   const playing=active&&state.deck.activeFocus.runningSince;
@@ -238,8 +253,8 @@ function row(t) {
     <button type="button" data-action="${t.deletedAt?'restore':'edit'}" class="taskName" title="${esc(t.title)}">
       <strong>${priority}<span>${esc(t.title)}</span></strong>
       <span class="meta"><span class="group"><i style="--dot:${color(group)}"></i>${esc(group)}</span>
-      <span>${plan}</span>${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled?icon('bell'):''}</span>
-      ${deadline}
+      <span>${plan}</span>${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
+      ${deadline}${reminder}
     </button>
     ${t.deletedAt?'<button data-action="restore" class="small">Restore</button>':`
     ${!done&&!t.dueAt?'<button data-action="schedule" class="small">Today</button>':skip}
@@ -271,6 +286,8 @@ function renderList() {
   renderSlots();
   $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} Completed <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
     (tasks.length?'':`<p class="empty">${q||applied.length?'No matching tasks.':view==='trash'?'Trash is empty.':view==='completed'?'Completed tasks will appear here.':'No tasks here yet.'}</p>`);
+  reminderLabels = [...$('#list').querySelectorAll('.task:not(.done) [data-reminder-at]')]
+    .map(label => ({label, at: Date.parse(label.dataset.reminderAt)}));
   $('#quick').hidden = !!q || ['trash','completed','overdue'].includes(view);
   renderQuickPreview();
 }
@@ -365,6 +382,7 @@ function render() {
   renderList();
   renderFocus();
   renderActivity();
+  refreshReminders();
 }
 function dialog(title,body,save,onSubmit,extra='') {
   modal.innerHTML=`<form><div class="sectionTitle"><h2 id="modalTitle">${title}</h2>${button('close','close','Close')}</div>
@@ -443,7 +461,7 @@ function dataDialog() {
       if(!modal.open || !form.isConnected) return;
       dialog('Replace workspace?',`<p>Import ${incoming.tasks.length} tasks and ${incoming.focusSessions.length} focus records? This replaces all tasks, history and the running timer in this browser.</p>
         <button type="button" class="secondary" data-action="backup">Back up current data</button>`,'Replace workspace',()=>{
-        const ok=change((deck,copy)=>{copy.deck=incoming;copy.samples=[];});
+        const ok=change((deck,copy)=>{copy.deck=incoming;copy.samples=[];}, true);
         if(ok) {clearRecordUndo();navigate('today');toast('Backup imported.');}
         return ok;
       });
@@ -669,6 +687,41 @@ document.addEventListener('keydown',e=>{
   if(e.key==='/') {e.preventDefault();$('#query').focus();}
   if(e.key.toLowerCase()==='n') {e.preventDefault();editor();}
 });
+function reminderLabel(stamp) {
+  return recordLocal(stamp).replace('T', ' ').replace(/:00$/, '');
+}
+function suspendReminders() {
+  remindersSuspended = true;
+  reminderCheckpoint = [];
+  refreshReminders();
+}
+function refreshReminders() {
+  const {checkpoint, pending} = remindersSuspended ? {checkpoint: [], pending: []}
+    : reminderQueue(state.deck, reminderCheckpoint);
+  reminderCheckpoint = checkpoint;
+  const encoded = JSON.stringify(checkpoint);
+  if (encoded !== lastCheckpoint) {
+    try {
+      if (checkpoint.length) sessionStorage.setItem(reminderKey, encoded);
+      else sessionStorage.removeItem(reminderKey);
+    } catch { /* In-page delivery still works when tab storage is unavailable. */ }
+    lastCheckpoint = encoded;
+  }
+  if (pending.length === shownReminders.length && pending.every((task, i) => task === shownReminders[i])) return;
+  shownReminders = pending;
+  $('#reminderBanner').hidden = !pending.length;
+  $('#dismissReminders').textContent = pending.length > 1 ? 'Dismiss all' : 'Dismiss';
+  $('#pendingReminders').innerHTML = pending.map(task => `<li>
+    <time>${esc(reminderLabel(effectiveReminderAt(task)))}</time><span>${esc(task.title)}</span>
+  </li>`).join('');
+}
+$('#dismissReminders').onclick = () => {
+  // A different reminder may have become due since the last refresh.
+  const dismissed = new Set(shownReminders.map(task => task.id));
+  reminderCheckpoint = reminderCheckpoint.filter(([id]) => !dismissed.has(id));
+  refreshReminders();
+};
+
 let lastCheck=Date.now();
 function refresh() {
   const now=Date.now();
@@ -677,11 +730,14 @@ function refresh() {
     tick();
     if(Math.floor(lastCheck/15000)!==Math.floor(now/15000)) renderActivity();
   }
-  for(const task of state.deck.tasks) {
-    if(!task.reminderEnabled||task.completedAt||task.deletedAt) continue;
-    const due=Date.parse(task.dueAt);
-    if(due>lastCheck&&due<=now) toast('Planned now · '+task.title);
+  // Update the affected label in place without disturbing a focused row or draft.
+  for (const {label, at} of reminderLabels) {
+    const past = at <= now;
+    if (label.classList.contains('past') === past) continue;
+    label.classList.toggle('past', past);
+    label.querySelector('span').textContent = (past ? 'Past reminder ' : 'Reminder ') + reminderLabel(label.dataset.reminderAt);
   }
+  refreshReminders();
   lastCheck=now;
 }
 render();
@@ -690,6 +746,12 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();
 
 function editor(t) {
   const initial = t ? t.dueAt && new Date(t.dueAt) : targetDay();
+  const reminderMode = t?.reminderEnabled ? t.reminderAt ? 'custom' : 'plan' : 'off';
+  let reminderSeed = t?.reminderAt ? new Date(t.reminderAt) : null;
+  function customReminder(value) {
+    const local = value?.length === 16 ? value + ':00' : value;
+    return reminderSeed && local === recordLocal(reminderSeed) ? reminderSeed : inputInstant(local);
+  }
   const localTime = date => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   const choices = (values, current) => values.map(value =>
     option(value, value[0].toUpperCase() + value.slice(1), current)).join('');
@@ -727,7 +789,17 @@ function editor(t) {
         <option value="completion" ${t?.recurrenceFromCompletion ? 'selected' : ''}>Completion date</option>
       </select></label>
     </div>
-    <label class="inline"><input type="checkbox" name="reminderEnabled" ${t?.reminderEnabled ? 'checked' : ''}>Remind me at plan time while this page is open</label>
+    <div class="reminderFields">
+      <label>Reminder<select name="reminderMode">
+        ${option('off', 'Off', reminderMode)}
+        ${option('plan', 'At plan time', reminderMode)}
+        ${option('custom', 'Custom date & time', reminderMode)}
+      </select></label>
+      <label hidden>Reminder date &amp; time<input type="datetime-local" name="reminderAt" step="1" required
+        value="${reminderSeed ? recordLocal(reminderSeed) : ''}"></label>
+      <p data-reminder-hint hidden>Reminders appear here while the page is open.</p>
+      <p class="deadline late" data-reminder-warning role="status"></p>
+    </div>
     <label>Notes<textarea name="notes" rows="2" placeholder="Optional">${esc(t?.notes)}</textarea></label>
     <div class="sectionTitle">Steps<button type="button" class="small" data-add-step>${icon('plus')} Add step</button></div>
     <div data-steps>${(t?.subtasks ?? []).map(stepRow).join('')}</div>`;
@@ -752,15 +824,42 @@ function editor(t) {
     saveTask(deck, {
       id: t?.id, title: data.get('title'), direction: data.get('direction'), notes: data.get('notes'),
       estimatedMinutes: Number(data.get('estimatedMinutes')), priority: data.get('priority'), dueAt,
-      deadlineDay: data.get('deadlineDay') || null, reminderEnabled: data.has('reminderEnabled'),
+      deadlineDay: data.get('deadlineDay') || null, reminderEnabled: data.get('reminderMode') !== 'off',
+      reminderAt: data.get('reminderMode') === 'custom' ? customReminder(data.get('reminderAt')) : null,
       recurrence: data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
       recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks
     }, now);
   }), trash);
   const fields = form.elements;
   const steps = form.querySelector('[data-steps]');
+  function syncReminder() {
+    const mode = fields.reminderMode;
+    mode.querySelector('[value="plan"]').disabled = !fields.day.value;
+    if (!fields.day.value && mode.value === 'plan') mode.value = 'off';
+    const custom = mode.value === 'custom';
+    fields.reminderAt.closest('label').hidden = fields.reminderAt.disabled = !custom;
+    form.querySelector('[data-reminder-hint]').hidden = mode.value === 'off';
+    const warning = form.querySelector('[data-reminder-warning]');
+    warning.textContent = '';
+    if (mode.value === 'off') return;
+    const unchanged = t && initial && fields.day.value === dayKey(initial) && fields.time.value === localTime(initial);
+    const plan = unchanged ? initial : fields.day.value && fields.time.value ? new Date(fields.day.value + 'T' + fields.time.value) : null;
+    if (custom && !reminderSeed) {
+      const now = Date.now();
+      const before = plan ? (Math.floor(+plan / 60000) - 15) * 60000 : 0;
+      reminderSeed = new Date(before > now ? before : (Math.ceil(now / 60000) + 15) * 60000);
+      fields.reminderAt.value = recordLocal(reminderSeed);
+    }
+    try {
+      const instant = custom ? customReminder(fields.reminderAt.value) : plan;
+      if (instant && instant <= new Date()) warning.textContent = 'This time has passed. Saving it will not trigger a new reminder.';
+    } catch (e) {
+      warning.textContent = e.message;
+    }
+  }
   function syncSchedule() {
-    for (const field of [fields.time, fields.recurrence, fields.reminderEnabled]) field.disabled = !fields.day.value;
+    for (const field of [fields.time, fields.recurrence]) field.disabled = !fields.day.value;
+    syncReminder();
     const repeat = fields.day.value ? fields.recurrence.value : 'none';
     const unit = {daily: 'days', weekly: 'weeks', monthly: 'months'}[repeat];
     form.querySelector('[data-repeat-options]').hidden = repeat === 'none';
@@ -778,6 +877,9 @@ function editor(t) {
   }
   schedule(initial);
   fields.day.addEventListener('input', syncSchedule);
+  fields.time.addEventListener('input', syncReminder);
+  fields.reminderMode.addEventListener('change', syncReminder);
+  fields.reminderAt.addEventListener('input', syncReminder);
   fields.deadlineDay.addEventListener('input', syncSchedule);
   fields.recurrence.addEventListener('change', syncSchedule);
   form.addEventListener('click', event => {

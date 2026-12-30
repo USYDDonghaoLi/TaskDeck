@@ -472,6 +472,55 @@ struct TaskDeadlineLabel: View {
     }
 }
 
+/// Refresh once at the notification boundary even if the user keeps the editor open.
+struct ReminderStatus<Content: View>: View {
+    let trigger: Date
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var elapsed: Date?
+
+    var body: some View {
+        let passed = trigger <= Date() || elapsed == trigger
+        return content(passed)
+            .task(id: trigger) {
+                guard !passed else { return }
+                while trigger > Date() {
+                    // Bound individual sleeps for dates many years away.
+                    let delay = min(86_400, max(0, trigger.timeIntervalSinceNow))
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+                elapsed = trigger
+            }
+    }
+}
+
+struct TaskReminderLabel: View {
+    let task: TaskItem
+
+    var body: some View {
+        if task.reminderAt != nil, let date = task.effectiveReminderAt {
+            ReminderStatus(trigger: Self.triggerDate(date)) { passed in
+                let past = !task.isCompleted && passed
+                let title = past ? "Past reminder" : "Reminder"
+                Label("\(title) \(Self.timestamp(date))", systemImage: past ? "bell.slash" : "bell.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(past ? DeckTheme.warning : (task.isCompleted ? DeckTheme.muted : DeckTheme.cyan))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // Notification requests use whole-second calendar components.
+    static func triggerDate(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: floor(date.timeIntervalSince1970))
+    }
+
+    static func timestamp(_ date: Date, calendar: Calendar = .current) -> String {
+        let time = LocalTimeInput.clock(date, in: calendar)
+        let display = time.hasSuffix(":00") ? String(time.prefix(5)) : time
+        return "\(DayStamp.string(date, calendar: calendar)) \(display)"
+    }
+}
+
 private struct TaskCard: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var notifications: NotificationManager
@@ -568,6 +617,7 @@ private struct TaskCard: View {
                 }
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(DeckTheme.muted)
+                TaskReminderLabel(task: task)
                 TaskDeadlineLabel(task: task)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -634,7 +684,7 @@ private struct TaskCard: View {
                     }
                 }
                 if !task.isCompleted {
-                    if task.dueAt != nil && task.recurrence == .none && !task.reminderEnabled {
+                    if task.dueAt != nil && task.recurrence == .none && (!task.reminderEnabled || task.reminderAt != nil) {
                         Button(language.text("移到收件箱", "Move to Inbox")) { reschedule(to: nil) }
                     }
                     if canOfferSkip {
@@ -715,7 +765,7 @@ private struct TaskCard: View {
     private var planDetails: some View {
         if let dueAt = task.dueAt {
             Label(language.text("计划 ", "Planned ") + dueText(dueAt),
-                  systemImage: task.reminderEnabled ? "bell.fill" : "calendar")
+                  systemImage: task.reminderEnabled && task.reminderAt == nil ? "bell.fill" : "calendar")
                 .foregroundStyle(isOverdue(dueAt) && !task.isCompleted ? DeckTheme.warning : DeckTheme.muted)
         }
         if task.recurrence != .none {

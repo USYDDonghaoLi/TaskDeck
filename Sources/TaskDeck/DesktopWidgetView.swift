@@ -172,11 +172,12 @@ private struct DesktopTaskRow: View {
                     Label("\(task.estimatedMinutes)M", systemImage: "timer")
                     if let dueAt = task.dueAt {
                         Label(dueAt.formatted(.dateTime.hour().minute().locale(language.current.locale)),
-                              systemImage: task.reminderEnabled ? "bell.fill" : "clock")
+                              systemImage: task.reminderEnabled && task.reminderAt == nil ? "bell.fill" : "clock")
                     }
                 }
                 .font(.system(size: 7, weight: .bold))
                 .foregroundStyle(DeckTheme.muted)
+                TaskReminderLabel(task: task)
                 TaskDeadlineLabel(task: task)
             }
             Spacer(minLength: 2)

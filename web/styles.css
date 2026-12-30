@@ -138,6 +138,10 @@ select option{background:var(--panel);color:var(--text)}
 .meta .i,.length .i{width:15px;height:15px}
 .deadline{display:block;margin-top:4px;color:#acc7e5;font-size:12px;overflow-wrap:anywhere}
 .deadline.late,#modal .deadline.late{color:#ffb783}
+.customReminder{display:flex;align-items:center;gap:5px;color:#9adccb;font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+.customReminder .i{width:14px;height:14px}
+.customReminder.past{color:#ffb783}
+.done .customReminder{color:var(--muted)}
 #modal .deadline{margin-top:0}
 #modal .deadline:empty{display:none}
 .task [data-action=skip]{min-height:36px}
@@ -196,6 +200,12 @@ details[open] summary .i{transform:none}
 .bar:last-child b,.bar:hover b{background:linear-gradient(#6ae6ca,#3ec1aa)}
 #toast,#warning{border:1px solid #435d64;color:#dbf8f3;background:#193437;font-size:14px;border-radius:10px;padding:12px 16px;overflow-wrap:anywhere}
 #warning{margin-bottom:18px}
+#reminderBanner{position:sticky;top:8px;z-index:3;margin:0 0 18px;padding:12px 16px;background:#193437;border:1px solid #43736e;border-radius:12px;box-shadow:0 4px 16px #020a112b}
+#reminderBanner h2{gap:8px;color:var(--accent)}
+#pendingReminders{max-height:min(28vh,180px);overflow:auto;padding:0;list-style:none;font-size:14px;overflow-wrap:anywhere}
+#pendingReminders li{display:flex;gap:3px 12px;align-items:baseline;flex-wrap:wrap;margin-top:6px}
+#pendingReminders time{font-variant-numeric:tabular-nums;font-size:12px;color:#b7d4d4}
+#pendingReminders span{flex:1 1 170px}
 #toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);max-width:90%;width:max-content;z-index:6;box-shadow:0 10px 45px #0004}
 
 
@@ -211,6 +221,10 @@ dialog[open]{animation:appear .17s ease-out}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .planFields{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.2fr);gap:12px}
 #modal .planFields label,#modal [data-repeat-options] label{grid-template-columns:minmax(0,1fr)}
+.reminderFields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:7px 12px}
+#modal .reminderFields label{grid-template-columns:minmax(0,1fr)}
+.reminderFields p,.reminderFields label:has(select):has(+label[hidden]){grid-column:1/-1}
+@media(max-width:540px){.reminderFields{grid-template-columns:minmax(0,1fr)}}
 #modal [data-repeat-options] [hidden]+label{grid-column:1/-1}
 #modal .inline,.liveSteps label,.step{display:flex;gap:9px;align-items:center;overflow-wrap:anywhere}
 input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}

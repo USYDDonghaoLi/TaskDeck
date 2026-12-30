@@ -12,6 +12,12 @@ Web data stays in the current browser. Transfer JSON backups manually through **
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
+## Set a reminder independently
+
+Leave reminders off, use the plan time or choose a custom date and time, including in the Inbox. Manual rescheduling keeps a custom reminder in place. A planned reminder follows the schedule. New or skipped occurrences advance custom reminders and deadlines with the plan.
+
+Mac uses authorized system notifications. Keep the web page open to see reminders, including simultaneous ones. Use version 2.10.0 or newer on both clients when transferring custom reminders.
+
 ## Correct your focus history
 
 Open focus history in the report area. Filter by period or search a task, direction or note. Add missed time to an existing task, correct a range or edit a note. A note edit preserves the recorded seconds. Changing the timestamps recomputes the duration. Edits apply to the whole record even when reports split it across midnight.
@@ -20,7 +26,7 @@ Sessions may touch but cannot overlap. Manual time must be in the past and clear
 
 ## Plan around a deadline
 
-The plan controls daily capacity and reminders. An independent deadline stays put when you reschedule a task or move it into the Inbox. Cards flag late plans and past deadlines.
+The plan controls daily capacity and reminders set to the plan time. An independent deadline stays put when you reschedule a task or move it into the Inbox. Cards flag late plans and past deadlines.
 
 Repeat every 1–99 days, weeks or months, or on weekdays. Count from the planned day or from completion. **Skip once** advances the plan and deadline without recording a completion.
 
@@ -203,6 +209,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.9.0 (Build 24).
+Current version: TaskDeck 2.10.0 (Build 25).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

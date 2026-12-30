@@ -555,7 +555,7 @@ private extension FocusSession {
     var historyInterval: String {
         let calendar = DayStamp.gregorian(.current)
         func stamp(_ date: Date) -> String {
-            "\(DayStamp.string(date, calendar: calendar)) \(LocalRecordTime.clock(date, in: calendar))"
+            "\(DayStamp.string(date, calendar: calendar)) \(LocalTimeInput.clock(date, in: calendar))"
         }
         return "Start \(stamp(startedAt))    End \(stamp(endedAt))"
     }
@@ -710,7 +710,7 @@ private struct FocusHistoryView: View {
     }
 }
 
-private struct LocalRecordTime {
+struct LocalTimeInput {
     private let original: Date
     var day: Date
     var time: String
@@ -748,8 +748,8 @@ private struct FocusRecordDraft {
     let existing: FocusSession?
     let calendar: Calendar
     var taskID: UUID?
-    var start: LocalRecordTime
-    var end: LocalRecordTime
+    var start: LocalTimeInput
+    var end: LocalTimeInput
     var changeTime = false
     var note: String
 
@@ -758,8 +758,8 @@ private struct FocusRecordDraft {
         calendar = DayStamp.gregorian(timeZone)
         let latest = min(active?.initiatedAt ?? now, now)
         let suggestedEnd = Date(timeIntervalSince1970: floor(latest.timeIntervalSince1970))
-        start = LocalRecordTime(existing?.startedAt ?? suggestedEnd.addingTimeInterval(-1_500), calendar: calendar)
-        end = LocalRecordTime(existing?.endedAt ?? suggestedEnd, calendar: calendar)
+        start = LocalTimeInput(existing?.startedAt ?? suggestedEnd.addingTimeInterval(-1_500), calendar: calendar)
+        end = LocalTimeInput(existing?.endedAt ?? suggestedEnd, calendar: calendar)
         note = existing?.note ?? ""
     }
 
@@ -875,7 +875,7 @@ private struct FocusRecordEditor: View {
         }
     }
 
-    private func timeRow(_ label: String, value: Binding<LocalRecordTime>) -> some View {
+    private func timeRow(_ label: String, value: Binding<LocalTimeInput>) -> some View {
         HStack(spacing: 12) {
             Text(label).frame(width: 42, alignment: .leading)
             DatePicker("\(label) date", selection: value.day, displayedComponents: .date)
@@ -915,7 +915,7 @@ private struct HistoryTaskPicker: View {
         let date = task.dueAt ?? task.completedAt ?? task.createdAt
         let kind = task.dueAt != nil ? "Plan" : task.isCompleted ? "Done" : "Created"
         let completed = task.isCompleted && task.dueAt != nil ? " · Done" : ""
-        let clock = LocalRecordTime.clock(date, in: DayStamp.gregorian(.current)).prefix(5)
+        let clock = LocalTimeInput.clock(date, in: DayStamp.gregorian(.current)).prefix(5)
         return "\(task.title) · \(kind) \(DayStamp.string(date)) \(clock)\(completed) · \(task.displayDirection(in: .english))"
     }
 }

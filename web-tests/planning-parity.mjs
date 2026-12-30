@@ -62,14 +62,17 @@ for (const [origin, finished, deadlineDay] of [
       for (const recurrenceFromCompletion of [false,true]) {
         for (const skipping of [false,true]) {
           const sample = newDeck();
+          const reminderAt = new Date(origin);
+          reminderAt.setSeconds(23);
           const task = structuredClone(saveTask(sample, {title:'Occurrence', estimatedMinutes:10,
+            reminderEnabled:true, reminderAt,
             dueAt:new Date(origin), deadlineDay, recurrence, recurrenceInterval, recurrenceFromCompletion}, stamp));
           if (skipping) skipOccurrence(sample, task.id, stamp);
           else toggleTask(sample, task.id, stamp);
           const next = sample.tasks.at(-1);
           assert.equal(sample.tasks.length, skipping ? 1 : 2);
           occurrences.push({task, now:stamp.toISOString().replace('.000Z','Z'), skipping,
-            plan:next.dueAt, deadline:next.deadlineDay});
+            plan:next.dueAt, deadline:next.deadlineDay, reminder:next.reminderAt});
         }
       }
     }

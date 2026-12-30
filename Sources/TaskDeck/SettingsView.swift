@@ -519,6 +519,7 @@ struct SettingsView: View {
             _ = try TaskDeckArchiveCodec.decode(data)
             guard confirmImport() else { return }
             try store.importArchive(data, focusStore: focus)
+            notifications.reconcileTaskReminders()
             refreshBackups()
             showStatus(
                 language.format("导入完成：%d 个任务。修改前数据库已备份。", "Import complete: %d tasks. The previous database was backed up.", store.activeTasks.count),
@@ -603,11 +604,9 @@ struct SettingsView: View {
         alert.addButton(withTitle: language.text("取消", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let previousTasks = store.activeTasks
         do {
             try store.restoreBackup(backup, focusStore: focus)
-            previousTasks.forEach(notifications.cancel)
-            store.activeTasks.forEach(notifications.schedule)
+            notifications.reconcileTaskReminders()
             refreshBackups()
             showStatus(language.text("数据库恢复完成；恢复前状态也已备份。", "Database restored; the pre-restore state was also backed up."), isError: false)
         } catch {

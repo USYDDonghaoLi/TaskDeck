@@ -490,7 +490,8 @@ final class TaskDatabase {
             original_estimated_minutes INTEGER,
             deadline_day TEXT,
             recurrence_interval INTEGER NOT NULL DEFAULT 1,
-            recurrence_from_completion INTEGER NOT NULL DEFAULT 0
+            recurrence_from_completion INTEGER NOT NULL DEFAULT 0,
+            reminder_at REAL
         );
         CREATE INDEX IF NOT EXISTS tasks_due_at_idx ON tasks(due_at);
         CREATE INDEX IF NOT EXISTS tasks_completed_at_idx ON tasks(completed_at);
@@ -544,13 +545,14 @@ final class TaskDatabase {
             ("tasks", "original_estimated_minutes", "INTEGER"),
             ("tasks", "deadline_day", "TEXT"),
             ("tasks", "recurrence_interval", "INTEGER NOT NULL DEFAULT 1"),
-            ("tasks", "recurrence_from_completion", "INTEGER NOT NULL DEFAULT 0")
+            ("tasks", "recurrence_from_completion", "INTEGER NOT NULL DEFAULT 0"),
+            ("tasks", "reminder_at", "REAL")
         ]
         let missing = try additions.filter { try !columnExists($0.1, in: $0.0, database: database) }
         let version = try scalarInt(database, sql: "PRAGMA user_version")
-        if missing.isEmpty && version >= 5 { return }
-        if !missing.isEmpty {
-            try createBackup(from: database, reason: "before-schema-v5")
+        if missing.isEmpty && version >= 6 { return }
+        if !missing.isEmpty || version > 0 {
+            try createBackup(from: database, reason: "before-schema-v6")
         }
 
         try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
@@ -567,7 +569,9 @@ final class TaskDatabase {
                 WHERE original_estimated_minutes IS NULL;
                 CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks(deleted_at);
                 """)
-            if version < 5 { try execute(database, sql: "PRAGMA user_version = 5") }
+            if try scalarInt(database, sql: "PRAGMA user_version") < 6 {
+                try execute(database, sql: "PRAGMA user_version = 6")
+            }
             try execute(database, sql: "COMMIT")
         } catch {
             try? execute(database, sql: "ROLLBACK")
@@ -579,7 +583,8 @@ final class TaskDatabase {
         // Read older backups directly without changing their schema.
         let additions = [
             ("deleted_at", "NULL"), ("original_estimated_minutes", "NULL"),
-            ("deadline_day", "NULL"), ("recurrence_interval", "1"), ("recurrence_from_completion", "0")
+            ("deadline_day", "NULL"), ("recurrence_interval", "1"), ("recurrence_from_completion", "0"),
+            ("reminder_at", "NULL")
         ]
         let columns = try additions.map { name, fallback in
             try columnExists(name, in: "tasks", database: database) ? name : fallback
@@ -607,14 +612,17 @@ final class TaskDatabase {
             guard sqlite3_column_type(statement, 14) == SQLITE_NULL
                     || (sqlite3_column_type(statement, 14) == SQLITE_TEXT && sqlite3_column_bytes(statement, 14) == 10),
                   sqlite3_column_type(statement, 15) == SQLITE_INTEGER,
-                  sqlite3_column_type(statement, 16) == SQLITE_INTEGER else {
+                  sqlite3_column_type(statement, 16) == SQLITE_INTEGER,
+                  [SQLITE_NULL, SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(statement, 17)) else {
                 throw TaskDatabaseError(operation: "Read task", message: "Invalid schedule fields")
             }
             let deadline = nullableText(statement, 14)
             let interval = Int(sqlite3_column_int64(statement, 15))
             let basis = sqlite3_column_int64(statement, 16)
-            guard deadline.map(DayStamp.isValid) ?? true, (1...99).contains(interval), basis == 0 || basis == 1 else {
-                throw TaskDatabaseError(operation: "Read task", message: "Invalid deadline or repetition")
+            let reminderAt = date(statement, 17)
+            guard deadline.map(DayStamp.isValid) ?? true, (1...99).contains(interval), basis == 0 || basis == 1,
+                  DayStamp.supportsReminder(reminderAt) else {
+                throw TaskDatabaseError(operation: "Read task", message: "Invalid reminder, deadline or repetition")
             }
             tasks.append(TaskItem(
                 id: id,
@@ -634,7 +642,8 @@ final class TaskDatabase {
                 deletedAt: deletedAt,
                 deadlineDay: deadline,
                 recurrenceInterval: interval,
-                recurrenceFromCompletion: basis == 1
+                recurrenceFromCompletion: basis == 1,
+                reminderAt: reminderAt
             ))
             result = sqlite3_step(statement)
         }
@@ -671,8 +680,8 @@ final class TaskDatabase {
             id, direction, title, notes, estimated_minutes, priority,
             due_at, reminder_enabled, recurrence, created_at,
             completed_at, generated_next_task_id, deleted_at, original_estimated_minutes,
-            deadline_day, recurrence_interval, recurrence_from_completion
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            deadline_day, recurrence_interval, recurrence_from_completion, reminder_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             direction = excluded.direction,
             title = excluded.title,
@@ -682,6 +691,7 @@ final class TaskDatabase {
             priority = excluded.priority,
             due_at = excluded.due_at,
             reminder_enabled = excluded.reminder_enabled,
+            reminder_at = excluded.reminder_at,
             recurrence = excluded.recurrence,
             deadline_day = excluded.deadline_day,
             recurrence_interval = excluded.recurrence_interval,
@@ -693,7 +703,7 @@ final class TaskDatabase {
         """
         for task in tasks {
             guard task.hasValidScheduleFields else {
-                throw TaskDatabaseError(operation: "Save task", message: "Invalid deadline or repetition")
+                throw TaskDatabaseError(operation: "Save task", message: "Invalid reminder, deadline or repetition")
             }
             let statement = try prepare(database, sql: sql)
             defer { sqlite3_finalize(statement) }
@@ -714,6 +724,7 @@ final class TaskDatabase {
             try bind(task.deadlineDay, to: statement, at: 15, database: database)
             sqlite3_bind_int(statement, 16, Int32(task.recurrenceInterval))
             sqlite3_bind_int(statement, 17, task.recurrenceFromCompletion ? 1 : 0)
+            bind(task.reminderAt, to: statement, at: 18)
             try stepDone(database, statement: statement)
         }
         try syncSubtasks(for: tasks, in: database)

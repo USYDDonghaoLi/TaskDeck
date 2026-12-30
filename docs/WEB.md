@@ -19,6 +19,14 @@ The first visit includes sample tasks and sample activity. Select **Remove sampl
 - Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
 - Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
+### Reminders
+
+Select **Off**, **At plan time** or **Custom date & time**. An Inbox task can have a custom reminder. Moving the task into the Inbox turns off a plan-time reminder. A custom reminder stays fixed across manual rescheduling. A repeat or skip shifts it by the same number of local calendar days as the plan. A past date stays visible without ringing again.
+
+Keep this page open. The browser lists simultaneous reminders together. Dismiss the banner to clear them. A reload of the same tab can recover undismissed alerts. A new tab skips past alerts. No browser or push permission is needed. macOS uses system notifications when authorized.
+
+Backups still use version 5. The optional `reminderAt` stores a UTC instant to the second. With `reminderEnabled` on and no custom time, a scheduled task uses its plan. Older clients may show a custom reminder at plan time, drop an Inbox reminder or omit the custom value on export. Keep an original backup when downgrading.
+
 ### Focus history
 
 Open **History** in Activity or **Focus history** in Reports to see full records. On Mac use the history control in the report panel. Search by task, direction or note. Filters include records that touch the selected period. The history week starts on Monday. Mac weekly reports follow the system calendar. Report totals use only the portion of a record inside the report period.
@@ -30,7 +38,7 @@ Open **History** in Activity or **Focus history** in Reports to see full records
 
 ### Deadlines, repeats and saved views
 
-Set **Deadline** with or without a plan. This is a local calendar day, so it survives a change of time zone. Plan dates and times still control the daily budget, the Overdue list and reminders. Moving a task to the Inbox removes its schedule and repeat rule and keeps its deadline. To find late tasks across lists, open **All tasks → Filters → Past deadline**.
+Set **Deadline** with or without a plan. This is a local calendar day, so it survives a change of time zone. Plan dates and times control the daily budget, the Overdue list and plan-time reminders. Moving a task to the Inbox removes its schedule and repeat rule and keeps its deadline. To find late tasks across lists, open **All tasks → Filters → Past deadline**.
 
 Choose daily, weekly or monthly with an interval from 1 to 99, or weekdays. The default advances from the original plan to the first future occurrence. Repeating from completion uses the local completion day and preserves the planned time. Months without the target day use their last day. **Skip once** moves the existing task along the planned cadence, even for completion-based repeats. End an active or paused timer first. A successor or skip moves the deadline by the calendar-day change in the plan. Manual edits and budget deferrals leave the deadline alone.
 

@@ -33,6 +33,8 @@ enum DeadlineWarning {
 }
 
 struct TaskComposerView: View {
+    private enum ReminderMode { case off, planned, custom }
+
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var notifications: NotificationManager
     @EnvironmentObject private var focus: FocusStore
@@ -50,7 +52,9 @@ struct TaskComposerView: View {
     @State private var dueAt: Date
     @State private var deadlineEnabled: Bool
     @State private var deadlineDay: String?
-    @State private var reminderEnabled: Bool
+    @State private var reminderMode: ReminderMode
+    @State private var reminderCalendar: Calendar
+    @State private var customReminder: LocalTimeInput?
     @State private var recurrence: TaskRecurrence
     @State private var recurrenceInterval: Int
     @State private var recurrenceFromCompletion: Bool
@@ -72,7 +76,11 @@ struct TaskComposerView: View {
         _dueAt = State(initialValue: editingTask?.dueAt ?? defaultTime)
         _deadlineEnabled = State(initialValue: editingTask?.deadlineDay != nil)
         _deadlineDay = State(initialValue: editingTask?.deadlineDay)
-        _reminderEnabled = State(initialValue: editingTask?.reminderEnabled ?? false)
+        let calendar = DayStamp.gregorian(.current)
+        _reminderCalendar = State(initialValue: calendar)
+        _customReminder = State(initialValue: editingTask?.reminderAt.map { LocalTimeInput($0, calendar: calendar) })
+        let enabled = editingTask?.reminderEnabled == true
+        _reminderMode = State(initialValue: !enabled ? .off : (editingTask?.reminderAt != nil ? .custom : .planned))
         _recurrence = State(initialValue: editingTask?.recurrence ?? .none)
         _recurrenceInterval = State(initialValue: editingTask?.recurrenceInterval ?? 1)
         _recurrenceFromCompletion = State(initialValue: editingTask?.recurrenceFromCompletion ?? false)
@@ -125,7 +133,7 @@ struct TaskComposerView: View {
         }
         .onChange(of: hasDueDate) { enabled in
             if !enabled {
-                reminderEnabled = false
+                if reminderMode == .planned { reminderMode = .off }
                 recurrence = .none
             }
         }
@@ -388,23 +396,111 @@ struct TaskComposerView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
 
-            if hasDueDate {
-                repeatOptions
-                Toggle(language.text("在计划时间发送提醒", "Notify at the planned time"), isOn: $reminderEnabled)
-                    .toggleStyle(.switch)
-                if reminderEnabled && notifications.authorizationStatus == .denied {
-                    Label(language.text(
-                        "通知权限已关闭，可在“系统设置 → 通知 → TaskDeck”中开启",
-                        "Notifications are disabled. Enable TaskDeck in System Settings → Notifications."
-                    ), systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(DeckTheme.warning)
-                }
-            }
+            if hasDueDate { repeatOptions }
+            reminderOptions
         }
         .font(.system(size: 10, weight: .medium))
         .padding(12)
         .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var reminderSelection: Binding<ReminderMode> {
+        Binding(
+            get: { reminderMode == .planned && !hasDueDate ? .off : reminderMode },
+            set: { mode in
+                if mode == .custom, customReminder == nil {
+                    let date = Self.suggestedReminder(for: hasDueDate ? dueAt : nil)
+                    customReminder = LocalTimeInput(date, calendar: reminderCalendar)
+                }
+                reminderMode = mode
+            }
+        )
+    }
+
+    private static func suggestedReminder(for plan: Date?, now: Date = Date()) -> Date {
+        if let plan {
+            let before = Date(timeIntervalSince1970: floor(plan.timeIntervalSince1970 / 60) * 60 - 900)
+            if before > now { return before }
+        }
+        return Date(timeIntervalSince1970: ceil(now.timeIntervalSince1970 / 60) * 60 + 900)
+    }
+
+    private var reminderTime: Date? {
+        switch reminderMode {
+        case .off: return nil
+        case .planned: return hasDueDate ? dueAt : nil
+        case .custom: return customReminder?.resolved(in: reminderCalendar)
+        }
+    }
+
+    private var validReminder: Bool {
+        guard reminderMode == .custom else { return true }
+        guard let reminderTime else { return false }
+        return DayStamp.supportsReminder(reminderTime)
+    }
+
+    @ViewBuilder
+    private var reminderOptions: some View {
+        Divider()
+        Picker("Reminder", selection: reminderSelection) {
+            Text("Off").tag(ReminderMode.off)
+            if hasDueDate { Text("At plan time").tag(ReminderMode.planned) }
+            Text("Custom date & time").tag(ReminderMode.custom)
+        }
+        .pickerStyle(.segmented)
+
+        if reminderMode == .custom, let input = Binding($customReminder) {
+            HStack {
+                DatePicker("Reminder date", selection: input.day, displayedComponents: .date)
+                    .datePickerStyle(.field)
+                    .environment(\.calendar, reminderCalendar)
+                    .environment(\.timeZone, reminderCalendar.timeZone)
+                TextField("HH:mm:ss", text: input.time)
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .frame(width: 90)
+                    .accessibilityLabel("Reminder time")
+                    .accessibilityHint("Use 24-hour time, for example 14:30:00.")
+                Text("24-hour example 14:30:00")
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            Text(recurrence == .none
+                 ? "Changing or removing the plan keeps this reminder."
+                 : "Changing the plan keeps this reminder. Repeating or skipping shifts it with the next plan.")
+                .foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if !validReminder {
+            let issue = reminderTime == nil
+                ? "Enter a valid local time in HH:mm:ss format."
+                : "Choose a reminder between 1583 and 9999 UTC."
+            Label(issue, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(DeckTheme.warning)
+        } else if let date = reminderTime {
+            let preview = TaskReminderLabel.timestamp(date, calendar: reminderCalendar)
+            if editingTask?.isCompleted == true {
+                Label("\(preview) · Notifications pause while completed.", systemImage: "bell.slash")
+                    .foregroundStyle(DeckTheme.muted)
+            } else {
+                ReminderStatus(trigger: TaskReminderLabel.triggerDate(date)) { passed in
+                    if passed {
+                        Label("\(preview) · Past time. Saving will not send a notification.", systemImage: "bell.slash")
+                            .foregroundStyle(DeckTheme.warning)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("\(preview) · \(reminderCalendar.timeZone.identifier)", systemImage: "bell.fill")
+                                .foregroundStyle(DeckTheme.cyan)
+                            if notifications.authorizationStatus == .denied {
+                                Text("Notifications are disabled. Enable TaskDeck in System Settings → Notifications.")
+                                    .foregroundStyle(DeckTheme.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -475,7 +571,7 @@ struct TaskComposerView: View {
     }
 
     private var canSave: Bool {
-        TaskItem.hasTitle(title) && (!deadlineEnabled || deadlineDay.map(DayStamp.isValid) == true)
+        TaskItem.hasTitle(title) && validReminder && (!deadlineEnabled || deadlineDay.map(DayStamp.isValid) == true)
     }
 
     private func priorityColor(_ item: TaskPriority) -> Color {
@@ -487,6 +583,9 @@ struct TaskComposerView: View {
     }
 
     private func persistDraft() -> TaskItem? {
+        guard canSave else { return nil }
+        let reminder = reminderTime
+        let customTime = reminderMode == .custom ? reminder : nil
         let deadline = deadlineEnabled ? deadlineDay : nil
         let rule: TaskRecurrence = hasDueDate ? recurrence : .none
         let interval = rule.supportsInterval ? recurrenceInterval : 1
@@ -499,7 +598,8 @@ struct TaskComposerView: View {
             task.estimatedMinutes = estimatedMinutes
             task.priority = priority
             task.dueAt = hasDueDate ? dueAt : nil
-            task.reminderEnabled = reminderEnabled && hasDueDate
+            task.reminderEnabled = reminder != nil
+            task.reminderAt = customTime
             task.deadlineDay = deadline
             task.recurrence = rule
             task.recurrenceInterval = interval
@@ -514,12 +614,13 @@ struct TaskComposerView: View {
             estimatedMinutes: estimatedMinutes,
             priority: priority,
             dueAt: hasDueDate ? dueAt : nil,
-            reminderEnabled: reminderEnabled && hasDueDate,
+            reminderEnabled: reminder != nil,
             recurrence: rule,
             subtasks: subtasks,
             deadlineDay: deadline,
             recurrenceInterval: interval,
-            recurrenceFromCompletion: fromCompletion
+            recurrenceFromCompletion: fromCompletion,
+            reminderAt: customTime
         )
     }
 
@@ -529,11 +630,16 @@ struct TaskComposerView: View {
             saveFailed = true
             return
         }
-        if let editingTask { notifications.cancel(for: editingTask) }
-        if savedTask.reminderEnabled && notifications.authorizationStatus == .notDetermined {
-            notifications.requestAuthorization()
+        if let editingTask, editingTask.effectiveReminderAt != savedTask.effectiveReminderAt {
+            notifications.cancel(for: editingTask)
         }
-        notifications.schedule(for: savedTask)
+        if let date = savedTask.effectiveReminderAt, TaskReminderLabel.triggerDate(date) > Date(), !savedTask.isCompleted {
+            if notifications.authorizationStatus == .notDetermined {
+                if editingTask?.effectiveReminderAt != date { notifications.requestAuthorization() }
+            } else if notifications.authorizationStatus != .denied {
+                notifications.schedule(for: savedTask)
+            }
+        }
         focus.updateActiveTaskDetails(from: savedTask)
         dismiss()
     }

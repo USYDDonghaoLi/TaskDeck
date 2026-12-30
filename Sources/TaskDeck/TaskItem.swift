@@ -103,15 +103,41 @@ enum DayStamp {
             && utc.component(.era, from: date) == 1
     }
 
-    static func shifted(_ day: String, from old: Date, to new: Date, calendar: Calendar) -> String? {
+    static func supportsReminder(_ date: Date?) -> Bool {
+        guard let date else { return true }
+        return supportsPlan(date) && utc.component(.year, from: date) >= 1583
+    }
+
+    private static func movedDay(_ day: Date, from old: Date, to new: Date, calendar: Calendar) -> Date? {
         let local = gregorian(calendar.timeZone)
-        guard let deadline = date(day, calendar: utc),
-              let base = civilDay(old, calendar: local), let next = civilDay(new, calendar: local),
+        guard let base = civilDay(old, calendar: local), let next = civilDay(new, calendar: local),
               let delta = utc.dateComponents([.day], from: base, to: next).day,
-              let moved = utc.date(byAdding: .day, value: delta, to: deadline),
-              utc.component(.era, from: moved) == 1,
+              let moved = utc.date(byAdding: .day, value: delta, to: day),
+              utc.component(.era, from: moved) == 1 else { return nil }
+        return moved
+    }
+
+    static func shifted(_ day: String, from old: Date, to new: Date, calendar: Calendar) -> String? {
+        guard let deadline = date(day, calendar: utc),
+              let moved = movedDay(deadline, from: old, to: new, calendar: calendar),
               (1583...9999).contains(utc.component(.year, from: moved)) else { return nil }
         return string(moved, calendar: utc)
+    }
+
+    static func shiftedReminder(_ date: Date, from old: Date, to new: Date, calendar: Calendar) -> Date? {
+        let local = gregorian(calendar.timeZone)
+        guard supportsReminder(date), let original = civilDay(date, calendar: local),
+              let moved = movedDay(original, from: old, to: new, calendar: local) else { return nil }
+        // A zero-day shift must preserve even the second occurrence of a repeated local hour.
+        if moved == original { return date }
+        var target = utc.dateComponents([.year, .month, .day], from: moved)
+        let clock = local.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        target.hour = clock.hour
+        target.minute = clock.minute
+        target.second = clock.second
+        target.nanosecond = clock.nanosecond
+        guard let result = local.date(from: target), supportsReminder(result) else { return nil }
+        return result
     }
 }
 
@@ -212,7 +238,10 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     let originalEstimatedMinutes: Int
     var priority: TaskPriority
     var dueAt: Date?
-    var reminderEnabled: Bool
+    var reminderEnabled: Bool {
+        didSet { if !reminderEnabled { reminderAt = nil } }
+    }
+    var reminderAt: Date?
     var recurrence: TaskRecurrence
     let createdAt: Date
     var completedAt: Date?
@@ -241,7 +270,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         subtasks: [Subtask] = [],
         deadlineDay: String? = nil,
         recurrenceInterval: Int = 1,
-        recurrenceFromCompletion: Bool = false
+        recurrenceFromCompletion: Bool = false,
+        reminderAt: Date? = nil
     ) {
         self.id = id
         self.direction = direction.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -251,7 +281,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.originalEstimatedMinutes = Self.validOriginalEstimate(originalEstimatedMinutes) ?? self.estimatedMinutes
         self.priority = priority
         self.dueAt = dueAt
-        self.reminderEnabled = reminderEnabled && dueAt != nil
+        self.reminderEnabled = reminderEnabled && (dueAt != nil || reminderAt != nil)
+        self.reminderAt = reminderEnabled ? reminderAt : nil
         self.recurrence = dueAt == nil ? .none : recurrence
         self.deadlineDay = deadlineDay
         self.recurrenceInterval = self.recurrence.supportsInterval ? recurrenceInterval : 1
@@ -265,6 +296,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     var isCompleted: Bool { completedAt != nil }
     var isDeleted: Bool { deletedAt != nil }
+    var effectiveReminderAt: Date? { reminderEnabled ? (reminderAt ?? dueAt) : nil }
 
     // Skip moves a repeating task in place. An old widget must not finish its next occurrence.
     var planToken: String { dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled" }
@@ -279,19 +311,22 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
             && (1...99).contains(recurrenceInterval)
             && (recurrence.supportsInterval || recurrenceInterval == 1)
             && (recurrence != .none || !recurrenceFromCompletion)
-            && (dueAt != nil || (recurrence == .none && !reminderEnabled))
+            && (dueAt != nil || recurrence == .none)
+            && DayStamp.supportsReminder(reminderAt)
+            && (reminderEnabled ? effectiveReminderAt != nil : reminderAt == nil)
     }
 
     func nextOccurrence(
         after now: Date, calendar: Calendar, skipping: Bool = false
-    ) -> (dueAt: Date, deadlineDay: String?)? {
+    ) -> (dueAt: Date, deadlineDay: String?, reminderAt: Date?)? {
         guard let dueAt, let next = recurrence.nextDate(
             after: dueAt, completedAt: now, calendar: calendar,
             interval: recurrenceInterval, fromCompletion: recurrenceFromCompletion && !skipping
         ) else { return nil }
-        guard let deadlineDay else { return (next, nil) }
-        guard let shifted = DayStamp.shifted(deadlineDay, from: dueAt, to: next, calendar: calendar) else { return nil }
-        return (next, shifted)
+        let deadline = deadlineDay.flatMap { DayStamp.shifted($0, from: dueAt, to: next, calendar: calendar) }
+        let reminder = reminderAt.flatMap { DayStamp.shiftedReminder($0, from: dueAt, to: next, calendar: calendar) }
+        guard deadlineDay == nil || deadline != nil, reminderAt == nil || reminder != nil else { return nil }
+        return (next, deadline, reminder)
     }
 
     /// A day's plan counts only work scheduled for that day. Completing a
@@ -331,6 +366,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case priority
         case dueAt
         case reminderEnabled
+        case reminderAt
         case recurrence
         case deadlineDay
         case recurrenceInterval
@@ -358,7 +394,20 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         originalEstimatedMinutes = Self.validOriginalEstimate(original) ?? estimatedMinutes
         priority = try container.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .normal
         dueAt = try container.decodeIfPresent(Date.self, forKey: .dueAt)
-        reminderEnabled = (try container.decodeIfPresent(Bool.self, forKey: .reminderEnabled) ?? false) && dueAt != nil
+        let custom = try container.decodeIfPresent(Date.self, forKey: .reminderAt)
+        if let custom {
+            // Archive decoding requires an ISO string. Check its spelling, too, since a
+            // lenient decoder can roll a nonexistent date into the following month.
+            // Other Codable clients may use the default numeric Date representation.
+            let stamp = try? container.decode(String.self, forKey: .reminderAt)
+            guard DayStamp.supportsReminder(custom), stamp == nil || custom.ISO8601Format() == stamp else {
+                throw DecodingError.dataCorruptedError(forKey: .reminderAt, in: container,
+                                                       debugDescription: "Expected a UTC reminder in YYYY-MM-DDTHH:mm:ssZ format")
+            }
+        }
+        let enabled = try container.decodeIfPresent(Bool.self, forKey: .reminderEnabled) ?? false
+        reminderEnabled = enabled && (dueAt != nil || custom != nil)
+        reminderAt = enabled ? custom : nil
         recurrence = dueAt == nil
             ? .none
             : try container.decodeIfPresent(TaskRecurrence.self, forKey: .recurrence) ?? .none

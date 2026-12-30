@@ -3,6 +3,38 @@ import XCTest
 
 final class TaskDeckTests: XCTestCase {
     @MainActor
+    func testReminderRefreshReplacesMovedNotificationsAndProtectsFocusAlerts() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let planned = TaskItem(direction: "Planning", title: "Launch", estimatedMinutes: 25,
+            dueAt: now.addingTimeInterval(5400), reminderEnabled: true)
+        let inbox = TaskItem(direction: "", title: "Follow up", estimatedMinutes: 10,
+            reminderEnabled: true, reminderAt: now.addingTimeInterval(1201))
+        let request = try XCTUnwrap(TaskDeckShared.reminderRequest(for: planned, language: .english, now: now))
+        let unchanged = NotificationManager.PendingReminder(request)
+        let immediate = UNNotificationRequest(identifier: "taskdeck.pomodoro.test",
+            content: UNMutableNotificationContent(), trigger: nil)
+        let focus = NotificationManager.PendingReminder(immediate)
+        let changes = NotificationManager.reminderChanges(tasks: [planned, inbox], pending: [unchanged, focus],
+                                                         language: .english, now: now)
+        XCTAssertTrue(changes.cancel.isEmpty)
+        XCTAssertEqual(changes.schedule.map(\.identifier), [inbox.id.uuidString])
+        let pending = try XCTUnwrap(changes.schedule.first)
+        let trigger = try XCTUnwrap(pending.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertFalse(trigger.repeats)
+        XCTAssertEqual(trigger.dateComponents.date, inbox.reminderAt)
+        var moved = planned
+        moved.reminderAt = now.addingTimeInterval(503)
+        let updated = NotificationManager.reminderChanges(tasks: [moved],
+            pending: [unchanged, focus, NotificationManager.PendingReminder(pending)], language: .english, now: now)
+        XCTAssertEqual(updated.cancel, [inbox.id.uuidString])
+        XCTAssertEqual(updated.schedule.map(\.identifier), [planned.id.uuidString])
+        let expired = NotificationManager.reminderChanges(tasks: [moved], pending: [unchanged, focus],
+            language: .english, now: now.addingTimeInterval(504))
+        XCTAssertTrue(expired.schedule.isEmpty)
+        XCTAssertEqual(expired.cancel, [planned.id.uuidString])
+    }
+
+    @MainActor
     func testFocusHistoryUndoCannotCrossAnImportOrDatabaseRestore() throws {
         try withTemporaryDatabase { url in
             let store = TaskStore(databaseURL: url)

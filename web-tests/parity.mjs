@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDeck, saveTask, serializeDeck } from '../web/model.mjs';
+import { effectiveReminderAt, parseDeck, saveTask, serializeDeck } from '../web/model.mjs';
 
 const [, , state, directory] = process.argv;
 const source = readFileSync(join(directory, 'native.json'), 'utf8');
@@ -20,6 +20,8 @@ assert.equal(scheduled.recurrenceFromCompletion, true);
 assert.equal(scheduled.deadlineDay, '2027-01-20');
 assert.equal(inbox.deadlineDay, '2028-02-29');
 assert.equal(scheduled.reminderEnabled, true);
+assert.equal(Date.parse(effectiveReminderAt(scheduled)), 1_800_001_801_000);
+assert.equal(Date.parse(effectiveReminderAt(inbox)), 1_800_006_603_000);
 assert.deepEqual(scheduled.subtasks.map(step => !!step.completedAt), [true, false]);
 assert.equal(deck.focusSessions[0].taskID, scheduled.id);
 assert.equal(deck.activeFocus.taskID, scheduled.id);
@@ -31,11 +33,14 @@ const legacy = JSON.parse(source);
 for (const task of legacy.tasks) {
   delete task.originalEstimatedMinutes;
   delete task.deadlineDay;
+  delete task.reminderAt;
   delete task.recurrenceInterval;
   delete task.recurrenceFromCompletion;
 }
 writeFileSync(join(directory, 'legacy.json'), JSON.stringify(legacy));
 const upgraded = parseDeck(JSON.stringify(legacy));
+assert.equal(effectiveReminderAt(upgraded.tasks[0]), upgraded.tasks[0].dueAt);
+assert.equal(effectiveReminderAt(upgraded.tasks[1]), null);
 assert.equal(upgraded.tasks[0].originalEstimatedMinutes, 25);
 assert.ok(upgraded.tasks.every(t => !t.deadlineDay && t.recurrenceInterval === 1 && !t.recurrenceFromCompletion));
 saveTask(upgraded, {id: scheduled.id, estimatedMinutes: 55}, now);
@@ -43,9 +48,11 @@ assert.equal(upgraded.tasks[0].originalEstimatedMinutes, 25);
 writeFileSync(join(directory, 'upgraded.json'), serializeDeck(upgraded));
 
 saveTask(deck, { id: scheduled.id, title: 'Check contrast', estimatedMinutes: 45 }, now);
+saveTask(deck, { id: inbox.id, reminderAt: new Date(+now + 300_000) }, now);
 assert.equal(deck.tasks.find(task => task.id === scheduled.id).originalEstimatedMinutes, 60);
 saveTask(deck, {
   title: 'Review notes', direction: 'Planning', estimatedMinutes: 15, priority: 'urgent', dueAt:now,
+  reminderEnabled:true, reminderAt:new Date(+now + 123_000),
   recurrence:'monthly', deadlineDay:'2027-02-01', recurrenceInterval:2, recurrenceFromCompletion:true
 }, now);
 deck.budgetMinutes = 330;

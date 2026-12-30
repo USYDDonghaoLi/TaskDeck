@@ -44,7 +44,7 @@ extension ActiveFocus {
 enum TaskDeckArchiveCodec {
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
         guard archive.tasks.allSatisfy(\.hasValidSchedule) else {
-            throw TaskDatabaseError(operation: "Export JSON", message: "Invalid plan, deadline or repetition")
+            throw TaskDatabaseError(operation: "Export JSON", message: "Invalid plan, reminder, deadline or repetition")
         }
         return try encoder.encode(archive)
     }
@@ -97,7 +97,7 @@ enum TaskDeckArchiveCodec {
             throw TaskDatabaseError(operation: "Import JSON", message: "Every task must have a name")
         }
         guard tasks.allSatisfy(\.hasValidSchedule) else {
-            throw TaskDatabaseError(operation: "Import JSON", message: "Invalid plan, deadline or repetition")
+            throw TaskDatabaseError(operation: "Import JSON", message: "Invalid plan, reminder, deadline or repetition")
         }
         guard Set(sessions.map(\.id)).count == sessions.count else {
             throw TaskDatabaseError(operation: "Import JSON", message: "Duplicate focus session IDs")

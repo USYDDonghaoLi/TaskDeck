@@ -23,6 +23,10 @@ struct WebArchiveCheck {
             let upgraded = try load(directory.appendingPathComponent("upgraded.json"))
             precondition(legacy.tasks.allSatisfy { $0.originalEstimatedMinutes == $0.estimatedMinutes })
             precondition(legacy.tasks.allSatisfy { $0.deadlineDay == nil && $0.recurrenceInterval == 1 && !$0.recurrenceFromCompletion })
+            for older in [legacy, upgraded] {
+                precondition(older.tasks[0].effectiveReminderAt == older.tasks[0].dueAt)
+                precondition(older.tasks[1].effectiveReminderAt == nil)
+            }
             precondition(upgraded.tasks.allSatisfy { $0.deadlineDay == nil && $0.recurrenceInterval == 1 && !$0.recurrenceFromCompletion })
             precondition(upgraded.tasks[0].originalEstimatedMinutes == 25)
             precondition(upgraded.tasks[0].estimatedMinutes == 55)
@@ -87,6 +91,7 @@ struct WebArchiveCheck {
             var skipping: Bool
             var plan: Date
             var deadline: String
+            var reminder: Date
         }
         var occurrences: [Occurrence]
         var now: Date
@@ -105,7 +110,7 @@ struct WebArchiveCheck {
         calendar.timeZone = timeZone
         for test in input.occurrences {
             let next = test.task.nextOccurrence(after: test.now, calendar: calendar, skipping: test.skipping)
-            precondition(next?.dueAt == test.plan && next?.deadlineDay == test.deadline,
+            precondition(next?.dueAt == test.plan && next?.deadlineDay == test.deadline && next?.reminderAt == test.reminder,
                          "Schedule mismatch in \(zone): \(test) -> \(String(describing: next))")
         }
         for item in input.entries {
@@ -135,10 +140,12 @@ struct WebArchiveCheck {
             subtasks: [
                 Subtask(title: "Light", createdAt: start, completedAt: start.addingTimeInterval(90)),
                 Subtask(title: "Dark", position: 1, createdAt: start)
-            ], deadlineDay: "2027-01-20", recurrenceInterval: 3, recurrenceFromCompletion: true
+            ], deadlineDay: "2027-01-20", recurrenceInterval: 3, recurrenceFromCompletion: true,
+            reminderAt: start.addingTimeInterval(1_801)
         )
-        let inbox = TaskItem(direction: "", title: "Collect ideas", estimatedMinutes: 10, createdAt: start,
-                             deadlineDay: "2028-02-29")
+        let inbox = TaskItem(direction: "", title: "Collect ideas", estimatedMinutes: 10,
+                             reminderEnabled: true, createdAt: start,
+                             deadlineDay: "2028-02-29", reminderAt: start.addingTimeInterval(6_603))
         let session = FocusSession(
             taskID: scheduled.id, taskTitle: scheduled.title, direction: scheduled.direction,
             startedAt: start, endedAt: start.addingTimeInterval(120), durationSeconds: 120,
@@ -171,6 +178,7 @@ struct WebArchiveCheck {
         var expected = original.tasks
         expected[0].title = "Check contrast"
         expected[0].estimatedMinutes = 45
+        expected[1].reminderAt = original.exportedAt.addingTimeInterval(300)
         precondition(expected[0].originalEstimatedMinutes == 60)
         var timer = original.activeFocus
         timer?.taskTitle = expected[0].title
@@ -184,8 +192,9 @@ struct WebArchiveCheck {
         }
         precondition(added == TaskItem(
             id: added.id, direction: "Planning", title: "Review notes",
-            estimatedMinutes: 15, priority: .urgent, dueAt: original.exportedAt, recurrence: .monthly,
-            createdAt: original.exportedAt, deadlineDay: "2027-02-01", recurrenceInterval: 2, recurrenceFromCompletion: true
+            estimatedMinutes: 15, priority: .urgent, dueAt: original.exportedAt, reminderEnabled: true, recurrence: .monthly,
+            createdAt: original.exportedAt, deadlineDay: "2027-02-01", recurrenceInterval: 2, recurrenceFromCompletion: true,
+            reminderAt: original.exportedAt.addingTimeInterval(123)
         ), "Web-created task did not import as expected")
     }
 }

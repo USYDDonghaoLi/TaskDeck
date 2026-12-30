@@ -301,10 +301,11 @@ final class TaskStore: ObservableObject {
         subtasks: [Subtask] = [],
         deadlineDay: String? = nil,
         recurrenceInterval: Int = 1,
-        recurrenceFromCompletion: Bool = false
+        recurrenceFromCompletion: Bool = false,
+        reminderAt: Date? = nil
     ) -> TaskItem? {
         guard TaskItem.hasTitle(title), DayStamp.supportsPlan(dueAt), (1...99).contains(recurrenceInterval),
-              deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
+              DayStamp.supportsReminder(reminderAt), deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         let task = TaskItem(
             direction: direction,
             title: title,
@@ -317,7 +318,8 @@ final class TaskStore: ObservableObject {
             subtasks: normalizedSubtasks(subtasks),
             deadlineDay: deadlineDay,
             recurrenceInterval: recurrenceInterval,
-            recurrenceFromCompletion: recurrenceFromCompletion
+            recurrenceFromCompletion: recurrenceFromCompletion,
+            reminderAt: reminderAt
         )
         let saved = mutateTasks(reason: "task-add") { persistedTasks in
             persistedTasks.append(task)
@@ -329,7 +331,7 @@ final class TaskStore: ObservableObject {
     @discardableResult
     func update(_ task: TaskItem, expectedPlan: String? = nil) -> TaskItem? {
         guard TaskItem.hasTitle(task.title), DayStamp.supportsPlan(task.dueAt), (1...99).contains(task.recurrenceInterval),
-              task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
+              DayStamp.supportsReminder(task.reminderAt), task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: {
@@ -347,7 +349,8 @@ final class TaskStore: ObservableObject {
             current.estimatedMinutes = TaskItem.normalizedEstimatedMinutes(task.estimatedMinutes)
             current.priority = task.priority
             current.dueAt = task.dueAt
-            current.reminderEnabled = task.reminderEnabled && task.dueAt != nil
+            current.reminderEnabled = task.effectiveReminderAt != nil
+            current.reminderAt = task.reminderEnabled ? task.reminderAt : nil
             current.recurrence = task.dueAt == nil ? .none : task.recurrence
             current.deadlineDay = task.deadlineDay
             current.recurrenceInterval = current.recurrence.supportsInterval ? task.recurrenceInterval : 1
@@ -394,7 +397,7 @@ final class TaskStore: ObservableObject {
             guard !persistedTasks[index].isCompleted, persistedTasks[index].planToken == task.planToken else { return false }
             persistedTasks[index].dueAt = date
             if date == nil {
-                persistedTasks[index].reminderEnabled = false
+                if persistedTasks[index].reminderAt == nil { persistedTasks[index].reminderEnabled = false }
                 persistedTasks[index].recurrence = .none
                 persistedTasks[index].recurrenceInterval = 1
                 persistedTasks[index].recurrenceFromCompletion = false
@@ -416,7 +419,9 @@ final class TaskStore: ObservableObject {
             guard !current.isDeleted, !current.isCompleted, current.generatedNextTaskID == nil,
                   let scheduled = current.dueAt, abs(scheduled.timeIntervalSince(expected)) < 0.000_001,
                   current.title == task.title, current.direction == task.direction,
-                  current.reminderEnabled == task.reminderEnabled, current.priority == task.priority,
+                  current.reminderEnabled == task.reminderEnabled,
+                  current.reminderAt?.timeIntervalSince1970 == task.reminderAt?.timeIntervalSince1970,
+                  current.priority == task.priority,
                   current.estimatedMinutes == task.estimatedMinutes,
                   current.recurrence == task.recurrence, current.recurrenceInterval == task.recurrenceInterval,
                   current.recurrenceFromCompletion == task.recurrenceFromCompletion,
@@ -424,6 +429,7 @@ final class TaskStore: ObservableObject {
                   let next = current.nextOccurrence(after: now, calendar: calendar, skipping: true) else { return false }
             tasks[index].dueAt = next.dueAt
             tasks[index].deadlineDay = next.deadlineDay
+            tasks[index].reminderAt = next.reminderAt
             updated = tasks[index]
             return true
         }

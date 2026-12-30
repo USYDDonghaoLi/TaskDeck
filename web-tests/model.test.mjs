@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord, deleteFocusRecord, undoFocusRecord,
+  effectiveReminderAt, inputInstant, reminderQueue,
   parseQuickEntry, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
@@ -301,6 +302,138 @@ test('a deadline survives manual replanning and can stand alone in the inbox', (
   assert.deepEqual([task.recurrence, task.recurrenceInterval, task.recurrenceFromCompletion], ['none', 1, false]);
   saveTask(deck, {id: task.id, deadlineDay: null});
   assert.equal(task.deadlineDay, null);
+});
+
+test('custom reminders follow neither manual plan changes nor inbox moves, while at-plan reminders do', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Book', reminderEnabled: true, reminderAt: at('08:45:37.900')});
+  const custom = iso(at('08:45:37'));
+  assert.equal(task.reminderAt, custom);
+  assert.equal(effectiveReminderAt(task), custom);
+  assert.equal(task.dueAt, null);
+  assert.deepEqual(tasksFor(deck, 'inbox', at('08:00')), [task]);
+  assert.deepEqual(parseDeck(serializeDeck(deck)), deck);
+  saveTask(deck, {id: task.id, dueAt: at('10:00'), recurrence: 'daily'});
+  saveTask(deck, {id: task.id, dueAt: at('11:00'), title: 'Confirm booking'});
+  assert.equal(effectiveReminderAt(task), custom);
+  saveTask(deck, {id: task.id, dueAt: null});
+  assert.equal(effectiveReminderAt(task), custom);
+  assert.equal(task.recurrence, 'none');
+  saveTask(deck, {id: task.id, reminderEnabled: false});
+  assert.equal(task.reminderAt, null);
+  assert.equal(effectiveReminderAt(task), null);
+  saveTask(deck, {id: task.id, dueAt: at('12:00'), reminderEnabled: true});
+  assert.equal(effectiveReminderAt(task), iso(at('12:00')));
+  saveTask(deck, {id: task.id, dueAt: at('12:15')});
+  assert.equal(effectiveReminderAt(task), iso(at('12:15')));
+  saveTask(deck, {id: task.id, dueAt: null});
+  assert.equal(task.reminderEnabled, false);
+  assert.equal(effectiveReminderAt(task), null);
+});
+
+test('v5 reminder timestamps are optional, strict whole-second UTC values independent of the device zone', () => {
+  const custom = '2026-03-06T03:20:19Z';
+  const read = fields => parseDeck(JSON.stringify([{title: 'Legacy', ...fields}])).tasks[0];
+  for (const reminderAt of [undefined, null]) {
+    assert.equal(effectiveReminderAt(read({dueAt: custom, reminderAt, reminderEnabled: true})), custom);
+    assert.equal(read({reminderAt, reminderEnabled: true}).reminderEnabled, false);
+  }
+  for (const reminderEnabled of [false, true]) {
+    for (const reminderAt of ['', 1, true, [], '2026-03-06', '2026-02-29T12:00:00Z', '2026-03-06T24:00:00Z',
+      '2026-03-06T12:00', '2026-03-06T12:00:00', '2026-03-06T12:00:00+01:00', '2026-03-06T12:00:00.000Z',
+      '1582-12-31T23:59:59Z', '10000-01-01T00:00:00Z']) {
+      assert.throws(() => read({reminderAt, reminderEnabled}));
+    }
+  }
+  assert.equal(read({reminderAt: custom, reminderEnabled: false}).reminderAt, null);
+  for (const reminderAt of ['1583-01-01T00:00:00Z', custom, '9999-12-31T23:59:59Z']) {
+    assert.equal(read({reminderAt, reminderEnabled: true}).reminderAt, reminderAt);
+  }
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Protect', reminderAt: custom, reminderEnabled: true});
+  assert.throws(() => saveTask(deck, {id: task.id, reminderAt: 'invalid', title: 'Lost'}));
+  assert.deepEqual([task.title, task.reminderAt], ['Protect', custom]);
+});
+
+test('repeating and skipping move independent reminders by the same local day count as the plan and deadline', () => {
+  for (const skipping of [false, true]) {
+    const deck = newDeck();
+    const task = saveTask(deck, {title: 'Bill', dueAt: '2026-01-31T09:00', deadlineDay: '2026-02-01',
+      recurrence: 'monthly', recurrenceFromCompletion: true, reminderEnabled: true,
+      reminderAt: new Date('2026-01-30T15:40:05')});
+    const now = new Date('2026-02-02T11:00');
+    if (skipping) skipOccurrence(deck, task.id, now);
+    else toggleTask(deck, task.id, now);
+    const next = deck.tasks.at(-1);
+    assert.equal(next.dueAt, iso(skipping ? '2026-02-28T09:00' : '2026-03-02T09:00'));
+    assert.equal(next.deadlineDay, skipping ? '2026-03-01' : '2026-03-03');
+    assert.equal(effectiveReminderAt(next), iso(skipping ? '2026-02-27T15:40:05' : '2026-03-01T15:40:05'));
+    if (!skipping) assert.equal(task.reminderAt, iso('2026-01-30T15:40:05'));
+    assert.deepEqual(parseDeck(serializeDeck(deck)), deck);
+  }
+});
+
+test('reminder shifts retain clock seconds across DST, resolve gaps and preserve a second fold on a zero shift', t => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = 'America/New_York';
+  assert.throws(() => inputInstant('2026-03-08T02:15:30'), /local time/);
+  for (const [day, reminder, now, expected] of [
+    ['2026-03-07', '2026-03-07T02:30:59', '2026-03-07T22:00', '2026-03-08T03:30:59'],
+    ['2026-03-07', '2026-03-07T17:31:42', '2026-03-07T22:00', '2026-03-08T17:31:42'],
+    ['2026-10-31', '2026-10-31T01:45:07', '2026-10-31T22:00', '2026-11-01T05:45:07Z'],
+    ['2026-11-01', '2026-11-01T06:45:07Z', '2026-10-31T22:00', '2026-11-01T06:45:07Z']
+  ]) {
+    const deck = newDeck();
+    const task = saveTask(deck, {title: 'Weekend', dueAt: day + 'T09:00', recurrence: 'daily',
+      recurrenceFromCompletion: true, reminderAt: new Date(reminder), reminderEnabled: true});
+    toggleTask(deck, task.id, new Date(now));
+    assert.equal(deck.tasks[1].reminderAt, iso(expected));
+  }
+});
+
+test('an invalid successor reminder never consumes a task, focus session or skip', () => {
+  for (const [reminderAt, dueAt] of [['9999-12-31T23:59:59Z', day], ['1583-01-01T00:00:00Z', '2026-03-10']]) {
+    const deck = newDeck();
+    const task = saveTask(deck, {title: 'Boundary', reminderAt, reminderEnabled: true, dueAt,
+      recurrence: 'daily', recurrenceFromCompletion: true});
+    if (dueAt === day) {
+      const before = structuredClone(deck);
+      assert.throws(() => skipOccurrence(deck, task.id, at('11:00')), /reminder/);
+      assert.deepEqual(deck, before);
+    }
+    focusStart(deck, task.id, at('10:00'));
+    const original = structuredClone(deck);
+    assert.throws(() => toggleTask(deck, task.id, at('11:00')), /reminder/);
+    assert.deepEqual(deck, original);
+  }
+});
+
+test('in-page reminders group simultaneous arrivals and retain only live ID/time pairs on reload', () => {
+  const deck = newDeck();
+  const planned = saveTask(deck, {title: 'Plan', dueAt: at('10:00'), reminderEnabled: true});
+  const custom = saveTask(deck, {title: '<Custom>', reminderAt: at('10:00'), reminderEnabled: true});
+  const future = saveTask(deck, {title: 'Later', reminderAt: at('12:00'), reminderEnabled: true});
+  saveTask(deck, {title: 'Past', reminderAt: at('08:30'), reminderEnabled: true});
+  saveTask(deck, {title: 'Off', dueAt: at('10:00')});
+  const {checkpoint, pending} = reminderQueue(deck, null, at('09:00'));
+  assert.deepEqual(pending, []);
+  assert.deepEqual(checkpoint, [planned, custom, future].map(t => [t.id, effectiveReminderAt(t)]));
+  const reloaded = parseDeck(serializeDeck(deck));
+  const crossed = reminderQueue(reloaded, JSON.parse(JSON.stringify(checkpoint)), at('10:00'));
+  assert.deepEqual(new Set(crossed.pending.map(t => t.id)), new Set([planned.id, custom.id]));
+  assert.equal(reminderQueue(deck, crossed.checkpoint, at('10:05')).pending.length, 2);
+  const dismissed = reminderQueue(deck, [], at('10:05'));
+  assert.deepEqual(dismissed.pending, []);
+  assert.deepEqual(dismissed.checkpoint, [[future.id, future.reminderAt]]);
+  saveTask(deck, {id: planned.id, dueAt: at('09:00')});
+  trashTask(deck, custom.id, at('10:06'));
+  toggleTask(deck, future.id, at('10:06'));
+  assert.deepEqual(reminderQueue(deck, checkpoint, at('12:30')), {checkpoint: [], pending: []});
+  assert.deepEqual(reminderQueue(deck, {broken: 1}, at('12:30')).pending, []);
 });
 
 test('legacy repeat settings default to fixed cadence and malformed scheduling fields fail safely', () => {

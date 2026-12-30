@@ -8,8 +8,10 @@ final class NotificationManager: ObservableObject {
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
 
     private var widgetObserver: NSObjectProtocol?
+    private let managesNotifications: Bool
 
     init(refreshesStatus: Bool = true) {
+        managesNotifications = refreshesStatus
         if refreshesStatus {
             refreshStatus()
             widgetObserver = DistributedNotificationCenter.default().addObserver(
@@ -19,33 +21,61 @@ final class NotificationManager: ObservableObject {
             ) { [weak self] _ in
                 Task { @MainActor in self?.reconcileTaskReminders() }
             }
-            reconcileTaskReminders()
         }
+    }
+
+    struct PendingReminder: Equatable, Sendable {
+        let id: String
+        let date: DateComponents?
+        let title: String
+        let body: String
+
+        init(_ request: UNNotificationRequest) {
+            id = request.identifier
+            date = (request.trigger as? UNCalendarNotificationTrigger)?.dateComponents
+            title = request.content.title
+            body = request.content.body
+        }
+    }
+
+    static func reminderChanges(tasks: [TaskItem], pending: [PendingReminder], language: AppLanguage, now: Date)
+        -> (cancel: Set<String>, schedule: [UNNotificationRequest]) {
+        var existing: [String: PendingReminder] = [:]
+        for item in pending where UUID(uuidString: item.id) != nil { existing[item.id] = item }
+        var additions: [UNNotificationRequest] = []
+        for task in tasks {
+            guard let request = TaskDeckShared.reminderRequest(for: task, language: language, now: now) else { continue }
+            if existing.removeValue(forKey: request.identifier) != PendingReminder(request) {
+                additions.append(request)
+            }
+        }
+        return (Set(existing.keys), additions)
+    }
+
+    private var reminderLanguage: AppLanguage {
+        UserDefaults.standard.string(forKey: LanguageStore.defaultsKey)
+            .flatMap(AppLanguage.init(rawValue:)) ?? .simplifiedChinese
     }
 
     /// The host also reconciles at launch if it was closed or the extension
     /// was suspended between committing the task and updating notifications.
-    private func reconcileTaskReminders() {
+    func reconcileTaskReminders() {
+        guard managesNotifications, authorizationStatus == .authorized || authorizationStatus == .provisional else { return }
         UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
-            let pending = Set(requests.map(\.identifier).filter { UUID(uuidString: $0) != nil })
+            let pending = requests.map(PendingReminder.init)
             Task { @MainActor [weak self] in
                 guard let self, let tasks = try? TaskDeckShared.loadTasks() else { return }
-                let now = Date()
-                let upcoming = tasks.filter {
-                    $0.reminderEnabled && !$0.isDeleted && !$0.isCompleted && ($0.dueAt ?? .distantPast) > now
+                let changes = Self.reminderChanges(tasks: tasks, pending: pending, language: self.reminderLanguage, now: Date())
+                if !changes.cancel.isEmpty {
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: Array(changes.cancel))
                 }
-                let obsolete = pending.subtracting(upcoming.map { $0.id.uuidString })
-                if !obsolete.isEmpty {
-                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: Array(obsolete))
-                }
-                for task in upcoming where !pending.contains(task.id.uuidString) {
-                    self.schedule(for: task)
-                }
+                for request in changes.schedule { self.submit(request) }
             }
         }
     }
 
     func requestAuthorization() {
+        guard managesNotifications else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, error in
             if let error {
                 NSLog("TaskDeck notification permission failed: %@", error.localizedDescription)
@@ -55,9 +85,12 @@ final class NotificationManager: ObservableObject {
     }
 
     func schedule(for task: TaskItem) {
-        let language = UserDefaults.standard.string(forKey: LanguageStore.defaultsKey)
-            .flatMap(AppLanguage.init(rawValue:)) ?? .simplifiedChinese
-        guard let request = TaskDeckShared.reminderRequest(for: task, language: language) else { return }
+        guard managesNotifications, authorizationStatus == .authorized || authorizationStatus == .provisional,
+              let request = TaskDeckShared.reminderRequest(for: task, language: reminderLanguage) else { return }
+        submit(request)
+    }
+
+    private func submit(_ request: UNNotificationRequest) {
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
                 NSLog("TaskDeck could not schedule reminder: %@", error.localizedDescription)
@@ -66,6 +99,7 @@ final class NotificationManager: ObservableObject {
     }
 
     func cancel(for task: TaskItem) {
+        guard managesNotifications else { return }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [task.id.uuidString])
     }
 
@@ -106,11 +140,13 @@ final class NotificationManager: ObservableObject {
         }
     }
 
-    private func refreshStatus() {
+    func refreshStatus() {
+        guard managesNotifications else { return }
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
             let rawStatus = settings.authorizationStatus.rawValue
             Task { @MainActor in
                 self?.authorizationStatus = UNAuthorizationStatus(rawValue: rawStatus) ?? .notDetermined
+                self?.reconcileTaskReminders()
             }
         }
     }

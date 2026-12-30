@@ -2,6 +2,13 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.10.0 (Build 25) - Independent Reminders
+
+- Choose a custom reminder even without a plan. Keep plan-time alerts for existing scheduled work.
+- Preserve custom alerts when manually rescheduling. Move them with a new or skipped occurrence using calendar days.
+- Refresh Mac notification requests after permission changes, imports and restores. Web lists simultaneous reminders and retains undismissed alerts across a tab reload.
+- Back up SQLite before the version 6 migration. Added an optional reminder instant to version 5 JSON and bidirectional transfer tests.
+
 ## 2.9.0 (Build 24) - Focus History
 
 - Search records by task, direction or note and filter by period. Open a whole record even if the report shows only part of it.

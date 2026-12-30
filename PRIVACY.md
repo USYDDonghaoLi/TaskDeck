@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+自定义提醒时间随任务一起备份。网页在当前标签页的会话存储中暂存待提醒任务的编号和时间，用于恢复未读提醒。提醒仅在网页内显示，无需开启浏览器推送。Mac 系统通知可能显示任务标题和方向，预览可在系统设置中管理。
+
 补记和修正的专注记录与计时产生的记录保存在同一份本地数据中。最近一次手动变更的撤销信息只保留在内存中。删除不会修改先前已导出的文件或数据库备份。
 
 保存的视图可能包含搜索词、方向、视图名称和筛选条件。Mac 版保存在本机偏好设置中，网页版保存在本浏览器的站点存储中。视图不会写入任务备份。可在书签或 Filters 面板逐个删除。截止日和重复规则随任务一起备份。
@@ -47,6 +49,8 @@ TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数�
 ## English
 
 ### Browser trial
+
+Task backups include custom reminder times. The tab keeps task identifiers and timestamps in session storage for upcoming and undismissed reminders. Web reminders stay inside the page without push permission. Mac notifications may show task names and directions. Manage previews in System Settings.
 
 Manual and corrected focus records share local storage with timer history. Undo information for the latest manual change stays in memory. Deletion leaves earlier exports and database backups unchanged.
 

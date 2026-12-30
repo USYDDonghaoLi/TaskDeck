@@ -37,6 +37,13 @@
       <button class="icon mobile primary" data-action="new" data-icon="plus" aria-label="New task"></button>
     </header>
     <div id="warning" role="alert" hidden></div>
+    <section id="reminderBanner" aria-label="Task reminders" hidden>
+      <div class="sectionTitle">
+        <h2><span data-icon="bell"></span> Reminders</h2>
+        <button type="button" id="dismissReminders" class="small">Dismiss</button>
+      </div>
+      <ul id="pendingReminders" aria-live="polite" aria-atomic="true"></ul>
+    </section>
     <main>
       <section class="tasks" aria-label="Tasks">
         <div id="plan" class="panel">

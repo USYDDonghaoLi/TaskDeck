@@ -136,11 +136,44 @@ function readDeadline(value) {
   return value;
 }
 
+function readReminder(value) {
+  if (value == null) return null;
+  const stamp = value instanceof Date ? iso(value) : value;
+  check(typeof stamp === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(stamp)
+    && stamp >= '1583-01-01T00:00:00Z' && Number.isFinite(Date.parse(stamp)) && iso(stamp) === stamp,
+    'Choose a valid reminder time between 1583 and 9999 UTC.');
+  return stamp;
+}
+
+export function effectiveReminderAt(task) {
+  return task.reminderEnabled ? task.reminderAt ?? task.dueAt ?? null : null;
+}
+
+// Only reminders observed before their time can become pending. Remember pairs
+// of ID and timestamp so a reload can recover them without storing any titles.
+export function reminderQueue(deck, previous = [], now = new Date()) {
+  const watched = new Map(Array.isArray(previous) ? previous.filter(item => Array.isArray(item) && item.length === 2) : []);
+  const checkpoint = [], pending = [];
+  const current = date(now).getTime();
+  for (const task of deck.tasks) {
+    const at = effectiveReminderAt(task);
+    if (!at || task.deletedAt || task.completedAt) continue;
+    if (Date.parse(at) <= current) {
+      if (watched.get(task.id) !== at) continue;
+      pending.push(task);
+    }
+    checkpoint.push([task.id, at]);
+  }
+  pending.sort((a, b) => effectiveReminderAt(a).localeCompare(effectiveReminderAt(b)) || a.id.localeCompare(b.id));
+  return {checkpoint, pending};
+}
+
 function readTask(fields, now, previous) {
   const input = {...previous, ...fields};
   const dueAt = optionalDate(input.dueAt);
   check(!dueAt || /^\d{4}-/.test(dueAt), 'Choose a plan date within the supported range.');
   const deadlineDay = readDeadline(input.deadlineDay);
+  const reminderAt = readReminder(input.reminderAt);
   const estimatedMinutes = input.estimatedMinutes ?? 25;
   const priority = input.priority ?? 'normal';
   const recurrence = dueAt ? input.recurrence ?? 'none' : 'none';
@@ -167,7 +200,8 @@ function readTask(fields, now, previous) {
     estimatedMinutes, originalEstimatedMinutes, priority, dueAt, deadlineDay, recurrence,
     recurrenceInterval: recurrence === 'none' || recurrence === 'weekdays' ? 1 : interval,
     recurrenceFromCompletion: recurrence !== 'none' && fromCompletion,
-    reminderEnabled: !!(dueAt && input.reminderEnabled),
+    reminderEnabled: !!(input.reminderEnabled && (dueAt || reminderAt)),
+    reminderAt: input.reminderEnabled ? reminderAt : null,
     createdAt: iso(input.createdAt ?? now), completedAt: optionalDate(input.completedAt),
     deletedAt: optionalDate(input.deletedAt), subtasks: unique(subtasks),
     generatedNextTaskID: input.generatedNextTaskID == null ? null : uuid(input.generatedNextTaskID)
@@ -423,15 +457,21 @@ function nextOccurrence(task, now, skipping = false) {
       'The next plan is outside the supported range.');
     if (candidate <= now) continue;
     if (task.recurrence === 'weekdays' && [0, 6].includes(candidate.getDay())) continue;
+    const shift = calendarStamp(candidate) - calendarStamp(origin);
     let deadlineDay = null;
     if (task.deadlineDay) {
-      const shift = calendarStamp(candidate) - calendarStamp(origin);
       const moved = new Date(Date.parse(task.deadlineDay) + shift);
       check(moved.getUTCFullYear() >= 1583 && moved.getUTCFullYear() <= 9999,
         'The next deadline is outside the supported range.');
       deadlineDay = moved.toISOString().slice(0, 10);
     }
-    return {dueAt: iso(candidate), deadlineDay};
+    let reminderAt = task.reminderAt;
+    if (reminderAt && shift) {
+      const moved = new Date(reminderAt);
+      moved.setDate(moved.getDate() + shift / 86400000);
+      reminderAt = readReminder(moved);
+    }
+    return {dueAt: iso(candidate), deadlineDay, reminderAt};
   }
 }
 
@@ -534,7 +574,7 @@ function overlaps(deck, record) {
     && record.startedAt < other.endedAt && other.startedAt < record.endedAt);
 }
 
-function recordInstant(value) {
+export function inputInstant(value) {
   if (value instanceof Date) return date(value);
   const stamp = typeof value === 'string'
     && /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)?$/.exec(value);
@@ -548,8 +588,8 @@ function recordInstant(value) {
 }
 
 function recordTiming(deck, record, fields, now) {
-  const start = recordInstant(fields.startedAt === undefined ? record.startedAt : fields.startedAt);
-  const end = recordInstant(fields.endedAt === undefined ? record.endedAt : fields.endedAt);
+  const start = inputInstant(fields.startedAt === undefined ? record.startedAt : fields.startedAt);
+  const end = inputInstant(fields.endedAt === undefined ? record.endedAt : fields.endedAt);
   if (+start === Date.parse(record.startedAt) && +end === Date.parse(record.endedAt)) return record;
   check([start, end].every(d => d.getFullYear() >= 1583 && d.getFullYear() <= 9999
     && d.getUTCFullYear() >= 1583 && d.getUTCFullYear() <= 9999), 'Choose dates between 1583 and 9999.');
