@@ -19,6 +19,7 @@ env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     Sources/TaskDeck/TaskDatabase.swift \
     Sources/TaskDeck/TaskDeckArchive.swift \
     Sources/TaskDeck/SharedTaskAccess.swift \
+    Sources/TaskDeck/Planner.swift \
     Sources/TaskDeck/TaskStore.swift \
     Sources/TaskDeck/FocusStore.swift \
     scripts/web_archive_check.swift \
@@ -34,4 +35,8 @@ print "TaskDeck macOS and web archive checks passed (paused and running timers).
 for zone in Asia/Shanghai America/Los_Angeles; do
     TZ="$zone" node web-tests/planning-parity.mjs "$WORK_DIR/archive-check"
     TZ="$zone" node web-tests/record-parity.mjs "$WORK_DIR/archive-check" "$WORK_DIR"
+done
+
+for zone in Asia/Shanghai America/Los_Angeles Australia/Lord_Howe America/Sao_Paulo Pacific/Apia; do
+    TZ="$zone" node web-tests/timeline-parity.mjs "$WORK_DIR/archive-check"
 done

@@ -3,6 +3,7 @@ import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTas
   focusRecords, focusRecordDirection, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
+  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -566,6 +567,7 @@ document.addEventListener('click',e=>{
   switch(action) {
     case 'menu': drawer($('#shade').hidden);break;
     case 'filters': filterEditor();break;
+    case 'planner': planner();break;
     case 'clearFilters': priorityFilter = dateFilter = 'all';renderList();break;
     case 'nav': navigate(el.dataset.view);break;
     case 'direction': navigate('all',el.dataset.name);break;
@@ -954,6 +956,443 @@ function reviewLine({originalMinutes, actualSeconds, deltaSeconds, deltaPercent}
   const delta = sign(deltaSeconds) + exact(Math.abs(deltaSeconds));
   const percent = sign(deltaPercent) + Math.abs(deltaPercent) + '%';
   return `${original} · Lifetime focus ${exact(actualSeconds)} · ${delta} (${percent})`;
+}
+
+const pixelsPerHour = 72;
+const plannerY = ms => ms * pixelsPerHour / 3600000;
+const plannerTime = value => reminderLabel(new Date(value)).slice(11);
+const plannerStamp = value => reminderLabel(new Date(value));
+
+function repeatedDay(value) {
+  const bounds = plannerBounds(dayKey(value));
+  return bounds && bounds.end - bounds.start > 86400000;
+}
+
+function plannerZone(date) {
+  const offset = -date.getTimezoneOffset();
+  return ` UTC${offset < 0 ? '−' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+}
+
+function planRange(task, start = task.dueAt) {
+  if (!start) return 'Inbox';
+  const from = new Date(start), to = new Date(+from + task.estimatedMinutes * 60000);
+  const changed = from.getTimezoneOffset() !== to.getTimezoneOffset() || repeatedDay(from) || repeatedDay(to);
+  const zone = stamp => changed ? plannerZone(stamp) : '';
+  return plannerStamp(from) + zone(from) + ' – ' + (dayKey(from) === dayKey(to) ? plannerTime(to) : plannerStamp(to)) + zone(to);
+}
+
+function plannerStep(day, step) {
+  for (let offset = step; Math.abs(offset) <= Math.abs(step) + 1; offset += Math.sign(step)) {
+    const next = new Date(Date.parse(day) + offset * 86400000).toISOString().slice(0, 10);
+    if (plannerBounds(next)) return next;
+  }
+  return null;
+}
+
+function plannerBlock(block, bounds) {
+  const {task, start, end, column, columnCount, hasConflicts} = block;
+  const continuation = start !== task.dueAt;
+  const height = plannerY(Date.parse(end) - Date.parse(start));
+  const left = 100 * column / columnCount;
+  const title = [task.title, planRange(task), minutes(task.estimatedMinutes),
+    hasConflicts && 'Overlaps another task',
+    continuation && 'Continues from an earlier day'].filter(Boolean).join(' · ');
+  const style = `top:${plannerY(Date.parse(start) - bounds.start)}px;height:${Math.max(height, 2)}px;left:${left}%;width:${100 / columnCount}%;--tone:${color(task.direction)}`;
+  return `<button type="button" class="plannerBlock${height < 38 ? ' compact' : ''}${height < 16 ? ' tiny' : ''}${hasConflicts ? ' clash' : ''}"
+    data-plan-task="${task.id}" ${continuation ? 'data-continued' : ''} style="${style}" title="${esc(title)}" aria-label="${esc(title)}">
+    <span class="plannerInfo">
+      <strong>${hasConflicts ? '! ' : ''}${continuation ? '↳ ' : ''}${esc(task.title)}</strong>
+      <span>${continuation ? 'Continued' : plannerTime(start)} · ${minutes(task.estimatedMinutes)}</span>
+      ${height >= 60 ? `<small>${esc(task.direction || 'Uncategorized')}${hasConflicts ? ' · Conflict' : ''}</small>` : ''}
+    </span>
+    ${continuation || height < 40 ? '' : '<i class="plannerGrip" aria-hidden="true"></i>'}
+  </button>`;
+}
+
+// A few pixels cannot distinguish dozens of simultaneous targets. Collapse
+// only those connected groups and keep every item selectable in the agenda.
+function plannerLane(blocks, bounds) {
+  const html = [];
+  for (let i = 0; i < blocks.length;) {
+    const first = blocks[i++];
+    if (first.columnCount <= 24) {
+      html.push(plannerBlock(first, bounds));
+      continue;
+    }
+    const start = Date.parse(first.start);
+    let end = Date.parse(first.end), count = 1;
+    while (i < blocks.length && Date.parse(blocks[i].start) < end) {
+      end = Math.max(end, Date.parse(blocks[i++].end));
+      count++;
+    }
+    const style = `top:${plannerY(start - bounds.start)}px;height:${Math.max(3, plannerY(end - start))}px`;
+    html.push(`<button type="button" class="plannerCluster" style="${style}" data-show-group="${first.task.id}"
+      aria-label="Show ${count} overlapping tasks in the list">${count} overlaps · See list</button>`);
+  }
+  return html.join('');
+}
+
+function plannerItem(task, conflict = false) {
+  return `<button class="plannerItem" type="button" style="--tone:${color(task.direction)}" data-plan-task="${task.id}">
+    <strong>${esc(task.title)}</strong>
+    ${task.dueAt ? `<span>${esc(planRange(task))}</span>` : ''}
+    <span>${minutes(task.estimatedMinutes)} · ${esc(task.direction || 'Uncategorized')}</span>
+    ${conflict ? '<b>Conflict</b>' : ''}
+  </button>`;
+}
+
+function renderPlannerRail(rail, entries, inbox, context) {
+  const size = 40;
+  const prefs = context.rail ??= {query: '', pages: [0, 0]};
+  const groups = [
+    {title: 'On the plan', items: entries, empty: 'No tasks planned for these dates.'},
+    {title: 'Inbox', items: inbox.map(task => ({task})), empty: 'No unscheduled tasks.'}
+  ];
+  rail.innerHTML = `${groups.some(group => group.items.length > size) ?
+    `<input type="search" aria-label="Find a planner task" value="${esc(prefs.query)}" placeholder="Find a task">` : ''}
+    <div class="plannerSections"></div>`;
+  const search = rail.querySelector('input'), sections = rail.querySelector('.plannerSections');
+  function update() {
+    const query = prefs.query.toLowerCase().trim();
+    sections.innerHTML = groups.map(({title, items, empty}, index) => {
+      if (query) items = items.filter(({task}) => [task.title, task.direction].some(s => s.toLowerCase().includes(query)));
+      const page = prefs.pages[index] = Math.min(prefs.pages[index], Math.max(0, Math.ceil(items.length / size) - 1));
+      const from = page * size, to = Math.min(from + size, items.length);
+      return `<section>
+        <h3>${title} <span class="badge">${items.length}</span></h3>
+        ${items.length > size ? `<div class="plannerPages">
+          <button class="small" type="button" data-page="${index}" data-step="-1" ${page ? '' : 'disabled'}>Prev</button>
+          <span>${from + 1}–${to}</span>
+          <button class="small" type="button" data-page="${index}" data-step="1" ${to < items.length ? '' : 'disabled'}>Next</button>
+        </div>` : ''}
+        ${items.slice(from, to).map(({task, conflict}) => plannerItem(task, conflict)).join('') ||
+          `<p>${query ? 'No matches.' : empty}</p>`}
+      </section>`;
+    }).join('');
+  }
+  if (search) search.oninput = () => {
+    prefs.query = search.value;
+    prefs.pages.fill(0);
+    update();
+  };
+  rail.onclick = event => {
+    const button = event.target.closest('[data-page]');
+    if (!button) return;
+    const index = Number(button.dataset.page);
+    prefs.pages[index] += Number(button.dataset.step);
+    update();
+    sections.children[index].querySelector('.plannerItem')?.focus();
+  };
+  update();
+  return id => {
+    const index = entries.findIndex(({task}) => task.id === id);
+    if (index < 0) return;
+    if (search) search.value = prefs.query = '';
+    prefs.pages[0] = Math.floor(index / size);
+    update();
+    rail.querySelector(`[data-plan-task="${id}"]`)?.focus();
+  };
+}
+
+function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKey(), week: false}) {
+  const form = dialog('Planner', `
+    <div id="plannerBar">
+      <div class="plannerMode" role="group" aria-label="Planner view">
+        <button type="button" data-mode="day">Day</button><button type="button" data-mode="week">Week</button>
+      </div>
+      <div class="plannerNav">
+        <button type="button" id="previousDate" aria-label="Previous period" class="icon">${icon('arrow')}</button>
+        <button type="button" id="plannerToday" class="small">Today</button>
+        <button type="button" id="nextDate" aria-label="Next period" class="icon">${icon('arrow')}</button>
+      </div>
+      <input id="plannerDate" type="date" aria-label="Planner date" min="1583-01-01" max="9999-12-31" required>
+      <p id="plannerCount" role="status"></p>
+    </div>
+    <div id="plannerContent">
+      <div id="timeline" tabindex="0" role="region" aria-label="Local time grid" aria-describedby="plannerHint"></div>
+      <aside id="plannerRail" aria-label="Tasks to schedule"></aside>
+    </div>
+    <div id="plannerFoot">
+      <p id="plannerHint">All directions · Local time · Drag a block to snap to 15 minutes or select any task to set a time.</p>
+      <p id="plannerStatus" role="status"></p>
+    </div>`);
+  const timeline = $('#timeline'), rail = $('#plannerRail'), input = $('#plannerDate');
+  const status = $('#plannerStatus');
+  const previous = $('#previousDate'), next = $('#nextDate');
+  let showGroup;
+  const open = taskID => {
+    const task = taskByID(taskID);
+    if (!task || task.completedAt || task.deletedAt) return;
+    context.scroll = [timeline.scrollLeft, timeline.scrollTop, rail.scrollTop];
+    placementEditor(context, structuredClone(task));
+  };
+  function paint() {
+    const days = plannerDays(context.day, context.week);
+    const today = dayKey(), now = Date.now();
+    input.value = context.day;
+    for (const mode of form.querySelectorAll('[data-mode]')) {
+      mode.setAttribute('aria-pressed', String(context.week === (mode.dataset.mode === 'week')));
+    }
+    const step = context.week ? 7 : 1;
+    previous.disabled = !plannerStep(context.day, -step);
+    next.disabled = !plannerStep(context.day, step);
+    const agenda = new Map();
+    const columns = days.map(day => {
+      const bounds = plannerBounds(day);
+      const blocks = planBlocks(state.deck, day);
+      for (const block of blocks) {
+        if (!agenda.has(block.task.id)) agenda.set(block.task.id, {task: block.task, conflict: false});
+        if (block.hasConflicts) agenda.get(block.task.id).conflict = true;
+      }
+      return {day, bounds, blocks, hours: (bounds.end - bounds.start) / 3600000};
+    });
+    const hours = Math.max(...columns.map(column => column.hours));
+    const ticks = Array.from({length: Math.ceil(hours)}, (_, i) => i);
+    const header = columns.map(({day, bounds, hours}) => `
+      <button type="button" class="plannerDayHead${day === today ? ' today' : ''}" data-planner-day="${day}"
+        aria-label="Show ${day}" ${day === context.day ? 'aria-current="date"' : ''}>
+        <span>${fmt(bounds.start, {weekday: 'short'})}</span>
+        <strong>${fmt(bounds.start, {day: 'numeric', month: 'short'})}</strong>
+        ${hours === 24 ? '' : `<small>${+hours.toFixed(2)}h</small>`}
+      </button>`).join('');
+    // A repeated or skipped local hour is drawn by actual elapsed time. In a
+    // week with a clock change, annotate the affected column with local times.
+    const stamps = ticks.map(i => `<span style="top:${i * pixelsPerHour}px">${columns.length === 1
+      ? plannerTime(columns[0].bounds.start + i * 3600000) : pad(i) + ':00'}</span>`).join('');
+    const lanes = columns.map(({day, bounds, blocks, hours}) => {
+      const adjusted = columns.length === 1 || hours === 24 ? '' : ticks.filter(i => i < hours)
+        .map(i => `<small style="top:${i * pixelsPerHour}px">${plannerTime(bounds.start + i * 3600000)}</small>`).join('');
+      const line = day === today ? `<div class="plannerNow" style="top:${plannerY(now - bounds.start)}px"></div>` : '';
+      return `<div class="plannerDay${day === today ? ' today' : ''}" data-lane="${day}" style="height:${hours * pixelsPerHour}px">
+        ${adjusted}${plannerLane(blocks, bounds)}${line}
+      </div>`;
+    }).join('');
+    timeline.innerHTML = `<div class="plannerCanvas" style="--days:${days.length};--hour:${pixelsPerHour}px;--grid-width:${days.length > 1 ? days.length * 115 + 52 : 0}px">
+      <div class="plannerHeaders"><div>Local</div>${header}</div>
+      <div class="plannerLanes"><div class="plannerHours">${stamps}</div>${lanes}</div>
+    </div>`;
+    const entries = [...agenda.values()];
+    const conflicts = entries.filter(({conflict}) => conflict).length;
+    const inbox = tasksFor(state.deck, 'inbox');
+    $('#plannerCount').textContent = `${entries.length} planned · ${conflicts} with conflicts`;
+    showGroup = renderPlannerRail(rail, entries, inbox, context);
+    status.textContent = context.message || '';
+    delete context.message;
+    const landing = timeline.querySelector(`.plannerBlock[data-plan-task="${context.landing || ''}"]`);
+    const starts = columns.flatMap(({bounds, blocks}) => blocks.filter(b => b.start === b.task.dueAt)
+      .map(b => plannerY(Date.parse(b.start) - bounds.start)));
+    const reference = timeline.querySelector(`[data-lane="${context.day}"]`);
+    // A continuation always begins at the top of the visible day.
+    const fallback = entries.length ? 0 : 9 * pixelsPerHour;
+    const top = landing ? landing.offsetTop : starts.length ? starts.reduce((a, b) => Math.min(a, b)) : fallback;
+    timeline.scrollTop = context.scroll?.[1] ?? Math.max(0, top - pixelsPerHour);
+    timeline.scrollLeft = context.scroll?.[0] ?? Math.max(0, reference.offsetLeft - timeline.clientWidth / 2 + reference.offsetWidth / 2);
+    rail.scrollTop = context.scroll?.[2] ?? 0;
+    delete context.scroll;
+    delete context.landing;
+  }
+  function visit(day, week = context.week) {
+    if (!plannerBounds(day)) {
+      status.textContent = 'Choose a valid local date.';
+      return;
+    }
+    context.day = day;
+    context.week = week;
+    delete context.rail;
+    paint();
+  }
+  form.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.planTask) open(button.dataset.planTask);
+    else if (button.dataset.showGroup) showGroup(button.dataset.showGroup);
+    else if (button.dataset.mode) visit(context.day, button.dataset.mode === 'week');
+    else if (button.dataset.plannerDay) visit(button.dataset.plannerDay, false);
+    else if (button.id === 'plannerToday') visit(dayKey());
+    else if (button === previous || button === next) {
+      visit(plannerStep(context.day, (context.week ? 7 : 1) * (button === previous ? -1 : 1)));
+    }
+  });
+  input.onchange = () => visit(input.value);
+  paint();
+  enablePlanDrag(timeline, status, (taskID, stamp) => {
+    context.scroll = [timeline.scrollLeft, timeline.scrollTop, rail.scrollTop];
+    placementEditor(context, structuredClone(taskByID(taskID)), stamp);
+  });
+}
+
+function enablePlanDrag(timeline, status, preview) {
+  let drag = null, frame = 0, suppressClick = false;
+  const ghost = document.createElement('div');
+  ghost.className = 'plannerGhost';
+  ghost.setAttribute('aria-hidden', 'true');
+
+  function position() {
+    const {x, y, offset, task} = drag;
+    const grid = timeline.getBoundingClientRect();
+    const top = timeline.querySelector('.plannerHeaders').getBoundingClientRect().bottom;
+    const left = timeline.querySelector('.plannerHours').getBoundingClientRect().right;
+    drag.stamp = null;
+    if (x < left || x >= grid.right || y < top || y >= grid.bottom) {
+      ghost.remove();
+      status.textContent = 'Drop inside the calendar or press Escape to cancel.';
+      return;
+    }
+    const lane = [...timeline.querySelectorAll('[data-lane]')].find(column => {
+      const rect = column.getBoundingClientRect();
+      return x >= rect.left && x < rect.right;
+    });
+    if (!lane) return;
+    const {start, end} = plannerBounds(lane.dataset.lane);
+    const raw = (y - lane.getBoundingClientRect().top - offset) / pixelsPerHour * 60;
+    const elapsed = Math.max(0, Math.min((end - start) / 60000 - 15, Math.round(raw / 15) * 15));
+    const local = new Date(start + elapsed * 60000);
+    const stamp = plannerSlot(lane.dataset.lane, local.getHours() * 60 + local.getMinutes());
+    if (!stamp || !plannerFits(task, stamp)) {
+      status.textContent = 'Choose another start time.';
+      ghost.remove();
+      return;
+    }
+    drag.stamp = stamp;
+    const height = plannerY(Math.min(end - Date.parse(stamp), task.estimatedMinutes * 60000));
+    ghost.style.top = plannerY(Date.parse(stamp) - start) + 'px';
+    ghost.style.height = Math.max(3, height) + 'px';
+    if (ghost.parentNode !== lane) lane.append(ghost);
+    status.textContent = planRange(task, stamp) + ' · Release to review';
+  }
+
+  function scroll() {
+    if (!drag?.moving || !timeline.isConnected) return;
+    const rect = timeline.getBoundingClientRect();
+    const {x, y} = drag;
+    if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+      const dx = x < rect.left + 78 ? -7 : x > rect.right - 28 ? 7 : 0;
+      const dy = y < rect.top + 76 ? -7 : y > rect.bottom - 28 ? 7 : 0;
+      if (dx || dy) {
+        timeline.scrollBy(dx, dy);
+        position();
+      }
+    }
+    frame = requestAnimationFrame(scroll);
+  }
+
+  function finish(commit) {
+    if (!drag) return;
+    const {block, pointerId, moving, stamp, task} = drag;
+    drag = null;
+    cancelAnimationFrame(frame);
+    ghost.remove();
+    block.classList.remove('moving');
+    if (block.hasPointerCapture(pointerId)) block.releasePointerCapture(pointerId);
+    if (!moving) return;
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 0);
+    status.textContent = '';
+    if (commit && stamp) preview(task.id, stamp);
+  }
+  timeline.addEventListener('pointerdown', event => {
+    const block = event.target.closest('.plannerBlock:not([data-continued])');
+    if (!block || drag || event.button !== 0 || !event.isPrimary) return;
+    // On touch devices keep the block scrollable except for its drag handle.
+    if (event.pointerType === 'touch' && !event.target.closest('.plannerGrip')) return;
+    const {clientX: x, clientY: y, pointerId} = event;
+    drag = {block, pointerId, task: taskByID(block.dataset.planTask), x, y, offset: y - block.getBoundingClientRect().top};
+    block.setPointerCapture(pointerId);
+  });
+  timeline.addEventListener('pointermove', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    if (!drag.moving) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      drag.moving = true;
+      drag.block.classList.add('moving');
+      frame = requestAnimationFrame(scroll);
+    }
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    position();
+  });
+  timeline.addEventListener('pointerup', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    if (drag.moving || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 5) {
+      drag.moving = true;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      position();
+    }
+    finish(true);
+  });
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    timeline.addEventListener(type, e => { if (drag?.pointerId === e.pointerId) finish(false); });
+  }
+  timeline.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drag) { event.preventDefault(); finish(false); }
+  });
+  timeline.addEventListener('click', event => {
+    if (suppressClick) { event.preventDefault(); event.stopPropagation(); }
+  }, true);
+}
+
+function placementEditor(context, task, dropped) {
+  const initial = dropped || task.dueAt || plannerSuggestion(context.day);
+  const clock = initial ? plannerTime(initial) : '09:00';
+  const day = initial ? dayKey(initial) : context.day;
+  let approved;
+  const form = dialog(task.dueAt ? 'Move task' : 'Schedule task', `
+    <div class="recordSummary"><div><strong>${esc(task.title)}</strong><b>${minutes(task.estimatedMinutes)}</b></div>
+      <p>${esc(task.direction || 'Uncategorized')} · ${esc(planRange(task))}</p>
+    </div>
+    <div id="placementFields" class="pair">
+      <label>Plan date<input type="date" name="planDay" required value="${day}" min="1583-01-01" max="9999-12-31" autofocus></label>
+      <label>Start time<input type="time" name="planTime" step="1" required value="${clock}"></label>
+    </div>
+    <div id="placementPreview" role="status"></div>
+    ${task.reminderAt ? `<p>Custom reminder stays at ${esc(reminderLabel(task.reminderAt))}.</p>` :
+      task.reminderEnabled ? '<p>Reminder follows the new plan.</p>' : ''}
+    ${state.deck.activeFocus?.taskID === task.id ? '<p>Your current timer will continue unchanged.</p>' : ''}`,
+    'Move task', () => {
+      if (!approved || selectedStart() !== approved.start) {
+        update();
+        error('Review the selected time before saving.');
+        return;
+      }
+      if (!change(deck => movePlan(deck, task, approved.start, approved.conflicts))) return;
+      planner({day: dayKey(approved.start), week: context.week, landing: task.id,
+        message: 'Plan saved · ' + planRange(task, approved.start)});
+    });
+  const cancel = form.querySelector('footer [data-action="close"]');
+  delete cancel.dataset.action;
+  cancel.onclick = () => planner(context);
+  const preview = $('#placementPreview'), save = form.querySelector('[type="submit"]');
+  const {planDay, planTime} = form.elements;
+  function selectedStart() {
+    return plannerInstant(planDay.value, planTime.value, dropped ? null : task.dueAt);
+  }
+  function update() {
+    const start = selectedStart();
+    approved = null;
+    save.disabled = true;
+    save.textContent = task.dueAt ? 'Move task' : 'Schedule task';
+    if (!start || !plannerFits(task, start)) {
+      preview.textContent = 'Choose a valid local time. The entire task must fit between 1583 and 9999.';
+      return;
+    }
+    const conflicts = plannerConflicts(state.deck, task, start);
+    const warning = deadlineWarning(task.deadlineDay, dayKey(start));
+    preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
+      ${repeatedDay(start) ? '<p>New times use the first occurrence of a repeated hour.</p>' : ''}
+      ${Date.parse(start) < Date.now() ? '<p class="deadline late">This start is in the past.</p>' : ''}
+      ${task.deadlineDay ? `<p class="deadline${warning ? ' late' : ''}">Deadline ${task.deadlineDay}${warning ? ' · ' + warning : ''}</p>` : ''}
+      ${conflicts.length ? `<p class="deadline late">${conflicts.length} conflict${conflicts.length > 1 ? 's' : ''}</p>
+        <ul>${conflicts.map(other => `<li>${esc(other.title)}<p>${esc(planRange(other))}</p></li>`).join('')}</ul>`
+        : '<p>No conflicts</p>'}
+      ${start === task.dueAt ? '<p>Choose a different start time.</p>' : ''}`;
+    if (start === task.dueAt) return;
+    approved = {start, conflicts};
+    save.textContent = conflicts.length ? 'Move anyway' : task.dueAt ? 'Move task' : 'Schedule task';
+    save.disabled = false;
+  }
+  form.oninput = form.onchange = update;
+  update();
 }
 
 function recordDuration(seconds) {

@@ -12,6 +12,14 @@ Web data stays in the current browser. Transfer JSON backups manually through **
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
+## Plan a day or week
+
+Open **Planner** or press `⇧⌘L` on Mac. **Day** and **Week** show open tasks across all directions. Weeks start on Monday. Select an Inbox task to give it a start time.
+
+Drag a block on its starting day to snap to 15 minutes. Select a task to enter a precise time. Review the proposed interval and choose **Move anyway** to accept an overlap. Cancel to leave the original plan intact.
+
+Blocks use the current estimate and split at midnight. Daily budgets count the full estimate on the starting day. Moving a block preserves its deadline, custom reminder and active timer. Conflict checks cover tasks in TaskDeck, including meetings you enter manually. Neither client reads the system calendar.
+
 ## Set a reminder independently
 
 Leave reminders off, use the plan time or choose a custom date and time, including in the Inbox. Manual rescheduling keeps a custom reminder in place. A planned reminder follows the schedule. New or skipped occurrences advance custom reminders and deadlines with the plan.
@@ -209,6 +217,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.10.0 (Build 25).
+Current version: TaskDeck 3.0.0 (Build 26).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

@@ -687,6 +687,7 @@ private struct SidebarRow: View {
 
 private struct CommandHeader: View {
     @EnvironmentObject private var language: LanguageStore
+    @State private var showingPlanner = false
     let filter: TaskFilter
     let selectedDirection: String?
     let onAdd: () -> Void
@@ -697,6 +698,9 @@ private struct CommandHeader: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(selectedDirection ?? filter.title(in: language.current))
                     .font(.system(size: 18, weight: .black))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(selectedDirection ?? filter.title(in: language.current))
                 Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(language.current.locale)))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(DeckTheme.muted)
@@ -705,6 +709,17 @@ private struct CommandHeader: View {
             Spacer()
 
             settingsControl
+
+            Button {
+                showingPlanner = true
+            } label: {
+                Label("Planner", systemImage: "calendar.day.timeline.left")
+                    .headerButton()
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .help("Plan a day or week and review time conflicts")
+            .sheet(isPresented: $showingPlanner) { PlannerView() }
 
             Button(action: showDesktop) {
                 Label(language.text("桌面悬浮", "Desktop Board"), systemImage: "rectangle.on.rectangle")
@@ -766,6 +781,7 @@ private extension View {
     func headerButton(accented: Bool = false) -> some View {
         self
             .font(.system(size: 10, weight: .bold))
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(accented ? DeckTheme.void : DeckTheme.text)
             .padding(.horizontal, 13)
             .frame(height: 34)

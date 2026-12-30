@@ -409,6 +409,55 @@ final class TaskStore: ObservableObject {
     }
 
     @discardableResult
+    func moveBlock(_ task: TaskItem, to start: Date, accepting conflicts: [TaskItem] = []) -> TaskItem? {
+        guard Planner.canPlace(task, at: start, calendar: calendar) else { return nil }
+        var approved: [UUID: TaskItem] = [:]
+        for conflict in conflicts {
+            guard approved.updateValue(conflict, forKey: conflict.id) == nil else { return nil }
+        }
+        var moved: TaskItem?
+        let saved = mutateTasks(reason: "planner-move") { tasks in
+            guard let index = tasks.firstIndex(where: { $0.id == task.id }),
+                  Self.matchesBlock(tasks[index], task) else { return false }
+            // The confirmation may be older than another window's edits.
+            let actual = Planner.conflicts(for: tasks[index], at: start, tasks: tasks)
+            guard actual.count == approved.count else { return false }
+            for other in actual {
+                guard let expected = approved[other.id], Self.matchesBlock(other, expected) else { return false }
+            }
+            tasks[index].dueAt = start
+            moved = tasks[index]
+            return true
+        }
+        return saved ? moved : nil
+    }
+
+    nonisolated static func matchesBlock(_ current: TaskItem, _ expected: TaskItem) -> Bool {
+        if current == expected { return true }
+        // The SQLite epoch can lose a fraction of a microsecond when a newly
+        // added task is reloaded. Compare dates at their stored precision.
+        func same(_ lhs: Date?, _ rhs: Date?) -> Bool {
+            lhs?.timeIntervalSince1970 == rhs?.timeIntervalSince1970
+        }
+        guard current.id == expected.id, current.direction == expected.direction, current.title == expected.title,
+              current.notes == expected.notes, current.priority == expected.priority,
+              current.estimatedMinutes == expected.estimatedMinutes,
+              current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
+              current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
+              current.recurrenceFromCompletion == expected.recurrenceFromCompletion,
+              current.deadlineDay == expected.deadlineDay, current.reminderEnabled == expected.reminderEnabled,
+              current.generatedNextTaskID == expected.generatedNextTaskID,
+              same(current.createdAt, expected.createdAt), same(current.completedAt, expected.completedAt),
+              same(current.deletedAt, expected.deletedAt), same(current.dueAt, expected.dueAt),
+              same(current.reminderAt, expected.reminderAt), current.subtasks.count == expected.subtasks.count
+        else { return false }
+        return zip(current.subtasks, expected.subtasks).allSatisfy { lhs, rhs in
+            lhs.id == rhs.id && lhs.title == rhs.title && lhs.position == rhs.position
+                && same(lhs.createdAt, rhs.createdAt) && same(lhs.completedAt, rhs.completedAt)
+        }
+    }
+
+    @discardableResult
     func skipOccurrence(_ task: TaskItem, now: Date = Date()) -> TaskItem? {
         guard !task.isDeleted, !task.isCompleted, task.generatedNextTaskID == nil,
               task.recurrence != .none, let expected = task.dueAt else { return nil }

@@ -19,6 +19,17 @@ The first visit includes sample tasks and sample activity. Select **Remove sampl
 - Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
 - Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
+### Planner
+
+Open **Planner** above the task list. Pick **Day** or **Week**, use the arrows or enter a date. Weeks start on Monday. The timeline includes open tasks from all directions even when the list is filtered. Select a day heading to zoom in.
+
+- Drag the starting block to preview a move in 15-minute steps. On touch screens use the handle where available. For short or crowded blocks, select the task in **On the plan**. You can enter a date and time without dragging. Choose an **Inbox** task to schedule it directly.
+- Review the proposed start, finish and overlapping tasks. **Move anyway** accepts the listed overlaps. Adjacent tasks are allowed. If another tab has changed the workspace, reload and review the latest plan first. Cancel leaves the task unchanged.
+- The current estimate sets the block length. A task that spans midnight appears on each day but counts once in the weekly list. Its full budget stays on the start date. A move keeps the deadline, custom reminder, active timer and focus history. Plan-time reminders follow the new start.
+- Dates and times are local. A clock change can shorten or extend a day. Invalid local times are rejected and repeated minutes use the first occurrence for new placements. Enter meetings as tasks to include them. Planner has no access to external calendars.
+
+Mac uses the **Planner** toolbar button or `⇧⌘L`. The Mac preview appears beside the timeline. Web uses a separate confirmation form. Both use the existing backup format.
+
 ### Reminders
 
 Select **Off**, **At plan time** or **Custom date & time**. An Inbox task can have a custom reminder. Moving the task into the Inbox turns off a plan-time reminder. A custom reminder stays fixed across manual rescheduling. A repeat or skip shifts it by the same number of local calendar days as the plan. A past date stays visible without ringing again.
@@ -91,6 +102,13 @@ zsh scripts/check_repository_privacy.sh
 Run the TaskDeck scheme tests on macOS with full Xcode. For the optional desktop and mobile smoke test, install Playwright and Chromium in a development environment, or point `NODE_PATH` and `CHROME_PATH` to an existing installation. Run `node web-tests/browser.mjs`. The test uses a temporary browser profile and synthetic tasks.
 
 The builder takes its version from native packaging and checks the Xcode targets and example release settings. The archive test compiles the actual Swift codec, exercises paused and running timers, and verifies Mac → web → Mac round trips including edits. It also compares quick entry and recommendations in Shanghai and Los Angeles, including both daylight saving transitions. Extend both clients and the corresponding fixtures whenever shared behavior changes.
+
+The timeline parity suite compares local dates, wall-clock slots, clipping, columns and conflict identities between both clients in Shanghai, Los Angeles, Lord Howe, São Paulo and Apia. Keep the following manual checks on a local synthetic workspace.
+
+1. At desktop width, drag a 09:00 start down by exactly two and a half hour rows. Check for 11:30, cancel, and verify the original start. Repeat across columns in Week.
+2. Place a 25-minute Inbox task at 23:53. Verify the next day shows the continuation through 00:18. Verify the weekly list counts it once.
+3. Keep a conflict preview open and change the other task in a second tab. Confirm the stale preview cannot overwrite the second edit. Reload and check both times.
+4. At phone width, schedule without dragging, inspect the entire proposal, and check that only the timeline needs horizontal scrolling.
 
 ## Serve TaskDeck on its own subdomain
 

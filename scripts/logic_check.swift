@@ -18,6 +18,9 @@ struct LogicCheck {
         try checkReminderMigration()
         try checkScheduleMigration()
         try checkDailyPlanning()
+        checkPlannerCalendar()
+        checkPlannerBlocks()
+        try checkPlannerMoves()
         checkQuickEntry()
         checkSlotSuggestions()
         try checkTaskLifecycleAndBackups()
@@ -34,7 +37,7 @@ struct LogicCheck {
         try checkArchiveRoundTrip()
         try checkCompletionStreak()
         checkLanguagePreference()
-        print("TaskDeck storage, migration, backup, editing, planning, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
+        print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
 
     private static func checkRepeatSchedules() throws {
@@ -344,6 +347,191 @@ struct LogicCheck {
             }
             precondition(result.tasks[0].reminderAt?.timeIntervalSince1970 == boundary.timeIntervalSince1970.rounded(.down))
         }
+    }
+
+    private static func checkPlannerCalendar() {
+        let la = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func date(_ value: String) -> Date { ISO8601DateFormatter().date(from: value)! }
+        let spring = date("2026-03-08T08:00:00Z")
+        let fall = date("2026-11-01T07:00:00Z")
+        let week = Planner.days(containing: spring.addingTimeInterval(50_000), week: true, calendar: la)
+        precondition(week.count == 7 && week.first == date("2026-03-02T08:00:00Z") && week.last == spring)
+        precondition(Planner.days(containing: fall.addingTimeInterval(89_999), week: false, calendar: la) == [fall])
+        for invalid in [-1, 120, 150, 179, 1_440, Int.max] {
+            precondition(Planner.slot(on: spring, minute: invalid, calendar: la) == nil)
+        }
+        precondition(Planner.slot(on: spring, minute: 119, calendar: la) == date("2026-03-08T09:59:00Z"))
+        precondition(Planner.slot(on: spring, minute: 180, calendar: la) == date("2026-03-08T10:00:00Z"))
+        precondition(Planner.slot(on: fall, minute: 90, calendar: la) == date("2026-11-01T08:30:00Z"))
+        precondition(Planner.slot(on: fall, minute: 1_439, calendar: la) == date("2026-11-02T07:59:00Z"))
+        let brazil = DayStamp.gregorian(TimeZone(identifier: "America/Sao_Paulo")!)
+        let lateStart = date("2018-11-04T03:00:00Z")
+        precondition(Planner.slot(on: lateStart, minute: 0, calendar: brazil) == nil)
+        precondition(Planner.slot(on: lateStart, minute: 60, calendar: brazil) == lateStart)
+        let apia = DayStamp.gregorian(TimeZone(identifier: "Pacific/Apia")!)
+        let newYear = date("2011-12-31T20:00:00Z")
+        let skipped = Planner.days(containing: newYear, week: true, calendar: apia)
+        precondition(skipped.map { DayStamp.string($0, calendar: apia) } == [
+            "2011-12-26", "2011-12-27", "2011-12-28", "2011-12-29", "2011-12-31", "2012-01-01"
+        ])
+
+        for (start, hours, zone) in [(spring, 23, la), (fall, 25, la), (lateStart, 23, brazil)] {
+            let long = TaskItem(direction: "", title: "Overnight", estimatedMinutes: 3_600,
+                                dueAt: start.addingTimeInterval(-1_800))
+            let slice = Planner.blocks(tasks: [long], on: start, calendar: zone)[0]
+            precondition(slice.start == start && slice.end.timeIntervalSince(start) == Double(hours * 3_600))
+            let following = Planner.blocks(tasks: [long], on: slice.end, calendar: zone)[0]
+            let last = Planner.blocks(tasks: [long], on: following.end, calendar: zone)[0]
+            precondition(following.start == slice.end && last.start == following.end)
+            precondition(last.end.timeIntervalSince(long.dueAt!) == 3_600 * 60)
+        }
+
+        let minute = TaskItem(direction: "", title: "Boundary", estimatedMinutes: 1)
+        let upper = Date(timeIntervalSince1970: 253_402_300_800)
+        let last = upper.addingTimeInterval(-60)
+        let east = DayStamp.gregorian(TimeZone(secondsFromGMT: 14 * 3_600)!)
+        let utc = DayStamp.gregorian(.gmt)
+        let lower = date("1583-01-01T00:00:00Z")
+        precondition(Planner.days(containing: lower, week: true, calendar: utc).count == 2)
+        precondition(Planner.days(containing: last, week: true, calendar: utc).count == 5)
+        precondition(Planner.days(containing: upper, week: false, calendar: utc).isEmpty)
+        precondition(Planner.canPlace(minute, at: last, calendar: la))
+        precondition(!Planner.canPlace(minute, at: last, calendar: east))
+        precondition(!Planner.canPlace(minute, at: last.addingTimeInterval(1), calendar: la))
+        precondition(!Planner.canPlace(minute, at: date("1583-01-01T00:00:00Z"), calendar: la))
+        precondition(!Planner.canPlace(minute, at: Date(timeIntervalSince1970: .nan)))
+    }
+
+    private static func checkPlannerBlocks() {
+        let calendar = DayStamp.gregorian(.gmt)
+        let day = ISO8601DateFormatter().date(from: "2026-01-05T00:00:00Z")!
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        func item(_ number: Int, _ start: Int, _ length: Int) -> TaskItem {
+            let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", number))!
+            return TaskItem(id: id, direction: "", title: String(number), estimatedMinutes: length,
+                            originalEstimatedMinutes: 1, dueAt: at(start))
+        }
+        let tasks = [
+            item(5, 540, 60), item(2, 540, 90), item(3, 570, 15), item(1, 540, 90),
+            item(4, 600, 60), item(6, 630, 60), item(7, 690, 30)
+        ]
+        var closed = item(21, 540, 10)
+        closed.completedAt = day
+        var deleted = item(22, 540, 10)
+        deleted.deletedAt = day
+        var inbox = item(23, 540, 10)
+        inbox.dueAt = nil
+        var invalid = item(24, 540, 10)
+        invalid.estimatedMinutes = Int.max
+        let all = tasks + [closed, deleted, inbox, invalid]
+        let blocks = Planner.blocks(tasks: all, on: day, calendar: calendar)
+        precondition(blocks == Planner.blocks(tasks: all.reversed(), on: day, calendar: calendar))
+        precondition(blocks.map(\.task.title) == ["1", "2", "5", "3", "4", "6", "7"])
+        precondition(blocks.map(\.column) == [0, 1, 2, 3, 2, 0, 0])
+        precondition(blocks.map(\.columnCount) == [4, 4, 4, 4, 4, 4, 1])
+        precondition(blocks[2].conflicts.map(\.title) == ["1", "2", "3"])
+        precondition(blocks[4].conflicts.map(\.title) == ["1", "2", "6"])
+        precondition(blocks.last!.conflicts.isEmpty)
+        precondition(Planner.conflicts(for: inbox, at: at(540), tasks: all).map(\.title) == ["1", "2", "5"])
+
+        // Sort by visible span for display. Confirmation uses the full original intervals.
+        let overnight = item(8, -120, 180)
+        let crossing = [overnight, item(9, -60, 240), item(10, 0, 120), item(11, -180, 180), item(12, 1_440, 10)]
+        let visible = Planner.blocks(tasks: crossing, on: at(700), calendar: calendar)
+        precondition(visible.map(\.task.title) == ["9", "10", "8"] && visible.allSatisfy { $0.start == day })
+        precondition(visible[2].conflicts.map(\.title) == ["9", "10"])
+        let trueConflicts = Planner.conflicts(for: overnight, at: overnight.dueAt!, tasks: crossing)
+        precondition(trueConflicts.map(\.title) == ["11", "9", "10"])
+
+        // Compare a mixed sweep against a direct overlap test, including holes
+        // left in the occupied columns when a shorter task finishes early.
+        let mixed = (0..<120).map { i in item(i + 30, (i * 263 % 1_500) - 30, 1 + i * 41 % 170) }
+        let result = Planner.blocks(tasks: mixed, on: day, calendar: calendar)
+        for (i, block) in result.enumerated() {
+            let overlaps = result.filter { $0.id != block.id && $0.start < block.end && block.start < $0.end }
+            precondition(block.conflicts == overlaps.map(\.task) && block.hasConflicts == !overlaps.isEmpty)
+            let occupied = Set(result.prefix(i).filter { $0.end > block.start }.map(\.column))
+            let expected = (0...occupied.count).first { !occupied.contains($0) }
+            precondition(block.column == expected && block.column < block.columnCount)
+            precondition(overlaps.allSatisfy { $0.column != block.column && $0.columnCount == block.columnCount })
+        }
+        let dense = (0..<2_000).map { item($0 + 1, 540, 30) }
+        let packed = Planner.blocks(tasks: dense, on: day, calendar: calendar)
+        precondition(packed.count == dense.count && packed.last?.column == dense.count - 1)
+        precondition(packed.allSatisfy { $0.hasConflicts && $0.columnCount == dense.count })
+        precondition(packed[0].conflicts.count == dense.count - 1)
+    }
+
+    @MainActor
+    private static func checkPlannerMoves() throws {
+        let root = temporaryRoot("TaskDeckPlannerMoves")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let calendar = DayStamp.gregorian(.gmt)
+        let first = TaskStore(databaseURL: url, calendar: calendar)
+        let second = TaskStore(databaseURL: url, calendar: calendar)
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        let day = ISO8601DateFormatter().date(from: "2026-01-05T00:00:00Z")!
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        let step = Subtask(title: "Draft", createdAt: Date(timeIntervalSinceReferenceDate: 0.123456789))
+        let task = first.add(direction: "Work", title: "Long task", estimatedMinutes: 120,
+                             dueAt: at(-300), reminderEnabled: true, recurrence: .daily, subtasks: [step],
+                             deadlineDay: "2026-01-10", recurrenceInterval: 3, recurrenceFromCompletion: true,
+                             reminderAt: at(-310))!
+        let target = at(1_410)
+        let one = first.add(direction: "", title: "Evening", estimatedMinutes: 15,
+                            dueAt: at(1_420), reminderEnabled: true)!
+        let two = first.add(direction: "", title: "Tomorrow", estimatedMinutes: 15,
+                            dueAt: at(1_460), reminderEnabled: false)!
+        let adjacent = first.add(direction: "", title: "Adjacent", estimatedMinutes: 5,
+                                 dueAt: at(1_530), reminderEnabled: false)!
+        precondition(first.moveBlock(task, to: target) == nil)
+        precondition(first.moveBlock(task, to: target, accepting: [one]) == nil)
+        precondition(first.moveBlock(task, to: target, accepting: [one, one]) == nil)
+        precondition(first.moveBlock(task, to: target, accepting: [one, two, adjacent]) == nil)
+
+        // A confirmation in one window cannot approve newer snapshots or an extra conflict.
+        var draft = one
+        draft.notes = "Edited in the second window"
+        let revised = second.update(draft)!
+        precondition(first.moveBlock(task, to: target, accepting: [one, two]) == nil)
+        let extra = second.moveBlock(adjacent, to: at(1_500))!
+        precondition(first.moveBlock(task, to: target, accepting: [revised, two]) == nil)
+        precondition(second.moveBlock(extra, to: at(1_530)) != nil)
+        precondition(first.moveBlock(task, to: target, accepting: [revised, two, extra]) == nil)
+        var stale = task
+        stale.subtasks[0].title = "Different step"
+        precondition(first.moveBlock(stale, to: target, accepting: [revised, two]) == nil)
+        precondition(first.tasks.first { $0.id == task.id }?.dueAt == at(-300))
+        precondition(focus.beginOrToggle(task, now: at(500)))
+        focus.pause(now: at(510))
+        let before = focus.sessions
+        let moved = first.moveBlock(task, to: target, accepting: [two, revised])!
+        precondition(moved.id == task.id && moved.dueAt == target && moved.effectiveReminderAt == task.reminderAt)
+        precondition(moved.deadlineDay == task.deadlineDay && moved.recurrence == .daily)
+        precondition(moved.recurrenceInterval == 3 && moved.recurrenceFromCompletion)
+        precondition(moved.subtasks[0].title == step.title && moved.originalEstimatedMinutes == 120)
+        let daily = first.dailyPlan(on: day, budgetMinutes: 150)
+        precondition(daily.budgetMinutes == 150 && daily.plannedMinutes == 135)
+        let reloaded = FocusStore(databaseURL: url)
+        precondition(reloaded.sessions == before && reloaded.active == focus.active)
+        let backups = try first.listBackups().map(\.id)
+        precondition(first.moveBlock(moved, to: target, accepting: [revised, two]) == nil)
+        let unchanged = try first.listBackups().map(\.id)
+        precondition(Set(unchanged) == Set(backups))
+        precondition(first.moveBlock(task, to: at(100)) == nil)
+        precondition(first.moveBlock(revised, to: at(100))?.effectiveReminderAt == at(100))
+        let inbox = first.add(direction: "", title: "Inbox", estimatedMinutes: 10, dueAt: nil,
+                              reminderEnabled: true, reminderAt: at(1))!
+        let planned = first.moveBlock(inbox, to: at(600))!
+        precondition(planned.dueAt == at(600) && planned.effectiveReminderAt == at(1))
+        _ = second.toggle(planned, now: at(601))
+        precondition(first.moveBlock(planned, to: at(700)) == nil)
+        second.delete(two)
+        precondition(first.moveBlock(two, to: at(700)) == nil)
+        precondition(first.moveBlock(moved, to: Date(timeIntervalSince1970: .infinity)) == nil)
+        let persisted = try TaskDatabase(url: url).loadTasks()
+        precondition(persisted.first { $0.id == task.id } == moved)
     }
 
     private static func checkQuickEntry() {

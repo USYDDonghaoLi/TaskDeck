@@ -3,6 +3,38 @@ import XCTest
 
 final class TaskDeckTests: XCTestCase {
     @MainActor
+    func testPlannerRechecksCrossDayConflictsBeforeSchedulingAnInboxTask() throws {
+        try withTemporaryDatabase { url in
+            let calendar = DayStamp.gregorian(.gmt)
+            let store = TaskStore(databaseURL: url, calendar: calendar)
+            let other = TaskStore(databaseURL: url, calendar: calendar)
+            let midnight = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-01T00:00:00Z"))
+            let start = midnight.addingTimeInterval(-600)
+            let alert = start.addingTimeInterval(-3600)
+            let inbox = try XCTUnwrap(store.add(direction: "", title: "Prepare handoff",
+                estimatedMinutes: 30, dueAt: nil, reminderEnabled: true,
+                deadlineDay: "2026-12-31", reminderAt: alert))
+            let meeting = try XCTUnwrap(other.add(direction: "Team", title: "Midnight review",
+                estimatedMinutes: 20, dueAt: midnight, reminderEnabled: true))
+            XCTAssertNil(store.moveBlock(inbox, to: start))
+            let revised = try XCTUnwrap(other.moveBlock(meeting, to: midnight.addingTimeInterval(300)))
+            XCTAssertNil(store.moveBlock(inbox, to: start, accepting: [meeting]))
+            let moved = try XCTUnwrap(store.moveBlock(inbox, to: start, accepting: [revised]))
+            XCTAssertEqual(moved.effectiveReminderAt, alert)
+            XCTAssertEqual(moved.deadlineDay, inbox.deadlineDay)
+            let reopened = TaskStore(databaseURL: url, calendar: calendar)
+            let evening = Planner.blocks(tasks: reopened.tasks, on: start, calendar: calendar)
+            let morning = Planner.blocks(tasks: reopened.tasks, on: midnight, calendar: calendar)
+            XCTAssertEqual(evening.map(\.end), [midnight])
+            XCTAssertEqual(evening.map(\.columnCount), [1])
+            XCTAssertEqual(morning.map(\.columnCount), [2, 2])
+            XCTAssertEqual(morning.first?.task.id, inbox.id)
+            XCTAssertEqual(morning.first?.end, midnight.addingTimeInterval(1200))
+            XCTAssertEqual(morning.last?.task.effectiveReminderAt, revised.dueAt)
+        }
+    }
+
+    @MainActor
     func testReminderRefreshReplacesMovedNotificationsAndProtectsFocusAlerts() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let planned = TaskItem(direction: "Planning", title: "Launch", estimatedMinutes: 25,

@@ -373,6 +373,158 @@ export function slotSuggestions(deck, minutes, now = new Date()) {
     || b.remainingSeconds - a.remainingSeconds || compare(a.task.id, b.task.id));
 }
 
+// Civil day labels and elapsed time are separate. Midnight can be missing,
+// a day can be skipped entirely, and a local clock can repeat an hour.
+export function plannerBounds(day) {
+  if (typeof day !== 'string' || !dateOnly.test(day) || day < '1583-01-01') return null;
+  const [year, month, number] = day.split('-').map(Number);
+  const start = new Date(year, month - 1, number);
+  if (dayKey(start) !== day) return null;
+  return {start: +start, end: +new Date(year, month - 1, number + 1)};
+}
+
+export function plannerDays(value = new Date(), week = false) {
+  const day = typeof value === 'string' && dateOnly.test(value) ? value : dayKey(value);
+  if (!plannerBounds(day)) return [];
+  if (!week) return [day];
+  const anchor = new Date(day);
+  const monday = +anchor - (anchor.getUTCDay() + 6) % 7 * 86400000;
+  return Array.from({length: 7}, (_, index) => new Date(monday + index * 86400000).toISOString().slice(0, 10))
+    .filter(plannerBounds);
+}
+
+function supportedPlacement(instant) {
+  return instant.getFullYear() >= 1583 && instant.getFullYear() <= 9999
+    && instant.getUTCFullYear() >= 1583 && instant.getUTCFullYear() <= 9999;
+}
+
+export function plannerSlot(day, minute) {
+  if (!Number.isInteger(minute) || minute < 0 || minute >= 1440) return null;
+  return plannerInstant(day, pad(Math.floor(minute / 60)) + ':' + pad(minute % 60));
+}
+
+export function plannerInstant(day, clock, original = null) {
+  if (!plannerBounds(day) || !/^\d\d:\d\d(?::\d\d)?$/.test(clock)) return null;
+  const wall = clock.length === 5 ? clock + ':00' : clock;
+  if (original) {
+    const current = date(original);
+    const time = [current.getHours(), current.getMinutes(), current.getSeconds()].map(pad).join(':');
+    if (dayKey(current) === day && wall === time) return iso(current);
+  }
+  try {
+    const instant = inputInstant(day + 'T' + wall);
+    return supportedPlacement(instant) ? iso(instant) : null;
+  } catch { return null; }
+}
+
+export function plannerSuggestion(day, now = new Date()) {
+  const current = date(now);
+  const minute = current.getHours() * 60 + current.getMinutes();
+  const target = dayKey(current) === day ? Math.min(1425, (Math.floor(minute / 15) + 1) * 15) : 540;
+  return plannerSlot(day, target);
+}
+
+export function plannerFits(task, start) {
+  const instant = inputInstant(start);
+  return supportedPlacement(instant)
+    && supportedPlacement(new Date(+instant + task.estimatedMinutes * 60000 - 1000));
+}
+
+const scheduled = task => task.dueAt && !task.completedAt && !task.deletedAt;
+
+export function planBlocks(deck, day) {
+  const bounds = plannerBounds(day);
+  if (!bounds) return [];
+  const blocks = [];
+  for (const task of deck.tasks) {
+    if (!scheduled(task)) continue;
+    const start = Date.parse(task.dueAt), end = start + task.estimatedMinutes * 60000;
+    if (start >= bounds.end || end <= bounds.start) continue;
+    blocks.push({task: structuredClone(task), start: Math.max(bounds.start, start),
+      end: Math.min(bounds.end, end), column: 0, columnCount: 1});
+  }
+  blocks.sort((a, b) => a.start - b.start || b.end - a.end || a.task.id.localeCompare(b.task.id));
+  // Walk the starts and ends once. A min-heap of released column numbers
+  // keeps the first-free rule even when thousands of tasks overlap.
+  const endings = blocks.slice().sort((a, b) => a.end - b.end);
+  const free = [];
+  let released = 0, first = 0, width = 0;
+  function release(column) {
+    let index = free.length;
+    while (index) {
+      const parent = Math.floor((index - 1) / 2);
+      if (free[parent] <= column) break;
+      free[index] = free[parent];
+      index = parent;
+    }
+    free[index] = column;
+  }
+  function take() {
+    if (!free.length) return width++;
+    const column = free[0], last = free.pop();
+    if (!free.length) return column;
+    let index = 0;
+    while (2 * index + 1 < free.length) {
+      let child = 2 * index + 1;
+      if (free[child + 1] < free[child]) child++;
+      if (free[child] >= last) break;
+      free[index] = free[child];
+      index = child;
+    }
+    free[index] = last;
+    return column;
+  }
+  function finishGroup(until) {
+    while (first < until) blocks[first++].columnCount = width;
+    free.length = 0;
+    width = 0;
+  }
+  for (const [index, block] of blocks.entries()) {
+    while (released < index && endings[released].end <= block.start) release(endings[released++].column);
+    if (released === index) finishGroup(index);
+    block.column = take();
+  }
+  finishGroup(blocks.length);
+  return blocks.map(block => ({
+    ...block, start: iso(new Date(block.start)), end: iso(new Date(block.end)),
+    hasConflicts: block.columnCount > 1,
+    // Inspect a single block on demand instead of retaining all pairwise lists.
+    get conflicts() {
+      return blocks.filter(other => other !== block && other.start < block.end && other.end > block.start)
+        .map(other => other.task);
+    }
+  }));
+}
+
+// Check the whole interval, including days outside the displayed planner.
+export function plannerConflicts(deck, task, start) {
+  const from = +inputInstant(start);
+  const to = from + task.estimatedMinutes * 60000;
+  return deck.tasks.filter(other => {
+    if (!scheduled(other) || task.id === other.id) return false;
+    const stamp = Date.parse(other.dueAt);
+    return stamp < to && stamp + other.estimatedMinutes * 60000 > from;
+  }).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || a.id.localeCompare(b.id))
+    .map(other => structuredClone(other));
+}
+
+export function movePlan(deck, original, start, approvedConflicts = []) {
+  const task = findTask(deck, original.id);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check(!task.deletedAt && !task.completedAt && same(task, original), 'This task changed. Reopen Planner.');
+  const instant = inputInstant(start);
+  check(plannerFits(task, instant), 'Keep the whole task between 1583 and 9999.');
+  const dueAt = iso(instant);
+  check(dueAt !== task.dueAt, 'Choose a different start time.');
+  const conflicts = plannerConflicts(deck, task, dueAt);
+  const approved = new Map(approvedConflicts.map(item => [item.id, item]));
+  check(conflicts.length === approvedConflicts.length && conflicts.every(item => same(item, approved.get(item.id))),
+    'Review the current conflicts before moving this task.');
+  // A plan move keeps the recorded timer details, custom reminder, repeat rule and deadline.
+  task.dueAt = dueAt;
+  return task;
+}
+
 // Select tasks by completion period, but compare against all their recorded work.
 export function estimateReview(completed, sessions) {
   const seconds = lifetimeFocusByTask(sessions);

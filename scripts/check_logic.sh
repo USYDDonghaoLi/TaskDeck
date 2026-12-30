@@ -28,6 +28,7 @@ env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskDatabase.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskDeckArchive.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/SharedTaskAccess.swift" \
+    "$PROJECT_ROOT/Sources/TaskDeck/Planner.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskStore.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/FocusStore.swift" \
     "$PROJECT_ROOT/scripts/logic_check.swift" \

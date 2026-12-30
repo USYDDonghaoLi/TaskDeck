@@ -14,6 +14,8 @@ struct WebArchiveCheck {
             try verifyPlanning(zone: arguments[2])
         case "records":
             try verifyRecords(URL(fileURLWithPath: arguments[2]))
+        case "timeline":
+            try verifyTimeline(zone: arguments[2])
         case "verify":
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let original = try load(directory.appendingPathComponent("native.json"))
@@ -36,7 +38,57 @@ struct WebArchiveCheck {
             precondition(copy.focusSessions == original.focusSessions, "Focus history changed during web import/export")
             verifyEdits(edited, original: original)
         default:
-            preconditionFailure("Expected export, verify, records or planning")
+            preconditionFailure("Expected export, verify, records, planning or timeline")
+        }
+    }
+
+    private struct TimelineFixture: Decodable {
+        struct Block: Decodable {
+            let id: UUID
+            let start, end: Date
+            let conflicts: [UUID]
+            let column, columnCount: Int
+        }
+        struct Slot: Decodable {
+            let minute: Int
+            let instant: Date?
+        }
+        let day: String
+        let week: [String]
+        let tasks: [TaskItem]
+        let slots: [Slot]
+        let blocks: [Block]
+        let placement: Date
+        let conflicts: [UUID]
+    }
+
+    private static func verifyTimeline(zone: String) throws {
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let fixtures = try decoder.decode([TimelineFixture].self, from: input)
+        let local = DayStamp.gregorian(TimeZone(identifier: zone)!)
+        for fixture in fixtures {
+            let day = DayStamp.date(fixture.day, calendar: local)!
+            let week = Planner.days(containing: day, week: true, calendar: local)
+            precondition(week.map { DayStamp.string($0, calendar: local) } == fixture.week,
+                         "Week mismatch for \(zone) \(fixture.day)")
+            for item in fixture.slots {
+                let slot = Planner.slot(on: day, minute: item.minute, calendar: local)
+                precondition(slot == item.instant, "Slot mismatch for \(zone) \(fixture.day) \(item.minute)")
+            }
+            let blocks = Planner.blocks(tasks: fixture.tasks, on: day, calendar: local)
+            precondition(blocks.count == fixture.blocks.count, "Block count mismatch for \(zone) \(fixture.day)")
+            for (actual, expected) in zip(blocks, fixture.blocks) {
+                precondition(actual.task.id == expected.id && actual.start == expected.start && actual.end == expected.end,
+                             "Block clipping mismatch for \(zone) \(fixture.day) \(actual.task.title)")
+                precondition(actual.column == expected.column && actual.columnCount == expected.columnCount,
+                             "Column mismatch for \(zone) \(fixture.day) \(actual.task.title)")
+                precondition(Set(actual.conflicts.map(\.id)) == Set(expected.conflicts),
+                             "Conflict mismatch for \(zone) \(fixture.day) \(actual.task.title)")
+            }
+            let conflicts = Planner.conflicts(for: fixture.tasks[0], at: fixture.placement, tasks: fixture.tasks)
+            precondition(conflicts.map(\.id) == fixture.conflicts, "Move preview mismatch for \(zone) \(fixture.day)")
         }
     }
 

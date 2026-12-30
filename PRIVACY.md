@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+Mac 和网页版的 Planner 仅用本地任务计算时间块和冲突。两端都不读取系统日历，不需要日历权限。
+
 自定义提醒时间随任务一起备份。网页在当前标签页的会话存储中暂存待提醒任务的编号和时间，用于恢复未读提醒。提醒仅在网页内显示，无需开启浏览器推送。Mac 系统通知可能显示任务标题和方向，预览可在系统设置中管理。
 
 补记和修正的专注记录与计时产生的记录保存在同一份本地数据中。最近一次手动变更的撤销信息只保留在内存中。删除不会修改先前已导出的文件或数据库备份。
@@ -49,6 +51,8 @@ TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数�
 ## English
 
 ### Browser trial
+
+Planner calculates time blocks and overlaps from local tasks on both Mac and Web. Neither client reads system calendars or requests calendar access.
 
 Task backups include custom reminder times. The tab keeps task identifiers and timestamps in session storage for upcoming and undismissed reminders. Web reminders stay inside the page without push permission. Mac notifications may show task names and directions. Manage previews in System Settings.
 

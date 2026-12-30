@@ -2,6 +2,13 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.0.0 (Build 26) - Day and Week Planner
+
+- Arrange open tasks across all directions in a local day or Monday-based week. See overnight work on both days and overlapping tasks side by side.
+- Preview a drag in 15-minute steps, choose an exact start or schedule work from the Inbox. Review the full interval before accepting an overlap, including conflicts outside the visible dates.
+- Reject stale moves. Preserve the active timer, estimates, repeat rule, deadline and custom reminder. Plan-time reminders follow the new start.
+- Compare scheduling behavior across five time zones in Swift and JavaScript. No new database migration, backup format or calendar permission is required.
+
 ## 2.10.0 (Build 25) - Independent Reminders
 
 - Choose a custom reminder even without a plan. Keep plan-time alerts for existing scheduled work.
