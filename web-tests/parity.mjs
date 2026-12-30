@@ -10,6 +10,9 @@ const now = new Date(JSON.parse(source).exportedAt);
 const [scheduled, inbox] = deck.tasks;
 
 assert.equal(deck.schemaVersion, 5);
+assert.equal(scheduled.originalEstimatedMinutes, 60);
+assert.equal(scheduled.estimatedMinutes, 25);
+assert.equal(deck.focusSessions.at(-1).durationSeconds, 0);
 assert.equal(inbox.dueAt, null);
 assert.equal(scheduled.recurrence, 'weekdays');
 assert.equal(scheduled.reminderEnabled, true);
@@ -19,7 +22,18 @@ assert.equal(deck.activeFocus.taskID, scheduled.id);
 assert.equal(deck.activeFocus.runningSince === null, state === 'paused');
 writeFileSync(join(directory, 'copy.json'), serializeDeck(deck));
 
+// An older archive has no baseline. Both clients must use its current estimate.
+const legacy = JSON.parse(source);
+for (const task of legacy.tasks) delete task.originalEstimatedMinutes;
+writeFileSync(join(directory, 'legacy.json'), JSON.stringify(legacy));
+const upgraded = parseDeck(JSON.stringify(legacy));
+assert.equal(upgraded.tasks[0].originalEstimatedMinutes, 25);
+saveTask(upgraded, {id: scheduled.id, estimatedMinutes: 55}, now);
+assert.equal(upgraded.tasks[0].originalEstimatedMinutes, 25);
+writeFileSync(join(directory, 'upgraded.json'), serializeDeck(upgraded));
+
 saveTask(deck, { id: scheduled.id, title: 'Check contrast', estimatedMinutes: 45 }, now);
+assert.equal(deck.tasks.find(task => task.id === scheduled.id).originalEstimatedMinutes, 60);
 saveTask(deck, {
   title: 'Review notes', direction: 'Planning', estimatedMinutes: 15, priority: 'urgent'
 }, now);

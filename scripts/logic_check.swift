@@ -15,6 +15,8 @@ struct LogicCheck {
         try checkTaskLifecycleAndBackups()
         try checkTrashUndoAndSafeRestore()
         try checkVersionOneDatabaseMigration()
+        try checkEstimateMigration()
+        try checkEstimateAndTimingArchive()
         try checkSubtasksSearchAndFilters()
         try checkSharedWriteCoordination()
         try checkFocusLifecycle()
@@ -55,6 +57,7 @@ struct LogicCheck {
         precondition(store.persistenceError == nil)
         precondition(store.tasks.count == 1)
         precondition(store.tasks.first?.id == legacyID)
+        precondition(store.tasks.first?.originalEstimatedMinutes == 30)
         precondition(store.tasks.first?.priority == .normal)
         precondition(store.tasks.first?.recurrence == TaskRecurrence.none)
         precondition(store.tasks.first?.notes.isEmpty == true)
@@ -285,6 +288,9 @@ struct LogicCheck {
                              dueAt: date(2), reminderEnabled: true, recurrence: .daily)!
         let other = store.add(direction: "Test", title: "Another", estimatedMinutes: 20,
                               dueAt: nil, reminderEnabled: false)!
+        var revised = task
+        revised.estimatedMinutes = 35
+        precondition(store.update(revised)?.originalEstimatedMinutes == 20)
         let now = date(9, 14)
         precondition(focus.beginOrToggle(task, now: now.addingTimeInterval(-120)))
         focus.pause(now: now.addingTimeInterval(-90))
@@ -292,6 +298,8 @@ struct LogicCheck {
         let completion = try TaskDeckShared.completeTask(id: task.id, at: url, now: now, calendar: calendar)
         let repeated = try TaskDeckShared.completeTask(id: task.id, at: url, now: now, calendar: calendar)
         precondition(repeated == nil && completion?.nextTask?.dueAt == date(10))
+        precondition(completion?.task.originalEstimatedMinutes == 20)
+        precondition(completion?.nextTask?.originalEstimatedMinutes == 35)
         precondition(TaskDeckShared.reminderRequest(for: completion!.task, language: .english, now: now) == nil)
         precondition(TaskDeckShared.reminderRequest(for: completion!.nextTask!, language: .english, now: now) != nil)
         store.refreshFromDisk()
@@ -402,6 +410,7 @@ struct LogicCheck {
         let updated = store.update(editable)
         precondition(updated?.title == "回顾 Swift 并记录五条笔记")
         precondition(updated?.estimatedMinutes == 50)
+        precondition(updated?.originalEstimatedMinutes == 25)
         precondition(updated?.priority == .urgent)
         precondition(updated?.id == editable.id)
 
@@ -413,6 +422,7 @@ struct LogicCheck {
 
         let reloaded = TaskStore(databaseURL: databaseURL)
         precondition(reloaded.tasks.first(where: { $0.id == editable.id })?.estimatedMinutes == 50)
+        precondition(reloaded.tasks.first(where: { $0.id == editable.id })?.originalEstimatedMinutes == 25)
         precondition(reloaded.tasks(for: .completed).first?.title == "输出三条改版结论")
 
         let recurring = store.add(
@@ -442,6 +452,15 @@ struct LogicCheck {
             includingPropertiesForKeys: nil
         ).filter { $0.pathExtension == "sqlite3" }
         precondition(backups.count == 30)
+        let database = try TaskDatabase(url: databaseURL)
+        guard let oldest = try database.listBackups().last else {
+            preconditionFailure("Missing backup at the retention limit")
+        }
+        let expected = try TaskDatabase(url: oldest.url, readOnly: true).loadTasks()
+        try database.restoreBackup(at: oldest.url)
+        let restored = try database.loadTasks()
+        precondition(restored == expected)
+        precondition(restored.first { $0.id == editable.id }?.originalEstimatedMinutes == 25)
     }
 
     @MainActor
@@ -531,8 +550,167 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 3)
+        precondition(schemaVersion == 4)
         precondition(deletedColumnCount == 1)
+        precondition(tasks.first?.originalEstimatedMinutes == 25)
+    }
+
+    @MainActor
+    private static func checkEstimateMigration() throws {
+        let root = temporaryRoot("TaskDeckEstimateMigration")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let task = TaskItem(direction: "Test", title: "Existing task", estimatedMinutes: 60)
+        try TaskDatabase(url: url).replaceTasks([task])
+        try executeRawSQLite(at: url, sql: """
+        ALTER TABLE tasks DROP COLUMN original_estimated_minutes;
+        PRAGMA user_version = 3;
+        CREATE TRIGGER block_migration BEFORE UPDATE ON tasks
+        BEGIN SELECT RAISE(ABORT, 'Simulated interruption'); END;
+        """)
+        let legacy = try TaskDatabase(url: url, readOnly: true).loadTasks()
+        precondition(legacy.first?.originalEstimatedMinutes == 60)
+        do {
+            _ = try TaskDatabase(url: url)
+            preconditionFailure("A failed backfill must roll back the schema change")
+        } catch let error as TaskDatabaseError {
+            precondition(error.message.contains("Simulated interruption"))
+        }
+        let columns = try scalarRawSQLite(at: url, sql: """
+            SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'original_estimated_minutes'
+            """)
+        let oldVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
+        precondition(columns == 0 && oldVersion == 3)
+        try executeRawSQLite(at: url, sql: "DROP TRIGGER block_migration")
+
+        let store = TaskStore(databaseURL: url)
+        let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
+        precondition(saved == 60)
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v4") }) else {
+            preconditionFailure("Missing pre-migration backup")
+        }
+        let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
+        precondition(prior.first?.id == task.id && prior.first?.originalEstimatedMinutes == 60)
+        let draft = TaskItem(id: task.id, direction: "Test", title: "Revised", estimatedMinutes: 85)
+        precondition(store.update(draft)?.originalEstimatedMinutes == 60)
+
+        // Version 3 readers use explicit columns. Their writes must preserve known
+        // baselines while newly inserted tasks get a baseline on the next upgrade.
+        let revised = try scalarRawSQLite(at: url, sql: "SELECT estimated_minutes FROM tasks")
+        precondition(revised == 85)
+        try executeRawSQLite(at: url, sql: """
+            UPDATE tasks SET estimated_minutes = 90;
+            INSERT INTO tasks (id, direction, title, notes, estimated_minutes, priority,
+                reminder_enabled, recurrence, created_at)
+            VALUES ('\(UUID().uuidString)', 'Test', 'Legacy insert', '', 15, 'normal', 0, 'none', 1788000000);
+            PRAGMA user_version = 3;
+            """)
+        for _ in 0..<2 {
+            let tasks = try TaskDatabase(url: url).loadTasks()
+            let edited = tasks.first { $0.id == task.id }
+            precondition(edited?.estimatedMinutes == 90 && edited?.originalEstimatedMinutes == 60)
+            precondition(tasks.first { $0.id != task.id }?.originalEstimatedMinutes == 15)
+        }
+    }
+
+    private static func checkEstimateAndTimingArchive() throws {
+        let root = temporaryRoot("TaskDeckTiming")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try TaskDatabase(url: root.appendingPathComponent("taskdeck.sqlite3"))
+        for value in ["null", "-4", "0", "3601", "2.5", "true", "\"55\""] {
+            let legacy = """
+                [{"title":"Legacy","estimatedMinutes":45,"originalEstimatedMinutes":\(value)}]
+                """
+            let tasks = try TaskDeckArchiveCodec.decodeLegacyTasks(Data(legacy.utf8))
+            precondition(tasks.first?.originalEstimatedMinutes == 45)
+        }
+        let now = Date(timeIntervalSince1970: 1_788_500_000)
+        let task = TaskItem(direction: "Test", title: "Tracked", estimatedMinutes: 85, originalEstimatedMinutes: 60)
+        let session = FocusSession(
+            taskID: task.id, taskTitle: task.title, direction: task.direction,
+            startedAt: now, endedAt: now, durationSeconds: 0
+        )
+        let data = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+            tasks: [task], focusSessions: [session], activeFocus: nil
+        ))
+        guard case let .archive(archive) = try TaskDeckArchiveCodec.decode(data) else {
+            preconditionFailure("Expected a full archive")
+        }
+        try database.replaceAll(tasks: archive.tasks, sessions: archive.focusSessions, active: nil)
+        let tasks = try database.loadTasks()
+        let sessions = try database.loadFocusSessions()
+        precondition(tasks.first?.estimatedMinutes == 85 && tasks.first?.originalEstimatedMinutes == 60)
+        precondition(sessions.count == 1 && sessions.first?.durationSeconds == 0)
+
+        var entry = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        var records = entry["focusSessions"] as! [[String: Any]]
+        for invalid in [-1, Int(Int32.max) + 1] {
+            records[0]["durationSeconds"] = invalid
+            entry["focusSessions"] = records
+            do {
+                _ = try TaskDeckArchiveCodec.decode(JSONSerialization.data(withJSONObject: entry))
+                preconditionFailure("Invalid session duration accepted")
+            } catch is TaskDatabaseError {}
+        }
+        let invalidTimer = ActiveFocus(
+            taskID: task.id, taskTitle: task.title, direction: task.direction,
+            initiatedAt: now, estimatedMinutes: 85, runningSince: nil, accumulatedSeconds: 1e30
+        )
+        let invalidArchive = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+            tasks: [task], focusSessions: [], activeFocus: invalidTimer
+        ))
+        do {
+            _ = try TaskDeckArchiveCodec.decode(invalidArchive)
+            preconditionFailure("Invalid timer passed archive checks")
+        } catch is TaskDatabaseError {}
+        do {
+            try database.replaceAll(tasks: [], sessions: [], active: invalidTimer)
+            preconditionFailure("Invalid timer replaced the workspace")
+        } catch is TaskDatabaseError {}
+        let invalidBackup = database.backupDirectory.appendingPathComponent("invalid-timer.sqlite3")
+        try FileManager.default.copyItem(at: database.url, to: invalidBackup)
+        try executeRawSQLite(at: invalidBackup, sql: """
+            INSERT INTO focus_runtime VALUES (1, '\(task.id.uuidString)', 'Test', '', 1788500000, 85, NULL, 1e30);
+            DELETE FROM tasks;
+            """)
+        do {
+            try database.restoreBackup(at: invalidBackup)
+            preconditionFailure("Invalid timer passed backup restoration")
+        } catch let error as TaskDatabaseError {
+            precondition(error.operation == "Read timer")
+        }
+        let liveBytes = try Data(contentsOf: database.url)
+        for (index, update) in [
+            "duration_seconds = -1",
+            "duration_seconds = 2147483648",
+            "duration_seconds = 0.5",
+            "ended_at = started_at - 1",
+            "started_at = 'invalid'"
+        ].enumerated() {
+            let bad = database.backupDirectory.appendingPathComponent("bad-session-\(index).sqlite3")
+            try FileManager.default.copyItem(at: database.url, to: bad)
+            try executeRawSQLite(at: bad, sql: "DELETE FROM tasks; UPDATE focus_sessions SET \(update)")
+            do {
+                try database.restoreBackup(at: bad)
+                preconditionFailure("Invalid session passed backup restoration")
+            } catch let error as TaskDatabaseError {
+                precondition(error.operation == "Read focus")
+            }
+            let unchanged = try Data(contentsOf: database.url)
+            precondition(unchanged == liveBytes)
+        }
+        let badTask = database.backupDirectory.appendingPathComponent("bad-task.sqlite3")
+        try FileManager.default.copyItem(at: database.url, to: badTask)
+        try executeRawSQLite(at: badTask, sql: "UPDATE tasks SET id = 'invalid'")
+        do {
+            try database.restoreBackup(at: badTask)
+            preconditionFailure("Invalid task passed backup restoration")
+        } catch let error as TaskDatabaseError {
+            precondition(error.message.contains("invalid ID"))
+        }
+        let afterRollback = try database.loadTasks()
+        let restoredSessions = try database.loadFocusSessions()
+        precondition(afterRollback == tasks && restoredSessions == sessions)
     }
 
     @MainActor

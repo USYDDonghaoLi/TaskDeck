@@ -27,6 +27,20 @@ enum TaskDeckImport {
     case legacyTasks([TaskItem])
 }
 
+// JSON and SQLite share the same duration bounds, including explicit zeroes.
+extension FocusSession {
+    var hasSupportedTiming: Bool {
+        endedAt >= startedAt && (0...Int(Int32.max)).contains(durationSeconds)
+    }
+}
+
+extension ActiveFocus {
+    var hasSupportedTiming: Bool {
+        (0...Double(Int32.max)).contains(accumulatedSeconds)
+            && (runningSince ?? initiatedAt) >= initiatedAt
+    }
+}
+
 enum TaskDeckArchiveCodec {
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
         try encoder.encode(archive)
@@ -39,6 +53,7 @@ enum TaskDeckArchiveCodec {
 
         if let archive = try? decoder.decode(TaskDeckArchive.self, from: data) {
             try validate(tasks: archive.tasks, sessions: archive.focusSessions)
+            try validateTimer(archive.activeFocus)
             return .archive(archive)
         }
 
@@ -60,7 +75,15 @@ enum TaskDeckArchiveCodec {
     }
 
     static func decodeLegacyRuntime(_ data: Data) throws -> ActiveFocus? {
-        try decoder.decode(FocusRuntimeState.self, from: data).active
+        let active = try decoder.decode(FocusRuntimeState.self, from: data).active
+        try validateTimer(active)
+        return active
+    }
+
+    private static func validateTimer(_ timer: ActiveFocus?) throws {
+        if let timer, !timer.hasSupportedTiming {
+            throw TaskDatabaseError(operation: "Import JSON", message: "Invalid timer duration or start date")
+        }
     }
 
     private static func validate(tasks: [TaskItem], sessions: [FocusSession]) throws {
@@ -72,6 +95,9 @@ enum TaskDeckArchiveCodec {
         }
         guard Set(sessions.map(\.id)).count == sessions.count else {
             throw TaskDatabaseError(operation: "Import JSON", message: "Duplicate focus session IDs")
+        }
+        guard sessions.allSatisfy(\.hasSupportedTiming) else {
+            throw TaskDatabaseError(operation: "Import JSON", message: "Invalid focus duration or date range")
         }
     }
 

@@ -26,7 +26,8 @@ struct FocusSession: Identifiable, Codable, Equatable, Sendable {
         self.direction = direction
         self.startedAt = startedAt
         self.endedAt = endedAt
-        self.durationSeconds = max(1, durationSeconds)
+        // A stored zero is a measured value. A missing session is untracked.
+        self.durationSeconds = max(0, durationSeconds)
         let cleanedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.note = cleanedNote.isEmpty ? nil : cleanedNote
     }
@@ -35,6 +36,11 @@ struct FocusSession: Identifiable, Codable, Equatable, Sendable {
     /// Cumulative rounding keeps adjacent day slices additive, so splitting a
     /// cross-midnight session never invents or loses recorded seconds overall.
     func clipped(to interval: DateInterval) -> FocusSession? {
+        // Whole-second archive dates can collapse a short segment to a point.
+        // Attribute it to exactly one period, keeping explicit zeroes and notes.
+        if startedAt == endedAt {
+            return startedAt >= interval.start && startedAt < interval.end ? self : nil
+        }
         guard endedAt > interval.start, startedAt < interval.end else { return nil }
 
         let clippedStart = max(startedAt, interval.start)
@@ -42,17 +48,12 @@ struct FocusSession: Identifiable, Codable, Equatable, Sendable {
         guard clippedEnd > clippedStart else { return nil }
 
         let wallSeconds = endedAt.timeIntervalSince(startedAt)
-        let allocatedSeconds: Int
-        if wallSeconds > 0 {
-            let startOffset = max(0, clippedStart.timeIntervalSince(startedAt))
-            let endOffset = min(wallSeconds, clippedEnd.timeIntervalSince(startedAt))
-            let startUnits = Int((Double(durationSeconds) * startOffset / wallSeconds).rounded(.down))
-            let endUnits = Int((Double(durationSeconds) * endOffset / wallSeconds).rounded(.down))
-            allocatedSeconds = endUnits - startUnits
-        } else {
-            allocatedSeconds = interval.contains(endedAt) ? durationSeconds : 0
-        }
-        guard allocatedSeconds > 0 else { return nil }
+        let startOffset = max(0, clippedStart.timeIntervalSince(startedAt))
+        let endOffset = min(wallSeconds, clippedEnd.timeIntervalSince(startedAt))
+        let startUnits = Int((Double(durationSeconds) * startOffset / wallSeconds).rounded(.down))
+        let endUnits = Int((Double(durationSeconds) * endOffset / wallSeconds).rounded(.down))
+        let allocatedSeconds = endUnits - startUnits
+        guard allocatedSeconds > 0 || durationSeconds == 0 else { return nil }
 
         return FocusSession(
             id: id,

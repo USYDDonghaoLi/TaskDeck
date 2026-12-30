@@ -277,6 +277,20 @@ final class TaskDeckTests: XCTestCase {
         }
     }
 
+    func testPointSessionsBelongToOnlyOnePeriodAndRetainNotes() {
+        let boundary = Date(timeIntervalSince1970: 1_800_000_000)
+        let before = DateInterval(start: boundary.addingTimeInterval(-60), end: boundary)
+        let after = DateInterval(start: boundary, duration: 60)
+        for seconds in [0, 1] {
+            let session = FocusSession(taskID: UUID(), taskTitle: "Review", direction: "Planning",
+                                       startedAt: boundary, endedAt: boundary,
+                                       durationSeconds: seconds, note: "Measured")
+            XCTAssertNil(session.clipped(to: before))
+            XCTAssertEqual(session.clipped(to: after)?.durationSeconds, seconds)
+            XCTAssertEqual(session.clipped(to: after)?.note, "Measured")
+        }
+    }
+
     func testCrossMidnightFocusIsAllocatedToEachDay() throws {
         let midnight = Date(timeIntervalSince1970: 1_800_057_600)
         let session = FocusSession(

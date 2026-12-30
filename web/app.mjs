@@ -1,5 +1,5 @@
 import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, trashTask, restoreTask,
-  focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget} from './model.mjs';
+  focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
 const modal = $('#modal');
@@ -75,7 +75,7 @@ function demo() {
     focusStop(deck,dateAt(i-6,10,length));
   });
   const now = new Date();
-  const start = new Date(Math.max(+dateAt(0,0),+now-75*60000));
+  const start = new Date(+now - 85 * 60000);
   focusStart(deck,done.id,start);
   focusStop(deck,now);
   toggleTask(deck,done.id,now);
@@ -603,6 +603,16 @@ function budgetEditor() {
   preview();
 }
 
+function reviewLine({originalMinutes, actualSeconds, deltaSeconds, deltaPercent}) {
+  const original = `Original ${minutes(originalMinutes)}`;
+  if (actualSeconds === null) return `${original} · Untracked`;
+  const exact = sec => sec >= 60 && sec % 60 ? `${duration(sec)} ${sec % 60}s` : duration(sec);
+  const sign = n => n > 0 ? '+' : n < 0 ? '−' : '';
+  const delta = sign(deltaSeconds) + exact(Math.abs(deltaSeconds));
+  const percent = sign(deltaPercent) + Math.abs(deltaPercent) + '%';
+  return `${original} · Lifetime focus ${exact(actualSeconds)} · ${delta} (${percent})`;
+}
+
 function report() {
   const form = dialog('Reports', `
     <div class="pair noPrint">
@@ -636,6 +646,7 @@ function report() {
     const created = deck.tasks.filter(t=>!t.deletedAt && inRange(t.createdAt)).length;
     const done = tasksFor(deck,'completed').filter(t=>inRange(t.completedAt));
     const estimate = done.reduce((total,t)=>total+t.estimatedMinutes,0);
+    const review = estimateReview(done, deck.focusSessions);
     const groups = new Map(), notes = [];
     function group(s) {
       if (!groups.has(s.taskID)) groups.set(s.taskID,{title:s.taskTitle,focusSessions:[]});
@@ -654,20 +665,28 @@ function report() {
     })).filter(g=>g.seconds).sort((a,b)=>b.seconds-a.seconds);
     const total = focus.reduce((n,g)=>n+g.seconds,0);
     const range = days.length===1 ? days[0] : days[0]+' – '+days.at(-1);
-    const summary = `${created} created · ${done.length} completed · ${duration(total)} focused`;
+    const summary = `${created} created · ${done.length} completed · ${duration(total)} focused this period`;
+    const coverage = `Estimate review · ${review.tracked} of ${done.length} tracked`;
+    const comparison = review.totals ? reviewLine(review.totals) : 'No tracked completions to compare.';
     const sections = [
-      ['Focus by task',focus.map(g=>`${duration(g.seconds)} · ${g.title}`),'No focus time recorded.'],
-      ['Completed tasks · '+minutes(estimate)+' estimated',done.map(t=>
-        `${dayKey(t.completedAt)} · ${t.title} — ${minutes(t.estimatedMinutes)}`),'No completed tasks.'],
-      ['Session notes',notes,'No notes recorded.']
+      ['Completed tasks · '+minutes(estimate)+' current estimate',review.rows.map(row => {
+        const t = row.task;
+        const revised = t.estimatedMinutes !== row.originalMinutes ? ` · Revised to ${minutes(t.estimatedMinutes)}` : '';
+        return [`${dayKey(t.completedAt)} · ${t.title}${revised}`, reviewLine(row)];
+      }),'No completed tasks.'],
+      ['Focus by task this period',focus.map(g=>[`${duration(g.seconds)} · ${g.title}`]),'No focus time recorded.'],
+      ['Session notes',notes.map(note=>[note]),'No notes recorded.']
     ];
-    body.innerHTML = `<h2>${esc(range)}</h2><p>${esc(summary)}</p>`+sections.map(([label,lines,empty])=>
-      `<h3>${esc(label)}</h3>`+(lines.length?'<ul>'+lines.map(line=>`<li>${esc(line)}</li>`).join('')+'</ul>':
+    body.innerHTML = `<h2>${esc(range)}</h2><p>${esc(summary)}</p>
+      <section class="estimateReview"><h3>${esc(coverage)}</h3><p>${esc(comparison)}</p></section>`+
+      sections.map(([label,lines,empty])=>
+      `<h3>${esc(label)}</h3>`+(lines.length?'<ul>'+lines.map(([line,detail])=>
+        `<li>${esc(line)}${detail ? `<span>${esc(detail)}</span>` : ''}</li>`).join('')+'</ul>':
         `<p>${esc(empty)}</p>`)).join('');
     save.onclick = () => {
       const md = line => line.replace(/\s+/g,' ').replace(/[\\`*_{}\[\]()<>|~&]/g,'\\$&');
-      const text = [`# TaskDeck · ${range}`,summary,...sections.map(([label,lines,empty])=>
-        `## ${label}\n\n`+(lines.length?lines.map(line=>'- '+md(line)).join('\n'):empty))].join('\n\n');
+      const text = [`# TaskDeck · ${range}`,summary,`## ${coverage}\n\n${comparison}`,...sections.map(([label,lines,empty])=>
+        `## ${label}\n\n`+(lines.length?lines.map(([line,detail])=>'- '+md(line)+(detail?' — '+detail:'')).join('\n'):empty))].join('\n\n');
       download(`TaskDeck-${mode}-${days[0]}.md`,text+'\n','text/markdown;charset=utf-8');
     };
   }

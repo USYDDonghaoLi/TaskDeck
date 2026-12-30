@@ -1,6 +1,6 @@
 # TaskDeck Privacy Policy / 隐私政策
 
-Last updated / 最后更新：2026-12-29
+Last updated / 最后更新：2026-12-30
 
 ## 简体中文
 
@@ -17,6 +17,8 @@ TaskDeck 是一款本地优先的 macOS 任务与专注管理应用。
 TaskDeck 不收集、上传、出售或与第三方共享用户的任务、专注记录、提醒、使用统计或个人信息。应用不包含分析 SDK、广告 SDK 或用户跟踪器。
 
 ### 本地存储
+
+Mac 版和网页版都把首次估时与当前估时保存在任务中，并在导出备份时包含这两个值。估时偏差使用已有专注记录在本地计算。
 
 任务、子任务、专注记录和运行中计时保存在当前 Mac 用户的 App Group SQLite 数据库中。每次修改前会在同一本地容器中创建数据库备份，最多保留最近 30 份。
 
@@ -51,6 +53,8 @@ TaskDeck is a local-first macOS task and focus manager.
 TaskDeck does not collect, upload, sell, or share tasks, focus records, reminders, usage analytics, or personal information. It contains no analytics SDK, advertising SDK, or user tracker.
 
 ### Local storage
+
+Both clients keep the original and current estimates with each task and include them in exported backups. Comparisons use existing focus records on the device.
 
 Tasks, subtasks, focus history, and active timers are stored in an App Group SQLite database belonging to the current macOS user. Before each modification, TaskDeck creates a local database backup and retains the latest 30 backups.
 

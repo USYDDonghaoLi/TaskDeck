@@ -14,6 +14,12 @@ struct WebArchiveCheck {
             let original = try load(directory.appendingPathComponent("native.json"))
             let copy = try load(directory.appendingPathComponent("copy.json"))
             let edited = try load(directory.appendingPathComponent("edited.json"))
+            let legacy = try load(directory.appendingPathComponent("legacy.json"))
+            let upgraded = try load(directory.appendingPathComponent("upgraded.json"))
+            precondition(legacy.tasks.allSatisfy { $0.originalEstimatedMinutes == $0.estimatedMinutes })
+            precondition(upgraded.tasks[0].originalEstimatedMinutes == 25)
+            precondition(upgraded.tasks[0].estimatedMinutes == 55)
+            precondition(upgraded.focusSessions.last?.durationSeconds == 0)
             precondition(copy.tasks == original.tasks, "Tasks changed during web import/export")
             precondition(copy.activeFocus == original.activeFocus, "Timer changed during web import/export")
             precondition(copy.focusSessions == original.focusSessions, "Focus history changed during web import/export")
@@ -27,7 +33,8 @@ struct WebArchiveCheck {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let scheduled = TaskItem(
             direction: "Design", title: "Check colors", notes: "Light & dark\nReview contrast",
-            estimatedMinutes: 25, priority: .important, dueAt: start.addingTimeInterval(3600),
+            estimatedMinutes: 25, originalEstimatedMinutes: 60,
+            priority: .important, dueAt: start.addingTimeInterval(3600),
             reminderEnabled: true, recurrence: .weekdays, createdAt: start,
             subtasks: [
                 Subtask(title: "Light", createdAt: start, completedAt: start.addingTimeInterval(90)),
@@ -45,9 +52,13 @@ struct WebArchiveCheck {
             initiatedAt: start, estimatedMinutes: scheduled.estimatedMinutes,
             runningSince: paused ? nil : start.addingTimeInterval(150), accumulatedSeconds: 120.25
         )
+        let measuredZero = FocusSession(
+            taskID: inbox.id, taskTitle: inbox.title, direction: "Planning",
+            startedAt: start, endedAt: start, durationSeconds: 0
+        )
         return TaskDeckArchive(
             exportedAt: start.addingTimeInterval(180), tasks: [scheduled, inbox],
-            focusSessions: [session], activeFocus: timer
+            focusSessions: [session, measuredZero], activeFocus: timer
         )
     }
 
@@ -63,6 +74,7 @@ struct WebArchiveCheck {
         var expected = original.tasks
         expected[0].title = "Check contrast"
         expected[0].estimatedMinutes = 45
+        precondition(expected[0].originalEstimatedMinutes == 60)
         var timer = original.activeFocus
         timer?.taskTitle = expected[0].title
         timer?.estimatedMinutes = expected[0].estimatedMinutes

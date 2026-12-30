@@ -1,12 +1,122 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  budget, dayKey, elapsed, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
+  budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
   restoreTask, saveTask, serializeDeck, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
 const day = '2026-03-06';
 const at = time => new Date(day + 'T' + time);
+
+test('the original estimate survives edits, rescheduling and backups while a new occurrence starts fresh', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Review', estimatedMinutes: 60, dueAt: day, recurrence: 'daily'}, at('08:00'));
+  saveTask(deck, {id: task.id, estimatedMinutes: 90, originalEstimatedMinutes: 5, dueAt: at('09:00')});
+  assert.equal(task.originalEstimatedMinutes, 60);
+  assert.equal(budget(deck, at('09:00')).planned, 90);
+  toggleTask(deck, task.id, at('10:00'));
+  const restored = parseDeck(serializeDeck(deck));
+  assert.deepEqual(restored.tasks.map(t => [t.estimatedMinutes, t.originalEstimatedMinutes]), [[90, 60], [90, 90]]);
+  saveTask(restored, {id: task.id, estimatedMinutes: 75});
+  assert.equal(restored.tasks[0].originalEstimatedMinutes, 60);
+  assert.equal(budget(restored, at('12:00')).planned, 75);
+});
+
+test('legacy and invalid baselines use the current estimate only on first read', () => {
+  for (const originalEstimatedMinutes of [undefined, null, '45', false, 5.5, 0, -1, 3601]) {
+    const deck = parseDeck(JSON.stringify([{title: 'Legacy', estimatedMinutes: 45, originalEstimatedMinutes}]));
+    saveTask(deck, {id: deck.tasks[0].id, estimatedMinutes: 75});
+    assert.equal(parseDeck(serializeDeck(deck)).tasks[0].originalEstimatedMinutes, 45);
+  }
+  assert.equal(parseDeck('[{"title":"Legacy"}]').tasks[0].originalEstimatedMinutes, 25);
+});
+
+test('review compares lifetime recorded focus only for tracked completions without changing period totals', () => {
+  const deck = newDeck();
+  const yesterday = new Date('2026-03-05T10:00');
+  const done = saveTask(deck, {title: 'Draft', estimatedMinutes: 60}, yesterday);
+  focusStart(deck, done.id, yesterday);
+  focusStop(deck, new Date('2026-03-05T11:00'));
+  saveTask(deck, {id: done.id, title: 'Final', estimatedMinutes: 90});
+  focusStart(deck, done.id, at('08:00'));
+  toggleTask(deck, done.id, at('08:25'));
+  const untracked = saveTask(deck, {title: 'Final', estimatedMinutes: 120}, at('09:00'));
+  toggleTask(deck, untracked.id, at('09:15'));
+  const open = saveTask(deck, {title: 'Draft', estimatedMinutes: 15}, at('09:30'));
+  focusStart(deck, open.id, at('10:00'));
+  focusStop(deck, at('10:30'));
+  const review = estimateReview([done, untracked], deck.focusSessions);
+  assert.equal(review.tracked, 1);
+  assert.deepEqual(review.totals, {originalMinutes: 60, actualSeconds: 5100, deltaSeconds: 1500, deltaPercent: 42});
+  assert.deepEqual(review.rows[0], {task: done, ...review.totals});
+  assert.deepEqual(review.rows[1], {task: untracked, originalMinutes: 120, actualSeconds: null});
+  assert.equal(estimateReview([untracked], deck.focusSessions).totals, null);
+  assert.equal(estimateReview([], []).totals, null);
+  assert.equal(focusedSeconds(deck, day), 55 * 60);
+});
+
+test('explicit zero counts as tracked and aggregate percentages use summed durations, not average errors', () => {
+  const deck = newDeck();
+  const a = saveTask(deck, {title: 'Read', estimatedMinutes: 10}, at('08:00'));
+  const b = saveTask(deck, {title: 'Edit', estimatedMinutes: 20}, at('08:00'));
+  focusStart(deck, a.id, at('09:00'));
+  toggleTask(deck, a.id, at('09:01'));
+  deck.focusSessions[0].durationSeconds = 0;
+  focusStart(deck, b.id, at('09:02'));
+  toggleTask(deck, b.id, at('09:32'));
+  const copy = parseDeck(serializeDeck(deck));
+  const {rows, tracked, totals} = estimateReview(copy.tasks, copy.focusSessions);
+  assert.equal(tracked, 2);
+  assert.equal(rows[0].actualSeconds, 0);
+  assert.equal(rows[0].deltaPercent, -100);
+  assert.equal(rows[1].deltaPercent, 50);
+  assert.deepEqual(totals, {originalMinutes: 30, actualSeconds: 1800, deltaSeconds: 0, deltaPercent: 0});
+  for (const [seconds, expected] of [[1050, -13], [1199, 0], [1200, 0], [1201, 0], [1350, 13]]) {
+    const result = estimateReview([b], [{taskID: b.id, durationSeconds: seconds}]);
+    assert.equal(result.rows[0].deltaPercent, expected);
+    assert.equal(result.totals.deltaSeconds, seconds - 1200);
+  }
+});
+
+test('focus records and active timers fit native duration limits and reject reversed timestamps', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Review'});
+  focusStart(deck, task.id, at('08:00'));
+  const session = focusPause(deck, at('08:01'));
+  const read = () => parseDeck(serializeDeck(deck));
+  for (const value of [-1, 0.5, 2147483648]) {
+    session.durationSeconds = value;
+    assert.throws(read, /Invalid focus session/);
+  }
+  session.durationSeconds = 2147483647;
+  assert.equal(read().focusSessions[0].durationSeconds, 2147483647);
+  session.endedAt = at('07:59');
+  assert.throws(read, /Invalid focus session/);
+  session.endedAt = at('08:01');
+  for (const value of [-1, 2147483648]) {
+    deck.activeFocus.accumulatedSeconds = value;
+    assert.throws(read, /Invalid timer duration/);
+  }
+  deck.activeFocus.accumulatedSeconds = 0.5;
+  assert.equal(read().activeFocus.accumulatedSeconds, 0.5);
+  deck.activeFocus.runningSince = at('07:59');
+  assert.throws(read, /before it starts/);
+});
+
+test('pausing past the active timer limit leaves it intact and stopping still saves both valid segments', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Long timer'});
+  focusStart(deck, task.id, at('08:00'));
+  focusPause(deck, at('08:00'));
+  assert.equal(deck.focusSessions.length, 0);
+  deck.activeFocus.accumulatedSeconds = 2147483647;
+  focusStart(deck, task.id, at('08:01'));
+  const before = structuredClone(deck);
+  assert.throws(() => focusPause(deck, at('08:02')), /supported duration/);
+  assert.deepEqual(deck, before);
+  focusStop(deck, at('08:02'));
+  assert.deepEqual(parseDeck(serializeDeck(deck)).focusSessions.map(s => s.durationSeconds), [2147483647, 60]);
+});
 
 test('the daily budget counts only work scheduled for that day, including same-day completions', () => {
   const deck = newDeck();

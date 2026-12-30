@@ -134,6 +134,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var title: String
     var notes: String
     var estimatedMinutes: Int
+    let originalEstimatedMinutes: Int
     var priority: TaskPriority
     var dueAt: Date?
     var reminderEnabled: Bool
@@ -150,6 +151,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         title: String,
         notes: String = "",
         estimatedMinutes: Int,
+        originalEstimatedMinutes: Int? = nil,
         priority: TaskPriority = .normal,
         dueAt: Date? = nil,
         reminderEnabled: Bool = false,
@@ -165,6 +167,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         self.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         self.estimatedMinutes = Self.normalizedEstimatedMinutes(estimatedMinutes)
+        self.originalEstimatedMinutes = Self.validOriginalEstimate(originalEstimatedMinutes) ?? self.estimatedMinutes
         self.priority = priority
         self.dueAt = dueAt
         self.reminderEnabled = reminderEnabled && dueAt != nil
@@ -210,6 +213,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case title
         case notes
         case estimatedMinutes
+        case originalEstimatedMinutes
         case priority
         case dueAt
         case reminderEnabled
@@ -233,6 +237,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         estimatedMinutes = Self.normalizedEstimatedMinutes(
             try container.decodeIfPresent(Int.self, forKey: .estimatedMinutes) ?? 25
         )
+        let original = try? container.decode(Int.self, forKey: .originalEstimatedMinutes)
+        originalEstimatedMinutes = Self.validOriginalEstimate(original) ?? estimatedMinutes
         priority = try container.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .normal
         dueAt = try container.decodeIfPresent(Date.self, forKey: .dueAt)
         reminderEnabled = (try container.decodeIfPresent(Bool.self, forKey: .reminderEnabled) ?? false) && dueAt != nil
@@ -260,6 +266,11 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     static func normalizedEstimatedMinutes(_ value: Int) -> Int {
         min(maximumEstimatedMinutes, max(minimumEstimatedMinutes, value))
+    }
+
+    private static func validOriginalEstimate(_ value: Int?) -> Int? {
+        guard let value, (minimumEstimatedMinutes...maximumEstimatedMinutes).contains(value) else { return nil }
+        return value
     }
 }
 

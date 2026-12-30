@@ -2,6 +2,12 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.6.0 (Build 21) - Estimate Review
+
+- Added original estimates to Mac and Web. Revisions still change daily planning. Each new recurrence starts with the latest estimate.
+- Compared lifetime focus with the original plan in day, week and month reports, Markdown and PDF. Untracked tasks stay visible and are excluded from the comparison. A recorded zero still counts.
+- Added a backed-up SQLite migration and an optional version 5 JSON field. Legacy data uses the estimate available at upgrade. Both clients validate imported durations before writing.
+
 ## 2.5.0 (Build 20) - Daily Planning
 
 - Added a standalone browser trial with sample tasks, daily planning, recurring work, focus tracking, activity, reports, and local JSON transfer. The web build follows the native version and tests backup compatibility with the Swift codec.

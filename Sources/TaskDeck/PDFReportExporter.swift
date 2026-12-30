@@ -15,11 +15,21 @@ struct ReportActivity {
     let days: [Day]
     let secondsByTask: [UUID: Int]
 
-    static func duration(_ seconds: Int) -> String {
+    static func duration(_ seconds: Int, precise: Bool = false) -> String {
+        if seconds > 0 && seconds < 60 { return "\(seconds)S" }
         let minutes = seconds / 60
-        guard minutes >= 60 else { return "\(minutes)M" }
+        let secondsText = precise && seconds % 60 != 0 ? " \(seconds % 60)S" : ""
+        guard minutes >= 60 else { return "\(minutes)M" + secondsText }
         let remainder = minutes % 60
-        return "\(minutes / 60)H" + (remainder == 0 ? "" : " \(remainder)M")
+        return "\(minutes / 60)H" + (remainder == 0 ? "" : " \(remainder)M") + secondsText
+    }
+
+    func comparison(for task: TaskItem) -> EstimateComparison {
+        EstimateComparison(
+            originalSeconds: task.originalEstimatedMinutes * 60,
+            actualSeconds: secondsByTask[task.id],
+            revisedSeconds: task.estimatedMinutes == task.originalEstimatedMinutes ? nil : task.estimatedMinutes * 60
+        )
     }
 
     init(tasks: [TaskItem], sessions: [FocusSession], reference: Date, calendar: Calendar = .current) {
@@ -36,6 +46,12 @@ struct ReportActivity {
         var daily: [Date: Int] = [:]
         for session in sessions {
             totals[session.taskID, default: 0] += session.durationSeconds
+            if session.startedAt == session.endedAt {
+                if session.startedAt >= firstDay && session.startedAt <= reference {
+                    daily[calendar.startOfDay(for: session.startedAt), default: 0] += session.durationSeconds
+                }
+                continue
+            }
             var cursor = max(session.startedAt, firstDay)
             while cursor < session.endedAt && cursor <= reference {
                 guard let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor else { break }
@@ -49,6 +65,71 @@ struct ReportActivity {
             let date = calendar.startOfDay(for: offsetDate)
             return Day(date: date, completed: completions[date, default: 0], focusSeconds: daily[date, default: 0])
         }
+    }
+}
+
+/// A missing session is different from a recorded zero. Retain that distinction
+/// in the task list, the weighted comparison and both export formats.
+struct EstimateComparison {
+    let originalSeconds: Int
+    let actualSeconds: Int?
+    var revisedSeconds: Int? = nil
+
+    var difference: String? {
+        guard let actualSeconds, originalSeconds > 0 else { return nil }
+        let delta = actualSeconds - originalSeconds
+        let percent = Int((Double(delta) * 100 / Double(originalSeconds)).rounded(.toNearestOrAwayFromZero))
+        let sign = delta > 0 ? "+" : delta < 0 ? "-" : ""
+        let amount = ReportActivity.duration(abs(delta), precise: true)
+        return "\(sign)\(amount) (\(percent > 0 ? "+" : "")\(percent)%)"
+    }
+
+    func times(in language: AppLanguage) -> String {
+        let original = ReportActivity.duration(originalSeconds)
+        let revised = revisedSeconds.map { ReportActivity.duration($0) }
+        let actual = actualSeconds.map { ReportActivity.duration($0, precise: true) }
+        if language == .simplifiedChinese {
+            let estimate = "原估时 \(original)" + (revised.map { " · 调整为 \($0)" } ?? "")
+            return estimate + " · " + (actual.map { "累计专注 \($0)" } ?? "未计时")
+        }
+        let estimate = "Original \(original)" + (revised.map { " · Revised to \($0)" } ?? "")
+        return estimate + " · " + (actual.map { "Lifetime focus \($0)" } ?? "Untracked")
+    }
+
+    func description(in language: AppLanguage) -> String {
+        times(in: language) + (difference.map { " · \($0)" } ?? "")
+    }
+}
+
+struct EstimateReview {
+    let completedCount: Int
+    let trackedCount: Int
+    let totals: EstimateComparison?
+
+    init(completed: [TaskItem], activity: ReportActivity) {
+        var tracked = 0
+        var original = 0
+        var actual = 0
+        for task in completed {
+            let comparison = activity.comparison(for: task)
+            guard let seconds = comparison.actualSeconds else { continue }
+            original += comparison.originalSeconds
+            actual += seconds
+            tracked += 1
+        }
+        completedCount = completed.count
+        trackedCount = tracked
+        totals = tracked == 0 ? nil : EstimateComparison(originalSeconds: original, actualSeconds: actual)
+    }
+
+    func coverage(in language: AppLanguage) -> String {
+        language == .simplifiedChinese
+            ? "已计时 \(trackedCount)/\(completedCount) 项"
+            : "\(trackedCount)/\(completedCount) tracked"
+    }
+
+    func summary(in language: AppLanguage) -> String {
+        coverage(in: language) + (totals.map { " · \($0.description(in: language))" } ?? "")
     }
 }
 
@@ -134,7 +215,7 @@ private final class PDFRenderer {
             label: tr("连续完成", "CURRENT STREAK"),
             color: orange
         )
-        drawMetricCard(x: margin + (cardWidth + gap) * 3, value: duration(estimated), label: tr("已完成任务预计", "EST. FOR COMPLETED"), color: violet)
+        drawMetricCard(x: margin + (cardWidth + gap) * 3, value: duration(estimated), label: tr("已完成任务最新估时", "LATEST EST. · DONE"), color: violet)
         drawText(
             tr("本期专注包含未完成任务。已完成任务的累计专注包含此前投入。", "Period focus includes unfinished work. Completed task totals include time from earlier periods."),
             in: CGRect(x: margin, y: 227, width: 503, height: 13),
@@ -142,30 +223,41 @@ private final class PDFRenderer {
             color: muted
         )
 
-        drawSectionTitle(tr("活动热力图 // 12 周", "ACTIVITY HEATMAP // 12 WEEKS"), y: 247)
-        drawHeatmap(y: 278)
+        let review = EstimateReview(completed: payload.completedTasks, activity: payload.activity)
+        cyanPale.setFill()
+        NSBezierPath(roundedRect: CGRect(x: margin, y: 247, width: 503, height: 33), xRadius: 6, yRadius: 6).fill()
+        drawText(tr("估时复盘", "ESTIMATE REVIEW"), in: CGRect(x: margin + 12, y: 252, width: 92, height: 12),
+                 font: mono(size: 8, weight: .bold), color: ink)
+        drawText(review.coverage(in: payload.language), in: CGRect(x: margin + 12, y: 264, width: 100, height: 13),
+                 font: .systemFont(ofSize: 8), color: muted)
+        let summary = review.totals?.description(in: payload.language) ?? tr("暂无计时完成项", "No tracked completions")
+        drawText(summary, in: CGRect(x: margin + 116, y: 258, width: 375, height: 14),
+                 font: .systemFont(ofSize: 8, weight: .semibold), color: ink, alignment: .right)
 
-        drawSectionTitle(tr("方向完成分布", "DIRECTION BREAKDOWN"), y: 386)
-        drawDirectionRows(y: 418)
+        drawSectionTitle(tr("活动热力图 // 12 周", "ACTIVITY HEATMAP // 12 WEEKS"), y: 295)
+        drawHeatmap(y: 323)
 
-        drawSectionTitle(tr("已完成任务", "COMPLETED TASKS"), y: 554)
+        drawSectionTitle(tr("方向完成分布", "DIRECTION BREAKDOWN"), y: 426)
+        drawDirectionRows(y: 456)
+
+        drawSectionTitle(tr("已完成任务", "COMPLETED TASKS"), y: 586)
         if payload.completedTasks.count > firstPageCount {
             let hiddenCount = payload.completedTasks.count - firstPageCount
             drawText(
                 payload.language == .simplifiedChinese
                     ? "最近 \(firstPageCount) 项 · 另有 \(hiddenCount) 项可在 TASKDECK 查看"
                     : "LATEST \(firstPageCount) · \(hiddenCount) MORE IN TASKDECK",
-                in: CGRect(x: 290, y: 554, width: 259, height: 17),
+                in: CGRect(x: 290, y: 586, width: 259, height: 17),
                 font: mono(size: 6.5, weight: .semibold),
                 color: muted,
                 alignment: .right
             )
         }
         if tasks.isEmpty {
-            drawText(tr("此周期暂无完成记录。", "No completed tasks in this period."), in: CGRect(x: margin, y: 592, width: 500, height: 30), font: .systemFont(ofSize: 10), color: muted)
+            drawText(tr("此周期暂无完成记录。", "No completed tasks in this period."), in: CGRect(x: margin, y: 621, width: 500, height: 30), font: .systemFont(ofSize: 10), color: muted)
         } else {
             for (index, task) in tasks.enumerated() {
-                drawTaskRow(task, y: 584 + CGFloat(index) * 39)
+                drawTaskRow(task, y: 615 + CGFloat(index) * 37)
             }
         }
     }
@@ -244,17 +336,19 @@ private final class PDFRenderer {
         }
     }
 
-    private func drawTaskRow(_ task: TaskItem, y: CGFloat, compact: Bool = false) {
-        let height: CGFloat = compact ? 30 : 34
+    private func drawTaskRow(_ task: TaskItem, y: CGFloat) {
+        let height: CGFloat = 33
         NSColor(red: 0.975, green: 0.98, blue: 0.985, alpha: 1).setFill()
         NSBezierPath(roundedRect: CGRect(x: margin, y: y, width: 503, height: height), xRadius: 6, yRadius: 6).fill()
         lime.setFill()
         NSBezierPath(ovalIn: CGRect(x: margin + 10, y: y + (height - 7) / 2, width: 7, height: 7)).fill()
-        drawText(task.title, in: CGRect(x: margin + 27, y: y + 6, width: 300, height: 16), font: .systemFont(ofSize: compact ? 8.5 : 9, weight: .semibold), color: ink)
-        let minutes = payload.activity.secondsByTask[task.id, default: 0] / 60
-        let times = tr("预计 \(task.estimatedMinutes) 分钟 · 累计 \(minutes) 分钟", "EST \(task.estimatedMinutes)M · TOTAL \(minutes)M")
-        let metadata = "\(times) · \(task.displayDirection(in: payload.language))"
-        drawText(metadata, in: CGRect(x: 355, y: y + 7, width: 184, height: 14), font: mono(size: 6.5, weight: .semibold), color: muted, alignment: .right)
+        drawText(task.title, in: CGRect(x: margin + 27, y: y + 4, width: 332, height: 12),
+                 font: .systemFont(ofSize: 9, weight: .semibold), color: ink)
+        drawText(task.displayDirection(in: payload.language), in: CGRect(x: 414, y: y + 5, width: 125, height: 11),
+                 font: .systemFont(ofSize: 7, weight: .semibold), color: muted, alignment: .right)
+        let comparison = payload.activity.comparison(for: task)
+        drawText(comparison.description(in: payload.language), in: CGRect(x: margin + 27, y: y + 18, width: 466, height: 12),
+                 font: mono(size: 7, weight: .semibold), color: muted)
     }
 
     private func drawSectionTitle(_ title: String, y: CGFloat) {

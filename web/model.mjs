@@ -1,6 +1,9 @@
 // TaskDeck v5. Dates on disk use the whole-second ISO format read by Swift JSONDecoder.
 const priorities = ['normal', 'important', 'urgent'];
 const repeats = ['none', 'daily', 'weekdays', 'weekly', 'monthly'];
+// The native session store uses a signed 32-bit integer for elapsed seconds.
+const maxFocusSeconds = 2147483647;
+const validEstimate = value => Number.isInteger(value) && value >= 1 && value <= 3600;
 const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
 const uuidPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 
@@ -80,8 +83,9 @@ function readTask(fields, now, previous) {
   const estimatedMinutes = input.estimatedMinutes ?? 25;
   const priority = input.priority ?? 'normal';
   const recurrence = dueAt ? input.recurrence ?? 'none' : 'none';
-  check(Number.isInteger(estimatedMinutes) && estimatedMinutes >= 1 && estimatedMinutes <= 3600,
-    'Estimate must be between 1 and 3600 minutes.');
+  check(validEstimate(estimatedMinutes), 'Estimate must be between 1 and 3600 minutes.');
+  const originalEstimatedMinutes = validEstimate(input.originalEstimatedMinutes)
+    ? input.originalEstimatedMinutes : estimatedMinutes;
   check(priorities.includes(priority) && repeats.includes(recurrence), 'Invalid priority or recurrence.');
   check(input.reminderEnabled == null || typeof input.reminderEnabled === 'boolean', 'Invalid reminder.');
   const oldSteps = new Map(previous?.subtasks.map(step => [step.id, step]));
@@ -95,7 +99,7 @@ function readTask(fields, now, previous) {
   return {
     id: input.id == null ? newID() : uuid(input.id),
     title: title(input.title), direction: text(input.direction), notes: text(input.notes),
-    estimatedMinutes, priority, dueAt, recurrence, reminderEnabled: !!(dueAt && input.reminderEnabled),
+    estimatedMinutes, originalEstimatedMinutes, priority, dueAt, recurrence, reminderEnabled: !!(dueAt && input.reminderEnabled),
     createdAt: iso(input.createdAt ?? now), completedAt: optionalDate(input.completedAt),
     deletedAt: optionalDate(input.deletedAt), subtasks: unique(subtasks),
     generatedNextTaskID: input.generatedNextTaskID == null ? null : uuid(input.generatedNextTaskID)
@@ -110,8 +114,8 @@ function readSession(input) {
   const startedAt = iso(input.startedAt);
   const endedAt = iso(input.endedAt);
   const durationSeconds = input.durationSeconds;
-  check(endedAt >= startedAt && Number.isSafeInteger(durationSeconds) && durationSeconds > 0,
-    'Invalid focus session.');
+  check(endedAt >= startedAt && Number.isInteger(durationSeconds)
+    && durationSeconds >= 0 && durationSeconds <= maxFocusSeconds, 'Invalid focus session.');
   return {id: uuid(input.id), taskID: uuid(input.taskID), taskTitle: title(input.taskTitle),
     direction: text(input.direction), startedAt, endedAt, durationSeconds, note: text(input.note ?? '') || null};
 }
@@ -147,7 +151,7 @@ export function parseDeck(source) {
     const task = deck.tasks.find(t => t.id === id);
     check(task && !task.deletedAt && !task.completedAt, 'The active timer needs an open task.');
     const {accumulatedSeconds} = active;
-    check(Number.isFinite(accumulatedSeconds) && accumulatedSeconds >= 0 && accumulatedSeconds <= Number.MAX_SAFE_INTEGER,
+    check(Number.isFinite(accumulatedSeconds) && accumulatedSeconds >= 0 && accumulatedSeconds <= maxFocusSeconds,
       'Invalid timer duration.');
     const initiatedAt = iso(active.initiatedAt);
     const runningSince = optionalDate(active.runningSince);
@@ -204,10 +208,40 @@ export function budget(deck, now = new Date()) {
     completed: tasks.filter(task => task.completedAt).length, total: tasks.length};
 }
 
+// Select tasks by completion period, but compare against all their recorded work.
+export function estimateReview(completed, sessions) {
+  const seconds = new Map();
+  for (const session of sessions) {
+    seconds.set(session.taskID, (seconds.get(session.taskID) ?? 0) + session.durationSeconds);
+  }
+  function compare(originalMinutes, actualSeconds) {
+    const originalSeconds = originalMinutes * 60;
+    const deltaSeconds = actualSeconds - originalSeconds;
+    // Math.round alone would round negative ties towards zero.
+    const magnitude = Math.round(Math.abs(deltaSeconds) * 100 / originalSeconds);
+    const deltaPercent = deltaSeconds < 0 && magnitude ? -magnitude : magnitude;
+    return {originalMinutes, actualSeconds, deltaSeconds, deltaPercent};
+  }
+  let tracked = 0, original = 0, actual = 0;
+  const rows = completed.map(task => {
+    const originalMinutes = task.originalEstimatedMinutes;
+    if (!seconds.has(task.id)) return {task, originalMinutes, actualSeconds: null};
+    const actualSeconds = seconds.get(task.id);
+    tracked++;
+    original += originalMinutes;
+    actual += actualSeconds;
+    return {task, ...compare(originalMinutes, actualSeconds)};
+  });
+  return {rows, tracked, totals: tracked ? compare(original, actual) : null};
+}
+
 export function saveTask(deck, fields, now = new Date()) {
   const id = fields.id ? uuid(fields.id) : null;
   const previous = id ? deck.tasks.find(task => task.id === id) : null;
-  const task = readTask({...fields, id}, now, previous);
+  // Only archive reads can supply a baseline. New occurrences start with their own estimate.
+  const task = readTask({...fields, id,
+    originalEstimatedMinutes: previous?.originalEstimatedMinutes ?? previous?.estimatedMinutes
+  }, now, previous);
   if (task.subtasks.length) {
     const ids = new Set(task.subtasks.map(step => step.id));
     check(!deck.tasks.some(other => other !== previous && other.subtasks.some(step => ids.has(step.id))),
@@ -300,22 +334,30 @@ export function elapsed(deck, now = new Date()) {
   return active ? Math.floor(active.accumulatedSeconds) + secondsSince(active.runningSince, now) : 0;
 }
 
+function runningSession(active, now) {
+  const durationSeconds = secondsSince(active.runningSince, now);
+  if (!durationSeconds) return null;
+  check(durationSeconds <= maxFocusSeconds, 'The session exceeds the supported duration.');
+  const {taskID, taskTitle, direction, runningSince: startedAt} = active;
+  return {id: newID(), taskID, taskTitle, direction, startedAt, endedAt: iso(now), durationSeconds, note: null};
+}
+
 export function focusPause(deck, now = new Date()) {
   const active = deck.activeFocus;
   if (!active?.runningSince) return null;
-  const durationSeconds = secondsSince(active.runningSince, now);
-  const {taskID, taskTitle, direction, runningSince: startedAt} = active;
+  const session = runningSession(active, now);
+  const total = active.accumulatedSeconds + (session?.durationSeconds ?? 0);
+  check(total <= maxFocusSeconds, 'The timer exceeds the supported duration. Stop it to save the sessions.');
   active.runningSince = null;
-  active.accumulatedSeconds += durationSeconds;
-  if (!durationSeconds) return null;
-  const session = {id: newID(), taskID, taskTitle, direction, startedAt, endedAt: iso(now), durationSeconds, note: null};
-  deck.focusSessions.push(session);
+  active.accumulatedSeconds = total;
+  if (session) deck.focusSessions.push(session);
   return session;
 }
 
 export function focusStop(deck, now = new Date(), note = '') {
   const active = deck.activeFocus;
   if (!active) return null;
+  const running = runningSession(active, now);
   const {taskID, taskTitle, direction, initiatedAt: startedAt} = active;
   let last = null;
   // Older native timers may include work that predates recording a session at every pause.
@@ -330,7 +372,10 @@ export function focusStop(deck, now = new Date(), note = '') {
     last = {id: newID(), taskID, taskTitle, direction, startedAt, endedAt, durationSeconds, note: null};
     deck.focusSessions.push(last);
   }
-  last = focusPause(deck, now) || last;
+  if (running) {
+    deck.focusSessions.push(running);
+    last = running;
+  }
   if (last && note.trim()) last.note = note.trim();
   deck.activeFocus = null;
   return last;

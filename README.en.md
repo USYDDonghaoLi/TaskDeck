@@ -4,11 +4,19 @@ English | [简体中文](README.md)
 
 ## Try TaskDeck in a browser
 
+[Open TaskDeck Web](https://taskdeck.frostblast.cn/) · [Read the changelog](CHANGELOG.md)
+
 TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13+ and the system zip utility, run `node scripts/build_web.mjs` in the repository root and open `outputs/web/index.html`. Try the sample tasks, focus timer and reports. **Remove sample data** keeps the tasks you created.
 
 Web data stays in the current browser. Transfer JSON backups manually through **Import & export**. Imports replace the workspace. Reminders require an open page.
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
+
+## Review your estimates
+
+Suppose you plan 60 minutes, revise that to 90 and record 85 minutes of focus. Your daily budget uses 90 minutes. The completion report compares all 85 recorded minutes with the original 60 and shows +25 minutes (+42%). Only completed tasks with recorded focus count toward the comparison. An explicit zero counts. Tasks with no sessions appear as untracked.
+
+Older tasks use the estimate available at upgrade or import. Each new occurrence of a repeating task starts with its own estimate.
 
 ## Install on your Mac after forking
 
@@ -175,6 +183,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.5.0 (Build 20).
+Current version: TaskDeck 2.6.0 (Build 21).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

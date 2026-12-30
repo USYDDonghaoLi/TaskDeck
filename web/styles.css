@@ -169,8 +169,12 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
 #modal #formError:empty,[data-steps]:empty{display:none}
 #reportBody,#modal p{overflow-wrap:anywhere}
 #reportBody h3{margin:16px 0 8px;color:var(--accent)}
+#reportBody .estimateReview{margin-top:16px;padding:12px 14px;border:1px solid #325354;background:var(--tint);border-radius:10px;break-inside:avoid}
+#reportBody .estimateReview h3{margin-top:0}
+#reportBody .estimateReview p,#reportBody li span{font-variant-numeric:tabular-nums}
 #reportBody ul{padding-left:19px;color:#bac8d4;font-size:14px}
 #reportBody li{margin-bottom:5px}
+#reportBody li span{display:block;margin:2px 0 10px;font-size:13px;color:#aabccb}
 @media(max-width:1150px){
   .shell{grid-template-columns:202px minmax(0,1fr)}
   #sidebar{padding:24px 12px 18px}
@@ -259,7 +263,9 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
   .shell,#toast,#modal .noPrint,#modal .sectionTitle,#modal::backdrop{display:none!important}
   #modal[open]{display:block;position:static;max-height:none;height:auto;border:none;box-shadow:none;width:100%;max-width:none;animation:none}
   #modal form{display:block;padding:0}
-  #reportBody h3,#modal p,#reportBody ul{color:#1a3333}
+  #reportBody .estimateReview{background:white}
+  #reportBody h3,#modal p,#reportBody ul,#reportBody li span{color:#1a3333}
+  #reportBody h3{break-after:avoid}
   #reportBody li{break-inside:avoid}
   #reportBody:before{content:"TaskDeck · Focus report";display:block;margin-bottom:16px;font-weight:600}
 }

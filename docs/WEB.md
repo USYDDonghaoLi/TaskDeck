@@ -19,6 +19,12 @@ The first visit includes sample tasks and sample activity. Select **Remove sampl
 - Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
 - Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
+### Estimate review
+
+Choose a day, week or month in **Reports**. The period determines which completions appear. For each completed task the comparison uses all recorded sessions, including earlier days. The separate period total includes time on unfinished tasks. The percentage compares the difference in seconds with the original estimate and rounds to the nearest whole percent, with ties away from zero. The summary compares the sums for tracked completions only.
+
+The optional `originalEstimatedMinutes` key extends version 5 JSON. When absent, both clients take the estimate in the file as the starting point. Older clients may drop this key if they re-export a backup. Keep the original file during a downgrade.
+
 ## Personal data and compatibility
 
 **Import & export** transfers TaskDeck JSON backups between clients. Import replaces local tasks, history and timer after confirmation. Export a backup first. Pause the timer before moving to a different device to avoid recording the same work twice. There is no background sync. Each browser origin has its own data. A web backup also stores the browser's daily budget. The native client manages its budget in local preferences.

@@ -109,22 +109,27 @@ final class TaskDatabase {
         }
         try validateDatabase(at: candidate)
 
-        try withConnection { database in
-            try configure(database)
-            try createBackup(from: database, reason: "before-restore")
-        }
-
+        // Stage the selected file before creating any backup. At the retention
+        // limit, the next backup can prune the very file being restored.
         let temporaryURL = url.deletingLastPathComponent()
             .appendingPathComponent("TaskDeck-restore-\(UUID().uuidString).sqlite3")
         defer { try? fileManager.removeItem(at: temporaryURL) }
         try copyDatabase(from: candidate, to: temporaryURL)
 
-        _ = try TaskDatabase(
+        let staged = try TaskDatabase(
             url: temporaryURL,
             backupDirectory: backupDirectory,
             fileManager: fileManager
         )
         try validateDatabase(at: temporaryURL)
+        _ = try staged.loadTasks()
+        _ = try staged.loadFocusSessions()
+        _ = try staged.loadActiveFocus()
+
+        try withConnection { database in
+            try configure(database)
+            try createBackup(from: database, reason: "before-restore")
+        }
 
         _ = try fileManager.replaceItemAt(
             url,
@@ -449,7 +454,8 @@ final class TaskDatabase {
             created_at REAL NOT NULL,
             completed_at REAL,
             generated_next_task_id TEXT,
-            deleted_at REAL
+            deleted_at REAL,
+            original_estimated_minutes INTEGER
         );
         CREATE INDEX IF NOT EXISTS tasks_due_at_idx ON tasks(due_at);
         CREATE INDEX IF NOT EXISTS tasks_completed_at_idx ON tasks(completed_at);
@@ -497,29 +503,51 @@ final class TaskDatabase {
     }
 
     private func migrateSchema(_ database: OpaquePointer) throws {
-        let needsDeletedAt = !(try columnExists("deleted_at", in: "tasks", database: database))
-        let needsFocusNote = !(try columnExists("note", in: "focus_sessions", database: database))
-        if needsDeletedAt || needsFocusNote {
-            try createBackup(from: database, reason: "before-schema-v3")
+        let additions = [
+            ("tasks", "deleted_at", "REAL"),
+            ("focus_sessions", "note", "TEXT"),
+            ("tasks", "original_estimated_minutes", "INTEGER")
+        ]
+        let missing = try additions.filter { try !columnExists($0.1, in: $0.0, database: database) }
+        let version = try scalarInt(database, sql: "PRAGMA user_version")
+        if missing.isEmpty && version >= 4 { return }
+        if !missing.isEmpty {
+            try createBackup(from: database, reason: "before-schema-v4")
         }
-        if needsDeletedAt {
-            try execute(database, sql: "ALTER TABLE tasks ADD COLUMN deleted_at REAL")
+
+        try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
+        do {
+            // The main app and the widget may open the same older file together.
+            for (table, column, type) in missing {
+                if try !columnExists(column, in: table, database: database) {
+                    try execute(database, sql: "ALTER TABLE \(table) ADD COLUMN \(column) \(type)")
+                }
+            }
+            // Older builds can still insert rows without the new column.
+            try execute(database, sql: """
+                UPDATE tasks SET original_estimated_minutes = estimated_minutes
+                WHERE original_estimated_minutes IS NULL;
+                CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks(deleted_at);
+                """)
+            if version < 4 { try execute(database, sql: "PRAGMA user_version = 4") }
+            try execute(database, sql: "COMMIT")
+        } catch {
+            try? execute(database, sql: "ROLLBACK")
+            throw error
         }
-        if needsFocusNote {
-            try execute(database, sql: "ALTER TABLE focus_sessions ADD COLUMN note TEXT")
-        }
-        try execute(database, sql: "CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks(deleted_at)")
-        try execute(database, sql: "PRAGMA user_version = 3")
     }
 
     private func readTasks(_ database: OpaquePointer) throws -> [TaskItem] {
         let deletedColumn = (try columnExists("deleted_at", in: "tasks", database: database))
             ? "deleted_at"
             : "NULL AS deleted_at"
+        let originalColumn = (try columnExists("original_estimated_minutes", in: "tasks", database: database))
+            ? "original_estimated_minutes"
+            : "NULL AS original_estimated_minutes"
         let sql = """
         SELECT id, direction, title, notes, estimated_minutes, priority,
                due_at, reminder_enabled, recurrence, created_at,
-               completed_at, generated_next_task_id, \(deletedColumn)
+               completed_at, generated_next_task_id, \(deletedColumn), \(originalColumn)
         FROM tasks
         ORDER BY created_at ASC
         """
@@ -541,7 +569,9 @@ final class TaskDatabase {
                 direction: text(statement, 1),
                 title: text(statement, 2),
                 notes: text(statement, 3),
-                estimatedMinutes: Int(sqlite3_column_int(statement, 4)),
+                estimatedMinutes: Int(sqlite3_column_int64(statement, 4)),
+                originalEstimatedMinutes: sqlite3_column_type(statement, 13) == SQLITE_INTEGER
+                    ? Int(sqlite3_column_int64(statement, 13)) : nil,
                 priority: TaskPriority(rawValue: text(statement, 5)) ?? .normal,
                 dueAt: dueAt,
                 reminderEnabled: sqlite3_column_int(statement, 7) != 0,
@@ -585,13 +615,14 @@ final class TaskDatabase {
         INSERT INTO tasks (
             id, direction, title, notes, estimated_minutes, priority,
             due_at, reminder_enabled, recurrence, created_at,
-            completed_at, generated_next_task_id, deleted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            completed_at, generated_next_task_id, deleted_at, original_estimated_minutes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             direction = excluded.direction,
             title = excluded.title,
             notes = excluded.notes,
             estimated_minutes = excluded.estimated_minutes,
+            original_estimated_minutes = excluded.original_estimated_minutes,
             priority = excluded.priority,
             due_at = excluded.due_at,
             reminder_enabled = excluded.reminder_enabled,
@@ -608,7 +639,7 @@ final class TaskDatabase {
             try bind(task.direction, to: statement, at: 2, database: database)
             try bind(task.title, to: statement, at: 3, database: database)
             try bind(task.notes, to: statement, at: 4, database: database)
-            sqlite3_bind_int(statement, 5, Int32(task.estimatedMinutes))
+            sqlite3_bind_int(statement, 5, Int32(TaskItem.normalizedEstimatedMinutes(task.estimatedMinutes)))
             try bind(task.priority.rawValue, to: statement, at: 6, database: database)
             bind(task.dueAt, to: statement, at: 7)
             sqlite3_bind_int(statement, 8, task.reminderEnabled ? 1 : 0)
@@ -617,6 +648,7 @@ final class TaskDatabase {
             bind(task.completedAt, to: statement, at: 11)
             try bind(task.generatedNextTaskID?.uuidString, to: statement, at: 12, database: database)
             bind(task.deletedAt, to: statement, at: 13)
+            sqlite3_bind_int(statement, 14, Int32(task.originalEstimatedMinutes))
             try stepDone(database, statement: statement)
         }
         try syncSubtasks(for: tasks, in: database)
@@ -724,14 +756,27 @@ final class TaskDatabase {
             else {
                 throw TaskDatabaseError(operation: "Read SQLite", message: "A focus session has an invalid ID")
             }
+            // Check raw values before any narrowing or model normalization.
+            guard sqlite3_column_type(statement, 6) == SQLITE_INTEGER,
+                  [SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(statement, 4)),
+                  [SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(statement, 5)) else {
+                throw TaskDatabaseError(operation: "Read focus", message: "Non-numeric focus timing")
+            }
+            let duration = sqlite3_column_int64(statement, 6)
+            let start = sqlite3_column_double(statement, 4)
+            let end = sqlite3_column_double(statement, 5)
+            guard (0...Int64(Int32.max)).contains(duration),
+                  start.isFinite, end.isFinite, end >= start else {
+                throw TaskDatabaseError(operation: "Read focus", message: "Invalid focus duration or date range")
+            }
             sessions.append(FocusSession(
                 id: id,
                 taskID: taskID,
                 taskTitle: text(statement, 2),
                 direction: text(statement, 3),
-                startedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
-                endedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
-                durationSeconds: Int(sqlite3_column_int(statement, 6)),
+                startedAt: Date(timeIntervalSince1970: start),
+                endedAt: Date(timeIntervalSince1970: end),
+                durationSeconds: Int(duration),
                 note: nullableText(statement, 7)
             ))
             result = sqlite3_step(statement)
@@ -757,15 +802,19 @@ final class TaskDatabase {
         guard let taskID = UUID(uuidString: text(statement, 0)) else {
             throw TaskDatabaseError(operation: "Read SQLite", message: "Active focus has an invalid task ID")
         }
-        return ActiveFocus(
+        let active = ActiveFocus(
             taskID: taskID,
             taskTitle: text(statement, 1),
             direction: text(statement, 2),
             initiatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
-            estimatedMinutes: Int(sqlite3_column_int(statement, 4)),
+            estimatedMinutes: TaskItem.normalizedEstimatedMinutes(Int(sqlite3_column_int64(statement, 4))),
             runningSince: date(statement, 5),
             accumulatedSeconds: sqlite3_column_double(statement, 6)
         )
+        guard active.hasSupportedTiming else {
+            throw TaskDatabaseError(operation: "Read timer", message: "Invalid timer duration or start date")
+        }
+        return active
     }
 
     private func writeFocus(
@@ -783,6 +832,9 @@ final class TaskDatabase {
     }
 
     private func insertFocusSession(_ session: FocusSession, in database: OpaquePointer) throws {
+        guard session.hasSupportedTiming else {
+            throw TaskDatabaseError(operation: "Save focus", message: "Invalid focus duration or date range")
+        }
         let statement = try prepare(database, sql: """
         INSERT INTO focus_sessions (
             id, task_id, task_title, direction, started_at, ended_at, duration_seconds, note
@@ -830,6 +882,9 @@ final class TaskDatabase {
     }
 
     private func writeActiveFocus(_ active: ActiveFocus, in database: OpaquePointer) throws {
+        guard active.hasSupportedTiming else {
+            throw TaskDatabaseError(operation: "Save timer", message: "Invalid timer duration or start date")
+        }
         let statement = try prepare(database, sql: """
         INSERT INTO focus_runtime (
             singleton_id, task_id, task_title, direction, initiated_at,
@@ -849,7 +904,7 @@ final class TaskDatabase {
         try bind(active.taskTitle, to: statement, at: 2, database: database)
         try bind(active.direction, to: statement, at: 3, database: database)
         sqlite3_bind_double(statement, 4, active.initiatedAt.timeIntervalSince1970)
-        sqlite3_bind_int(statement, 5, Int32(active.estimatedMinutes))
+        sqlite3_bind_int(statement, 5, Int32(TaskItem.normalizedEstimatedMinutes(active.estimatedMinutes)))
         bind(active.runningSince, to: statement, at: 6)
         sqlite3_bind_double(statement, 7, active.accumulatedSeconds)
         try stepDone(database, statement: statement)

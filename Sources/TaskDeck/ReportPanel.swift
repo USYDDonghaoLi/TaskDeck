@@ -36,7 +36,7 @@ struct ReportPanel: View {
                             label: language.text("连续完成", "STREAK"),
                             color: DeckTheme.warning
                         )
-                        MetricCard(value: durationText(minutes: report.estimatedMinutes), label: language.text("已完成任务预计", "EST. FOR COMPLETED"), color: DeckTheme.violet)
+                        MetricCard(value: durationText(minutes: report.estimatedMinutes), label: language.text("已完成任务最新估时", "LATEST EST. · DONE"), color: DeckTheme.violet)
                     }
 
                     Text(language.text(
@@ -46,6 +46,10 @@ struct ReportPanel: View {
                     .font(.system(size: 9))
                     .foregroundStyle(DeckTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
+
+                    if !report.completed.isEmpty {
+                        EstimateReviewCard(review: EstimateReview(completed: report.completed, activity: activity))
+                    }
 
                     ActivityHeatmap(activity: activity, reference: reference)
                     DirectionDistribution(tasks: report.completed)
@@ -76,8 +80,10 @@ struct ReportPanel: View {
                             .background(DeckTheme.panel.opacity(0.55))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         } else {
-                            ForEach(report.completed.prefix(20)) { task in
-                                CompletedLogRow(task: task, actualSeconds: activity.secondsByTask[task.id, default: 0])
+                            LazyVStack(spacing: 8) {
+                                ForEach(report.completed) { task in
+                                    CompletedLogRow(task: task, comparison: activity.comparison(for: task))
+                                }
                             }
                         }
                     }
@@ -186,17 +192,19 @@ struct ReportPanel: View {
         let formatter = DateFormatter()
         formatter.locale = language.current.locale
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let review = EstimateReview(completed: report.completed, activity: activity)
         let lines = report.completed.map { task in
-            let actual = activity.secondsByTask[task.id, default: 0] / 60
+            let comparison = activity.comparison(for: task).description(in: language.current)
+            let date = formatter.string(from: task.completedAt ?? reference)
             if language.current == .simplifiedChinese {
-                return "- [x] [\(task.displayDirection(in: language.current))] \(task.title)（预计 \(task.estimatedMinutes) 分钟，累计专注 \(actual) 分钟，完成于 \(formatter.string(from: task.completedAt ?? reference))）"
+                return "- [x] [\(task.displayDirection(in: language.current))] \(task.title)（\(comparison)，完成于 \(date)）"
             }
-            return "- [x] [\(task.displayDirection(in: language.current))] \(task.title) (estimated \(task.estimatedMinutes) min, total focus \(actual) min, completed \(formatter.string(from: task.completedAt ?? reference)))"
+            return "- [x] [\(task.displayDirection(in: language.current))] \(task.title) (\(comparison), completed \(date))"
         }
         let title = "# TaskDeck \(period.reportTitle(in: language.current)) | \(intervalText(for: report))"
         let summary = language.current == .simplifiedChinese
-            ? "完成 \(report.completedCount) 项｜已完成任务预计 \(durationText(minutes: report.estimatedMinutes))｜本期专注（含未完成任务）\(durationText(seconds: focusSeconds))｜连续 \(store.completionStreak(reference: reference)) 天｜覆盖 \(report.directionCount) 个方向"
-            : "\(report.completedCount) completed | \(durationText(minutes: report.estimatedMinutes)) estimated for completed tasks | \(durationText(seconds: focusSeconds)) period focus including unfinished work | \(store.completionStreak(reference: reference))-day streak | \(report.directionCount) directions"
+            ? "完成 \(report.completedCount) 项｜已完成任务最新估时 \(durationText(minutes: report.estimatedMinutes))｜本期专注（含未完成任务）\(durationText(seconds: focusSeconds))｜连续 \(store.completionStreak(reference: reference)) 天｜覆盖 \(report.directionCount) 个方向"
+            : "\(report.completedCount) completed | \(durationText(minutes: report.estimatedMinutes)) latest estimates for completed tasks | \(durationText(seconds: focusSeconds)) period focus including unfinished work | \(store.completionStreak(reference: reference))-day streak | \(report.directionCount) directions"
         let empty = language.text("本周期暂无完成记录。", "No completed tasks in this period.")
         let noteLines = focusSessions.compactMap { session -> String? in
             guard let note = session.note else { return nil }
@@ -205,7 +213,10 @@ struct ReportPanel: View {
         let noteSection = noteLines.isEmpty
             ? []
             : ["", language.text("## 专注总结", "## Focus Notes"), ""] + noteLines
-        let body = ([title, "", summary, ""] + (lines.isEmpty ? [empty] : lines) + noteSection)
+        let comparisonSection = lines.isEmpty ? [empty] : [
+            language.text("## 估时复盘", "## Estimate Review"), "", review.summary(in: language.current), ""
+        ] + lines
+        let body = ([title, "", summary, ""] + comparisonSection + noteSection)
             .joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(body, forType: .string)
@@ -266,6 +277,38 @@ private struct MetricCard: View {
         .background(DeckTheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(color.opacity(0.13)))
+    }
+}
+
+private struct EstimateReviewCard: View {
+    @EnvironmentObject private var language: LanguageStore
+    let review: EstimateReview
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(language.text("估时复盘", "Estimate Review"))
+                    .font(.system(size: 10, weight: .black))
+                Spacer()
+                Text(review.coverage(in: language.current))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            if let totals = review.totals, let difference = totals.difference {
+                Text(difference)
+                    .font(.system(size: 15, weight: .bold).monospacedDigit())
+                    .foregroundStyle(DeckTheme.cyan)
+                Text(totals.times(in: language.current))
+                    .font(.system(size: 10, weight: .medium))
+            }
+            if review.trackedCount < review.completedCount {
+                Text(language.text("未计时的任务不参与比较。", "Tasks without focus records are excluded."))
+                    .font(.system(size: 9))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .deckPanel(radius: 11, padding: 13)
     }
 }
 
@@ -402,7 +445,7 @@ private struct FocusLogRow: View {
                 }
             }
             Spacer()
-            Text("\(max(1, session.durationSeconds / 60))M")
+            Text(ReportActivity.duration(session.durationSeconds))
                 .font(.system(size: 9, weight: .black))
                 .foregroundStyle(DeckTheme.cyan)
         }
@@ -415,7 +458,7 @@ private struct FocusLogRow: View {
 private struct CompletedLogRow: View {
     @EnvironmentObject private var language: LanguageStore
     let task: TaskItem
-    let actualSeconds: Int
+    let comparison: EstimateComparison
 
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
@@ -427,13 +470,11 @@ private struct CompletedLogRow: View {
                 Text(task.title)
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(2)
+                Text(comparison.description(in: language.current))
+                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Text(task.displayDirection(in: language.current).uppercased()).lineLimit(1)
-                    Text(language.text(
-                        "预计 \(task.estimatedMinutes)M · 累计 \(actualSeconds / 60)M",
-                        "EST \(task.estimatedMinutes)M · TOTAL \(actualSeconds / 60)M"
-                    ))
-                    .layoutPriority(1)
                     Spacer()
                     Text(task.completedAt?.formatted(date: .omitted, time: .shortened) ?? "")
                 }

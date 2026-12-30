@@ -149,24 +149,30 @@ final class TaskStore: ObservableObject {
 
     @discardableResult
     func update(_ task: TaskItem) -> TaskItem? {
-        var normalized = task
-        normalized.direction = task.direction.trimmingCharacters(in: .whitespacesAndNewlines)
-        normalized.title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        normalized.notes = task.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        normalized.estimatedMinutes = TaskItem.normalizedEstimatedMinutes(task.estimatedMinutes)
-        normalized.reminderEnabled = task.reminderEnabled && task.dueAt != nil
-        normalized.recurrence = task.dueAt == nil ? .none : task.recurrence
-        normalized.subtasks = normalizedSubtasks(task.subtasks)
+        var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: {
-                $0.id == normalized.id && !$0.isDeleted && $0.matchesCompletion(of: normalized)
+                $0.id == task.id && !$0.isDeleted && $0.matchesCompletion(of: task)
             }) else {
                 return false
             }
-            persistedTasks[index] = normalized
+            // Apply editable fields to the stored record so even a rebuilt draft
+            // cannot replace its original estimate or recurrence history.
+            var current = persistedTasks[index]
+            current.direction = task.direction.trimmingCharacters(in: .whitespacesAndNewlines)
+            current.title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            current.notes = task.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            current.estimatedMinutes = TaskItem.normalizedEstimatedMinutes(task.estimatedMinutes)
+            current.priority = task.priority
+            current.dueAt = task.dueAt
+            current.reminderEnabled = task.reminderEnabled && task.dueAt != nil
+            current.recurrence = task.dueAt == nil ? .none : task.recurrence
+            current.subtasks = normalizedSubtasks(task.subtasks)
+            persistedTasks[index] = current
+            updated = current
             return true
         }
-        return changed ? normalized : nil
+        return changed ? updated : nil
     }
 
     @discardableResult
