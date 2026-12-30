@@ -492,9 +492,9 @@ enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable, Codable {
         case .today: return language == .simplifiedChinese ? "今天" : "Today"
         case .upcoming: return language == .simplifiedChinese ? "未来计划" : "Upcoming"
         case .unscheduled: return language == .simplifiedChinese ? "未安排" : "Unscheduled"
-        case .hasDeadline: return "Has deadline"
-        case .deadlineToday: return "Deadline today"
-        case .pastDeadline: return "Past deadline"
+        case .hasDeadline: return language == .simplifiedChinese ? "有截止日期" : "Has deadline"
+        case .deadlineToday: return language == .simplifiedChinese ? "今天截止" : "Deadline today"
+        case .pastDeadline: return language == .simplifiedChinese ? "超过截止日期" : "Past deadline"
         }
     }
 }
@@ -513,10 +513,10 @@ enum TaskFilter: String, CaseIterable, Identifiable, Sendable, Codable {
     func title(in language: AppLanguage) -> String {
         switch self {
         case .today: return language == .simplifiedChinese ? "今日任务" : "Today"
-        case .inbox: return "Inbox"
+        case .inbox: return language == .simplifiedChinese ? "收件箱" : "Inbox"
         case .overdue: return TaskDateFilter.overdue.title(in: language)
-        case .tomorrow: return "Tomorrow"
-        case .nextSevenDays: return "Next 7 Days"
+        case .tomorrow: return language == .simplifiedChinese ? "明天" : "Tomorrow"
+        case .nextSevenDays: return language == .simplifiedChinese ? "未来 7 天" : "Next 7 Days"
         case .allTasks: return language == .simplifiedChinese ? "全部任务" : "All Tasks"
         case .completed: return language == .simplifiedChinese ? "已完成" : "Completed"
         }

@@ -9,8 +9,8 @@ OUTPUT_DIR="${TASKDECK_OUTPUT_DIR:-$PROJECT_ROOT/outputs}"
 APP_BUNDLE="$OUTPUT_DIR/TaskDeck.app"
 ZIP_FILE="$OUTPUT_DIR/TaskDeck-macOS.zip"
 WIDGET_BUNDLE="$APP_BUNDLE/Contents/PlugIns/TaskDeckWidget.appex"
-APP_VERSION="${TASKDECK_VERSION:-3.0.0}"
-BUILD_NUMBER="${TASKDECK_BUILD_NUMBER:-26}"
+APP_VERSION="${TASKDECK_VERSION:-3.1.0}"
+BUILD_NUMBER="${TASKDECK_BUILD_NUMBER:-30}"
 APP_BUNDLE_IDENTIFIER="${TASKDECK_APP_BUNDLE_IDENTIFIER:-local.taskdeck.macos}"
 WIDGET_BUNDLE_IDENTIFIER="${TASKDECK_WIDGET_BUNDLE_IDENTIFIER:-local.taskdeck.macos.widget}"
 APP_GROUP_IDENTIFIER="${TASKDECK_APP_GROUP_IDENTIFIER:-group.local.taskdeck.shared}"
@@ -28,11 +28,15 @@ WIDGET_ENTITLEMENTS="$PACKAGE_WORK/TaskDeckWidget.entitlements"
 cp "$PROJECT_ROOT/Assets/TaskDeck.entitlements" "$APP_ENTITLEMENTS"
 cp "$PROJECT_ROOT/Assets/TaskDeckWidget.entitlements" "$WIDGET_ENTITLEMENTS"
 /usr/libexec/PlistBuddy -c "Set :com.apple.security.application-groups:0 $APP_GROUP_IDENTIFIER" "$APP_ENTITLEMENTS"
-/usr/libexec/PlistBuddy -c "Set :com.apple.security.application-groups:0 $APP_GROUP_IDENTIFIER" "$WIDGET_ENTITLEMENTS"
+# An ad-hoc widget reads a single display file. It has no database entitlement.
+WIDGET_READ_KEY="com.apple.security.temporary-exception.files.home-relative-path.read-only"
+/usr/libexec/PlistBuddy -c "Delete :com.apple.security.application-groups" "$WIDGET_ENTITLEMENTS"
+/usr/libexec/PlistBuddy -c "Add :$WIDGET_READ_KEY array" "$WIDGET_ENTITLEMENTS"
+/usr/libexec/PlistBuddy -c "Add :$WIDGET_READ_KEY:0 string /Library/Application Support/TaskDeck/Widget/Today.json" "$WIDGET_ENTITLEMENTS"
 
 env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     swift build -c release --disable-sandbox --cache-path "$BUILD_CACHE" \
-    -Xswiftc -module-cache-path -Xswiftc "$MODULE_CACHE"
+    -Xswiftc -DTASKDECK_LOCAL_WIDGET -Xswiftc -module-cache-path -Xswiftc "$MODULE_CACHE"
 
 BIN_DIR=$(env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     swift build -c release --show-bin-path --disable-sandbox --cache-path "$BUILD_CACHE")
@@ -50,11 +54,15 @@ plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP_BUNDLE/Contents/In
 plutil -replace TaskDeckAppGroupIdentifier -string "$APP_GROUP_IDENTIFIER" "$APP_BUNDLE/Contents/Info.plist"
 plutil -replace CFBundleURLTypes.0.CFBundleURLName -string "$APP_BUNDLE_IDENTIFIER.navigation" "$APP_BUNDLE/Contents/Info.plist"
 
+# WidgetKit launches an extension service. The regular Swift executable entry
+# can return before ExtensionKit establishes the host connection on macOS 26.
 env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     swiftc \
     -sdk "$SDK_PATH" \
     -target arm64-apple-macosx14.0 \
     -application-extension \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -D TASKDECK_LOCAL_WIDGET \
     -parse-as-library \
     -O \
     -whole-module-optimization \
@@ -62,6 +70,7 @@ env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     -module-cache-path "$MODULE_CACHE" \
     "$PROJECT_ROOT/Sources/TaskDeck/Localization.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskItem.swift" \
+    "$PROJECT_ROOT/Sources/TaskDeck/LocalWidgetSnapshot.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/FocusModels.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskDatabase.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskDeckArchive.swift" \
@@ -79,6 +88,7 @@ plutil -replace TaskDeckAppGroupIdentifier -string "$APP_GROUP_IDENTIFIER" "$WID
 # enter a distributable bundle.
 /usr/bin/strip -S -x "$APP_BUNDLE/Contents/MacOS/TaskDeck"
 /usr/bin/strip -S -x "$WIDGET_BUNDLE/Contents/MacOS/TaskDeckWidget"
+zsh "$PROJECT_ROOT/scripts/check_widget_entry.sh" "$WIDGET_BUNDLE/Contents/MacOS/TaskDeckWidget"
 
 ICON_WORK="$PACKAGE_WORK/icon"
 ICONSET="$ICON_WORK/AppIcon.iconset"

@@ -26,22 +26,21 @@ struct DashboardView: View {
     @State private var searchText = ""
     @State private var priorityFilter: TaskPriorityFilter = .all
     @State private var dateFilter: TaskDateFilter = .all
+    @State private var slotMinutes: Int?
     @FocusState private var searchFocused: Bool
     @AppStorage("TaskDeck.hasCompletedOnboarding") private var hasCompletedOnboarding = false
 
     var body: some View {
         ZStack {
             DeckTheme.void.ignoresSafeArea()
-            GridBackground().ignoresSafeArea()
 
             HStack(spacing: 0) {
                 SidebarView(
                     filter: filter,
                     selectedDirection: selectedDirection,
-                    onSelect: selectFilter,
-                    onAdd: presentNewTask
+                    onSelect: selectFilter
                 )
-                .frame(width: 224)
+                .frame(width: 204)
 
                 Rectangle()
                     .fill(DeckTheme.border)
@@ -59,6 +58,7 @@ struct DashboardView: View {
                         searchText: $searchText,
                         priorityFilter: $priorityFilter,
                         dateFilter: $dateFilter,
+                        slotMinutes: $slotMinutes,
                         searchFocus: $searchFocused,
                         list: filter,
                         direction: selectedDirection,
@@ -83,6 +83,7 @@ struct DashboardView: View {
                             searchText: searchText,
                             priorityFilter: priorityFilter,
                             dateFilter: dateFilter,
+                            slotMinutes: $slotMinutes,
                             highlightedTaskID: highlightedTaskID,
                             onEdit: presentEditor
                         )
@@ -93,14 +94,13 @@ struct DashboardView: View {
                             .frame(width: 1)
 
                         ReportPanel(period: $reportPeriod)
-                            .frame(width: 310)
+                            .frame(width: 296)
                             .frame(maxHeight: .infinity)
                     }
                 }
             }
         }
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
@@ -119,7 +119,7 @@ struct DashboardView: View {
                         .foregroundStyle(DeckTheme.cyan)
                         .fontWeight(.black)
                     }
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 14)
                     .frame(height: 34)
                     .background(DeckTheme.panelRaised)
@@ -186,6 +186,7 @@ struct DashboardView: View {
         priorityFilter = .all
         dateFilter = .all
         highlightedTaskID = nil
+        slotMinutes = nil
         selectedDirection = direction
         filter = selected
     }
@@ -244,36 +245,35 @@ private struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            DeckTheme.void.opacity(0.97).ignoresSafeArea()
-            GridBackground().ignoresSafeArea()
+            DeckTheme.void.ignoresSafeArea()
 
             VStack(spacing: 24) {
                 VStack(spacing: 8) {
                     Image(systemName: "command.square.fill")
-                        .font(.system(size: 45, weight: .black))
+                        .font(.system(size: 45, weight: .bold))
                         .foregroundStyle(DeckTheme.cyan)
                         .accessibilityHidden(true)
-                    Text("TASKDECK // FIRST BOOT")
-                        .font(.system(size: 9, weight: .black))
-                        .tracking(1.8)
+                    Text("TaskDeck")
+                        .font(.system(size: 16, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(DeckTheme.cyan)
-                    Text(language.text("把方向变成今天能完成的精准行动", "Turn direction into precise actions you can finish today"))
-                        .font(.system(size: 22, weight: .black))
+                    Text(language.text("安排今天的任务", "Plan your day"))
+                        .font(.system(size: 22, weight: .bold))
                         .multilineTextAlignment(.center)
                     Text(language.text("所有内容默认只保存在你的 Mac，并在每次修改前自动备份。", "Everything stays on your Mac by default and is backed up before every change."))
-                        .font(.system(size: 10))
+                        .font(.system(size: 13))
                         .foregroundStyle(DeckTheme.muted)
                 }
 
                 HStack(alignment: .top, spacing: 12) {
                     onboardingFeature(
                         "scope",
-                        language.text("方向 + 精准任务", "Direction + Precise Task"),
+                        language.text("任务与方向", "Tasks and directions"),
                         language.text("先写清长期方向，再定义下一步可执行动作。", "Name the long-term direction, then define the next executable action.")
                     )
                     onboardingFeature(
                         "timer",
-                        language.text("专注 + 复盘", "Focus + Review"),
+                        language.text("专注与复盘", "Focus and review"),
                         language.text("为任务计时，用日、周、月报告回看真实投入。", "Time a task and review actual effort in daily, weekly, and monthly reports.")
                     )
                     onboardingFeature(
@@ -291,7 +291,7 @@ private struct OnboardingView: View {
                 HStack(spacing: 12) {
                     Button(language.text("先看看界面", "Explore First"), action: onSkip)
                         .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(DeckTheme.muted)
                         .padding(.horizontal, 18)
                         .frame(height: 40)
@@ -299,7 +299,7 @@ private struct OnboardingView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 9))
                     Button(action: onStart) {
                         Label(language.text("创建第一个任务", "Create My First Task"), systemImage: "arrow.right")
-                            .font(.system(size: 10, weight: .black))
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(DeckTheme.void)
                             .padding(.horizontal, 20)
                             .frame(height: 40)
@@ -322,14 +322,14 @@ private struct OnboardingView: View {
                 .foregroundStyle(DeckTheme.cyan)
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 11, weight: .black))
+                .font(.system(size: 14, weight: .bold))
             Text(detail)
-                .font(.system(size: 9))
+                .font(.system(size: 12))
                 .foregroundStyle(DeckTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .deckPanel(radius: 12, padding: 15)
+        .deckPanel(radius: 8, padding: 15)
         .accessibilityElement(children: .combine)
     }
 }
@@ -339,86 +339,131 @@ private struct SearchFilterBar: View {
     @Binding var searchText: String
     @Binding var priorityFilter: TaskPriorityFilter
     @Binding var dateFilter: TaskDateFilter
+    @Binding var slotMinutes: Int?
     let searchFocus: FocusState<Bool>.Binding
     let list: TaskFilter
     let direction: String?
     let onRecall: (SavedTaskView) -> Void
 
+    private var canSuggest: Bool {
+        (list == .today || (list == .allTasks && direction != nil))
+            && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var isFiltering: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || priorityFilter != .all
-            || dateFilter != .all
+        !searchText.isEmpty || priorityFilter != .all || dateFilter != .all || slotMinutes != nil
+    }
+
+    private func reset() {
+        searchText = ""
+        priorityFilter = .all
+        dateFilter = .all
+        slotMinutes = nil
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(DeckTheme.cyan)
-                TextField(language.text("全局搜索任务、方向、备注或子任务", "Search tasks, directions, notes, or subtasks"), text: $searchText)
+                    .foregroundStyle(searchFocus.wrappedValue ? DeckTheme.cyan : DeckTheme.muted)
+                TextField(language.text("搜索任务、方向或备注", "Search tasks, directions or notes"), text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 13))
                     .focused(searchFocus)
                     .accessibilityLabel(language.text("全局搜索", "Global search"))
                     .accessibilityHint(language.text("搜索任务名称、大方向、备注和子任务", "Search task titles, directions, notes, and subtasks"))
-                Text("⌘F")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(DeckTheme.muted)
+                Text("⌘F").keyHint()
             }
-            .padding(.horizontal, 11)
-            .frame(maxWidth: 410)
-            .frame(height: 32)
-            .background(DeckTheme.panelRaised)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(searchFocus.wrappedValue ? DeckTheme.cyan.opacity(0.7) : DeckTheme.border))
+            .padding(.horizontal, 10)
+            .frame(minWidth: 145, maxWidth: .infinity)
+            .frame(height: 31)
+            .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(searchFocus.wrappedValue ? DeckTheme.cyan : DeckTheme.border))
 
-            Picker(language.text("优先级", "Priority"), selection: $priorityFilter) {
-                ForEach(TaskPriorityFilter.allCases) { item in
-                    Text(item.title(in: language.current)).tag(item)
+            choice(priorityFilter == .all ? language.text("优先级", "Priority") : priorityFilter.title(in: language.current),
+                   name: language.text("优先级筛选", "Priority filter"), symbol: "flag", active: priorityFilter != .all) {
+                Picker(language.text("优先级", "Priority"), selection: $priorityFilter) {
+                    ForEach(TaskPriorityFilter.allCases) { item in
+                        Text(item.title(in: language.current)).tag(item)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            }
+            choice(dateFilter == .all ? language.text("日期", "Date") : dateFilter.title(in: language.current),
+                   name: language.text("日期筛选", "Date filter"), symbol: "calendar", active: dateFilter != .all) {
+                Picker(language.text("日期", "Date"), selection: $dateFilter) {
+                    ForEach(TaskDateFilter.allCases) { item in
+                        Text(item.title(in: language.current)).tag(item)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            }
+
+            if canSuggest {
+                choice(slotMinutes.map { language.format("%d 分钟", "%d min", $0) } ?? language.text("可用时间", "Time available"),
+                       name: language.text("可用时间", "Time available"), symbol: "clock", active: slotMinutes != nil) {
+                    ForEach([15, 30, 60], id: \.self) { value in
+                        Button {
+                            slotMinutes = slotMinutes == value ? nil : value
+                        } label: {
+                            let title = language.format("%d 分钟", "%d minutes", value)
+                            if slotMinutes == value {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                        .accessibilityAddTraits(slotMinutes == value ? .isSelected : [])
+                    }
+                    if slotMinutes != nil {
+                        Divider()
+                        Button(language.text("隐藏推荐", "Hide suggestions")) { slotMinutes = nil }
+                    }
                 }
+                .help(language.text("按可用时间推荐任务", "Suggest tasks that fit your time"))
             }
-            .labelsHidden()
-            .frame(width: 140)
-            .accessibilityLabel(language.text("优先级筛选", "Priority filter"))
-
-            Picker(language.text("日期", "Date"), selection: $dateFilter) {
-                ForEach(TaskDateFilter.allCases) { item in
-                    Text(item.title(in: language.current)).tag(item)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 130)
-            .accessibilityLabel(language.text("日期筛选", "Date filter"))
-
             SavedViewsButton(list: list, direction: direction, query: searchText,
                              priority: priorityFilter, date: dateFilter, onRecall: onRecall)
 
             if isFiltering {
-                Button {
-                    searchText = ""
-                    priorityFilter = .all
-                    dateFilter = .all
-                } label: {
-                    Label(language.text("清除", "Clear"), systemImage: "xmark.circle.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(DeckTheme.muted)
+                Button(action: reset) {
+                    Label(language.text("清除筛选", "Clear filters"), systemImage: "xmark.circle")
+                        .labelStyle(.iconOnly).frame(width: 24, height: 28)
                 }
+                .foregroundStyle(DeckTheme.muted)
                 .buttonStyle(.plain)
+                .help(language.text("清除筛选", "Clear filters"))
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 24)
-        .frame(height: 48)
-        .background(DeckTheme.void.opacity(0.72))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .frame(height: 42)
+        .onChange(of: canSuggest) { available in
+            if !available { slotMinutes = nil }
+        }
         .onExitCommand {
-            if searchFocus.wrappedValue {
-                searchFocus.wrappedValue = false
-            } else if isFiltering {
-                searchText = ""
-                priorityFilter = .all
-                dateFilter = .all
-            }
+            if searchFocus.wrappedValue { searchFocus.wrappedValue = false }
+            else if isFiltering { reset() }
         }
+    }
+
+    private func choice<Content: View>(_ title: String, name: String, symbol: String, active: Bool,
+                                       @ViewBuilder content: () -> Content) -> some View {
+        Menu(content: content) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                Text(title)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(active ? DeckTheme.cyan : DeckTheme.text)
+            .padding(.horizontal, 4)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(name)
+        .accessibilityValue(title)
     }
 }
 
@@ -443,7 +488,7 @@ private struct SavedViewsButton: View {
     }
 
     private func summary(_ view: SavedTaskView) -> String {
-        let scope = view.query.isEmpty ? (view.direction ?? view.list.title(in: language.current)) : "Search “\(view.query)”"
+        let scope = view.query.isEmpty ? (view.direction ?? view.list.title(in: language.current)) : language.text("搜索“\(view.query)”", "Search “\(view.query)”")
         return [scope, view.priority.title(in: language.current), view.date.title(in: language.current)]
             .joined(separator: " · ")
     }
@@ -461,29 +506,32 @@ private struct SavedViewsButton: View {
             removing = nil
             showing = true
         } label: {
-            Label("Saved views", systemImage: "bookmark")
+            Label(language.text("已存视图", "Saved views"), systemImage: "bookmark")
                 .labelStyle(.iconOnly)
         }
-        .help("Save filters or open a saved view")
+        .buttonStyle(.plain)
+        .foregroundStyle(DeckTheme.muted)
+        .frame(width: 26, height: 30)
+        .help(language.text("保存筛选或打开已存视图", "Save filters or open a saved view"))
         .popover(isPresented: $showing) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Saved views").font(.headline)
+                Text(language.text("已存视图", "Saved views")).font(.headline)
                 Text(summary(current)).lineLimit(3).font(.caption)
                 if let views = SavedTaskView.read(data) {
                     HStack {
-                        TextField("View name", text: $name)
-                        Button("Save") {
+                        TextField(language.text("视图名称", "View name"), text: $name)
+                        Button(language.text("保存", "Save")) {
                             guard let latest = SavedTaskView.read(data), current.canSave(in: latest) else { return }
                             update(latest + [current])
                             if !writeFailed { name = "" }
                         }.disabled(!current.canSave(in: views))
                     }
                     if writeFailed {
-                        Text("Could not save these views.").font(.caption)
+                        Text(language.text("无法保存视图。", "Could not save these views.")).font(.caption)
                     } else if !name.isEmpty && !current.canSave(in: views) {
-                        Text("Choose a unique name of 1–48 visible characters.").font(.caption)
+                        Text(language.text("请输入未使用的名称，长度为 1 至 48 个可见字符。", "Choose a unique name of 1–48 visible characters.")).font(.caption)
                     } else {
-                        Text("Saved on this Mac. Relative dates update each day.").font(.caption)
+                        Text(language.text("保存在此 Mac。相对日期会每天更新。", "Saved on this Mac. Relative dates update each day.")).font(.caption)
                     }
                     if !views.isEmpty {
                         Divider()
@@ -496,7 +544,7 @@ private struct SavedViewsButton: View {
                         }.frame(height: min(240, CGFloat(views.count) * 56))
                     }
                 } else {
-                    Text("Saved views could not be read. The original data is unchanged.")
+                    Text(language.text("无法读取视图，原始数据已保留。", "Saved views could not be read. The original data is unchanged."))
                 }
             }.padding(16).frame(width: 350)
         }
@@ -505,10 +553,10 @@ private struct SavedViewsButton: View {
     private func savedRow(_ view: SavedTaskView) -> some View {
         HStack {
             if removing == view.id {
-                Text("Remove “\(view.name)”?").lineLimit(1)
+                Text(language.text("移除“\(view.name)”？", "Remove “\(view.name)”?")).lineLimit(1)
                 Spacer()
-                Button("Cancel") { removing = nil }
-                Button("Remove", role: .destructive) {
+                Button(language.text("取消", "Cancel")) { removing = nil }
+                Button(language.text("移除", "Remove"), role: .destructive) {
                     guard let latest = SavedTaskView.read(data) else { return }
                     update(latest.filter { $0.id != view.id })
                 }
@@ -525,7 +573,7 @@ private struct SavedViewsButton: View {
                 Button {
                     removing = view.id
                 } label: {
-                    Label("Remove \(view.name)", systemImage: "trash").labelStyle(.iconOnly)
+                    Label(language.text("移除 \(view.name)", "Remove \(view.name)"), systemImage: "trash").labelStyle(.iconOnly)
                 }
             }
         }.frame(minHeight: 40)
@@ -538,66 +586,30 @@ private struct SidebarView: View {
     let filter: TaskFilter
     let selectedDirection: String?
     let onSelect: (TaskFilter, String?) -> Void
-    let onAdd: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(DeckTheme.cyan)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "command")
-                        .font(.system(size: 17, weight: .black))
-                        .foregroundStyle(DeckTheme.void)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("TASKDECK")
-                        .font(.system(size: 14, weight: .black))
-                        .tracking(1.2)
-                    Text("PERSONAL OPS")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(DeckTheme.muted)
-                        .tracking(1.4)
-                }
+            HStack(spacing: 9) {
+                Image(systemName: "command")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(DeckTheme.cyan)
+                Text("TaskDeck")
+                    .font(.system(size: 18, weight: .bold))
+                    .tracking(-0.5)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 20)
-            .padding(.bottom, 18)
+            .frame(height: 54)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
 
-            Button(action: onAdd) {
-                HStack {
-                    Image(systemName: "plus")
-                    Text(language.text("新建精准任务", "New Precise Task"))
-                    Spacer()
-                    Text("⌘N")
-                        .foregroundStyle(DeckTheme.void.opacity(0.6))
-                }
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(DeckTheme.void)
-                .padding(.horizontal, 13)
-                .frame(height: 39)
-                .background(DeckTheme.cyan)
-                .clipShape(RoundedRectangle(cornerRadius: 9))
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("n", modifiers: .command)
-            .accessibilityLabel(language.text("新建精准任务", "New precise task"))
-            .accessibilityHint(language.text("打开任务编辑器，快捷键 Command N", "Opens the task editor. Shortcut Command N."))
-            .padding(.horizontal, 14)
-            .padding(.bottom, 20)
-
-            Text(language.text("任务流", "Task Flow"))
-                .sidebarLabel()
-
-            VStack(spacing: 4) {
+            Text(language.text("任务", "Workspace")).sidebarLabel()
+            VStack(spacing: 3) {
                 ForEach(TaskFilter.allCases) { item in
                     SidebarRow(
                         title: item.title(in: language.current),
                         symbol: item.symbol,
                         count: store.count(for: item),
-                        isSelected: filter == item && selectedDirection == nil
+                        isSelected: filter == item && selectedDirection == nil,
+                        isOverdue: item == .overdue
                     ) {
                         onSelect(item, nil)
                     }
@@ -605,16 +617,22 @@ private struct SidebarView: View {
             }
             .padding(.horizontal, 10)
 
-            Text(language.text("作战方向", "Directions"))
-                .sidebarLabel()
-                .padding(.top, 16)
-
+            Rectangle().fill(DeckTheme.border).frame(height: 1)
+                .padding(.horizontal, 18).padding(.vertical, 18)
+            Text(language.text("方向", "Directions")).sidebarLabel()
             ScrollView {
-                LazyVStack(spacing: 4) {
+                LazyVStack(spacing: 3) {
+                    if store.directions.isEmpty {
+                        Text(language.text("添加任务时可创建方向", "Set a direction when adding a task."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(DeckTheme.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                    }
                     ForEach(store.directions, id: \.self) { direction in
                         SidebarRow(
                             title: direction,
-                            symbol: "arrow.up.right",
+                            symbol: "number",
                             count: store.count(for: direction),
                             isSelected: selectedDirection == direction
                         ) {
@@ -625,19 +643,42 @@ private struct SidebarView: View {
                 .padding(.horizontal, 10)
             }
 
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(DeckTheme.lime)
-                    .frame(width: 6, height: 6)
-                    .shadow(color: DeckTheme.lime, radius: 5)
-                Text("LOCAL DATA + BACKUP // ONLINE")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(DeckTheme.muted)
-                    .tracking(0.6)
+            VStack(spacing: 0) {
+                Rectangle().fill(DeckTheme.border).frame(height: 1)
+                settingsControl
             }
-            .padding(18)
+            .padding(.horizontal, 18)
         }
-        .background(DeckTheme.panel.opacity(0.58))
+        .background(DeckTheme.panel)
+    }
+
+    @ViewBuilder
+    private var settingsControl: some View {
+        if #available(macOS 14.0, *) {
+            SettingsLink { settingsLabel }
+                .buttonStyle(.plain)
+        } else {
+            Button {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            } label: {
+                settingsLabel
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var settingsLabel: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "gearshape")
+            Text(language.text("设置", "Settings"))
+            Spacer()
+            Text("⌘,").keyHint()
+        }
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(DeckTheme.muted)
+        .frame(height: 52)
+        .contentShape(Rectangle())
+        .help(language.text("设置与数据管理", "Settings and data management"))
     }
 }
 
@@ -647,41 +688,41 @@ private struct SidebarRow: View {
     let symbol: String
     let count: Int
     let isSelected: Bool
+    var isOverdue = false
     let action: () -> Void
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 18)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 17)
                     .foregroundStyle(isSelected ? DeckTheme.cyan : DeckTheme.muted)
                 Text(title)
-                    .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? DeckTheme.cyan : DeckTheme.text)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 4)
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(isSelected ? DeckTheme.cyan : DeckTheme.muted)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isOverdue ? DeckTheme.warning : (isSelected ? DeckTheme.cyan : DeckTheme.muted))
+                        .fixedSize()
                 }
             }
-            .foregroundStyle(isSelected ? DeckTheme.text : DeckTheme.muted)
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(isSelected ? DeckTheme.cyan.opacity(0.09) : .clear)
-            .overlay(alignment: .leading) {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(DeckTheme.cyan)
-                        .frame(width: 2, height: 18)
-                }
-            }
+            .background(isSelected ? DeckTheme.cyan.opacity(0.11) : (hovered ? DeckTheme.panelRaised : .clear))
             .clipShape(RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(title)
         .accessibilityLabel("\(title), \(count)")
         .accessibilityValue(isSelected ? language.text("已选中", "Selected") : "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -694,104 +735,87 @@ private struct CommandHeader: View {
     let showDesktop: () -> Void
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(selectedDirection ?? filter.title(in: language.current))
-                    .font(.system(size: 18, weight: .black))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(selectedDirection ?? filter.title(in: language.current))
-                Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(language.current.locale)))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(DeckTheme.muted)
-            }
-
-            Spacer()
-
-            settingsControl
-
+        HStack(spacing: 12) {
+            Text(selectedDirection ?? filter.title(in: language.current))
+                .font(.system(size: 20, weight: .bold))
+                .lineLimit(1)
+                .help(selectedDirection ?? filter.title(in: language.current))
+            Text(Date.now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(language.current.locale)))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DeckTheme.muted)
+                .lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
             Button {
                 showingPlanner = true
             } label: {
-                Label("Planner", systemImage: "calendar.day.timeline.left")
+                Label(language.text("日程", "Planner"), systemImage: "calendar")
                     .headerButton()
             }
             .buttonStyle(.plain)
             .keyboardShortcut("l", modifiers: [.command, .shift])
-            .help("Plan a day or week and review time conflicts")
+            .help(language.text("规划日程与查看冲突", "Plan a day or week and review time conflicts") + "  ⇧⌘L")
             .sheet(isPresented: $showingPlanner) { PlannerView() }
 
             Button(action: showDesktop) {
-                Label(language.text("桌面悬浮", "Desktop Board"), systemImage: "rectangle.on.rectangle")
+                Label(language.text("桌面悬浮", "Desktop board"), systemImage: "rectangle.on.rectangle")
                     .headerButton()
             }
             .buttonStyle(.plain)
-            .help(language.text("打开一个可置顶的紧凑任务板", "Open the compact always-on-top task board"))
+            .help(language.text("打开置顶任务板", "Open the compact always-on-top task board") + "  ⇧⌘D")
 
             Button(action: onAdd) {
-                Label(language.text("添加任务", "Add Task"), systemImage: "plus")
-                    .headerButton(accented: true)
+                HStack(spacing: 7) {
+                    Image(systemName: "plus").fontWeight(.bold)
+                    Text(language.text("添加任务", "Add task"))
+                    Text("⌘N")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(DeckTheme.void.opacity(0.75))
+                        .padding(.leading, 4)
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DeckTheme.void)
+                .padding(.horizontal, 12)
+                .frame(height: 31)
+                .background(DeckTheme.cyan, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(language.text("添加任务", "Add task"))
+            .help(language.text("添加任务", "Add task") + "  ⌘N")
         }
-        .padding(.horizontal, 24)
-        .frame(height: 78)
-        .background(DeckTheme.void.opacity(0.72))
-    }
-
-    @ViewBuilder
-    private var settingsControl: some View {
-        if #available(macOS 14.0, *) {
-            SettingsLink {
-                settingsLabel
-            }
-            .buttonStyle(.plain)
-            .help(language.text("打开设置与数据管理", "Open settings and data management"))
-        } else {
-            Button {
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            } label: {
-                settingsLabel
-            }
-            .buttonStyle(.plain)
-            .help(language.text("打开设置与数据管理", "Open settings and data management"))
-        }
-    }
-
-    private var settingsLabel: some View {
-        Label(
-            "\(language.text("设置", "Settings")) · \(language.current.shortLabel)",
-            systemImage: "gearshape"
-        )
-        .headerButton()
+        .padding(.horizontal, 20)
+        .frame(height: 54)
     }
 }
 
 private extension View {
     func sidebarLabel() -> some View {
         self
-            .font(.system(size: 8, weight: .bold))
+            .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(DeckTheme.muted)
             .textCase(.uppercase)
-            .tracking(1.4)
+            .tracking(1.1)
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
     }
 
-    func headerButton(accented: Bool = false) -> some View {
+    func headerButton() -> some View {
         self
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 12, weight: .medium))
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(accented ? DeckTheme.void : DeckTheme.text)
-            .padding(.horizontal, 13)
-            .frame(height: 34)
-            .background(accented ? DeckTheme.cyan : DeckTheme.panelRaised)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                if !accented {
-                    RoundedRectangle(cornerRadius: 8).stroke(DeckTheme.border)
-                }
-            }
+            .foregroundStyle(DeckTheme.text)
+            .padding(.horizontal, 6)
+            .frame(height: 31)
+            .contentShape(Rectangle())
+    }
+
+    func keyHint() -> some View {
+        self
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(DeckTheme.muted)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(DeckTheme.border))
+            .fixedSize()
     }
 }
 

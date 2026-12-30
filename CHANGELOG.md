@@ -2,6 +2,22 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.1.0 (Build 30) - Mac and Web workspace refresh
+
+- Put tasks first with a single Add task button, fine row separators and a compact Today summary. Expand the summary to see the daily budget and actual focus time.
+- Choose 15, 30 or 60 minutes from the time menu alongside filters. Follow the active task in its highlighted row with a live timer and an overtime indicator.
+- Refresh the Mac planner, reports, settings and task editor with clearer type and more consistent Chinese and English labels. Open Settings at the bottom of the sidebar.
+- Open Web Settings for JSON transfers, daily budget and timer options. Web uses English and page shortcuts. Widgets, global capture and system notifications remain Mac features.
+- Reuse the existing Mac database, browser workspace and JSON backup format. No reimport is needed.
+
+## 3.0.0 (Build 29) - Local macOS widget repair
+
+- Link the locally packaged WidgetKit extension through the extension service entry point. Reject an incorrect entry after stripping the executable.
+- Display today's progress and open tasks without a development team. The sandboxed local widget can read one private display file and open a task in TaskDeck. Direct completion remains in the team-signed Xcode build.
+- Use sample data in the gallery. Distinguish an expired or unavailable display file from an empty day. Test the two-day window, daylight saving transitions, row limits and privacy with synthetic fixtures.
+- Request a persistent dark background, adapt foreground contrast to system rendering, and enlarge task titles, estimates and progress across all three widget sizes.
+- Keep the existing database and backup format. Rebuild the standalone web trial at the same build number. Desktop widgets remain macOS-only.
+
 ## 3.0.0 (Build 26) - Day and Week Planner
 
 - Arrange open tasks across all directions in a local day or Monday-based week. See overnight work on both days and overlapping tasks side by side.

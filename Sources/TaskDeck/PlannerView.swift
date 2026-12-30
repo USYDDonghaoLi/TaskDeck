@@ -18,8 +18,8 @@ private enum PlannerText {
         return "\(time) \(zone)"
     }
 
-    static func span(_ task: TaskItem, calendar: Calendar) -> String {
-        guard let start = task.dueAt else { return "Inbox" }
+    static func span(_ task: TaskItem, calendar: Calendar, language: AppLanguage) -> String {
+        guard let start = task.dueAt else { return TaskFilter.inbox.title(in: language) }
         let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
         let finish = calendar.isDate(start, inSameDayAs: end)
             ? localTime(end, calendar: calendar) : stamp(end, calendar: calendar)
@@ -29,8 +29,8 @@ private enum PlannerText {
     static func color(_ task: TaskItem) -> Color {
         switch task.priority {
         case .urgent: return DeckTheme.warning
-        case .important: return Color(red: 0.74, green: 0.64, blue: 1)
-        case .normal: return DeckTheme.cyan
+        case .important: return DeckTheme.cyan
+        case .normal: return DeckTheme.muted
         }
     }
 }
@@ -101,6 +101,7 @@ private struct PlannerPreview {
 }
 
 struct PlannerView: View {
+    @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var notifications: NotificationManager
     @EnvironmentObject private var focus: FocusStore
@@ -122,14 +123,14 @@ struct PlannerView: View {
         let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1_020, height: 710)
         VStack(spacing: 0) {
             toolbar
-            Divider()
+            Rectangle().fill(DeckTheme.border).frame(height: 1)
             HStack(spacing: 0) {
                 PlannerTimeline(
                     range: range, anchor: anchor, calendar: calendar, selection: draft?.task,
                     preview: preview, showDay: { anchor = $0; week = false },
                     select: { select($0) }, propose: propose
                 )
-                Divider()
+                Rectangle().fill(DeckTheme.border).frame(width: 1)
                 VStack(alignment: .leading, spacing: 12) {
                     if let draft {
                         editor(binding(for: draft), tasks: tasks)
@@ -156,36 +157,38 @@ struct PlannerView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.calendar, calendar)
         .environment(\.timeZone, calendar.timeZone)
-        .fontDesign(.monospaced)
+        .fontDesign(.default)
+        .environment(\.locale, language.current.locale)
     }
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Label("Planner", systemImage: "calendar")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(DeckTheme.cyan)
+            Label(language.text("日程", "Planner"), systemImage: "calendar")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(DeckTheme.text)
             Spacer()
-            Picker("Time span", selection: $week) {
-                Text("Day").tag(false)
-                Text("Week").tag(true)
+            Picker(language.text("时间范围", "Time span"), selection: $week) {
+                Text(ReportPeriod.day.title(in: language.current)).tag(false)
+                Text(ReportPeriod.week.title(in: language.current)).tag(true)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 135)
-            Button("Today") { anchor = Date() }
+            .frame(width: 128)
+            Button(language.text("今天", "Today")) { anchor = Date() }
             Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                .accessibilityLabel(week ? "Previous week" : "Previous day")
-            DatePicker("Selected day", selection: $anchor, displayedComponents: .date)
+                .accessibilityLabel(week ? language.text("上一周", "Previous week") : language.text("前一天", "Previous day"))
+            DatePicker(language.text("所选日期", "Selected day"), selection: $anchor, displayedComponents: .date)
                 .labelsHidden()
                 .datePickerStyle(.field)
             Button { step(1) } label: { Image(systemName: "chevron.right") }
-                .accessibilityLabel(week ? "Next week" : "Next day")
+                .accessibilityLabel(week ? language.text("下一周", "Next week") : language.text("后一天", "Next day"))
             Spacer()
-            Button("Done") { dismiss() }
+            Button(language.text("完成", "Done")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 18)
-        .frame(height: 60)
+        .frame(height: 54)
+        .background(DeckTheme.panel)
     }
 
     private func step(_ delta: Int) {
@@ -221,7 +224,7 @@ struct PlannerView: View {
     private func propose(_ task: TaskItem, start: Date?) {
         guard let start else {
             failed = true
-            feedback = "Drop inside a day or enter a time in the editor."
+            feedback = language.text("请拖到当天的时间范围内，或在右侧输入时间。", "Drop inside a day or enter a time in the editor.")
             return
         }
         select(task, start: start)
@@ -233,23 +236,27 @@ struct PlannerView: View {
         let matches = entries.filter {
             search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
                 || $0.displayDirection(in: .english).localizedCaseInsensitiveContains(search)
+                || $0.displayDirection(in: language.current).localizedCaseInsensitiveContains(search)
         }
         return VStack(alignment: .leading, spacing: 12) {
-            Picker("Tasks", selection: $inbox) {
-                Text("Planned \(range.planned.count)").tag(false)
-                Text("Inbox \(unscheduled.count)").tag(true)
+            Picker(language.text("任务", "Tasks"), selection: $inbox) {
+                Text(language.format("已计划 %d", "Planned %d", range.planned.count)).tag(false)
+                Text(language.format("收件箱 %d", "Inbox %d", unscheduled.count)).tag(true)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            TextField("Search tasks or directions", text: $query)
+            TextField(language.text("搜索任务或方向", "Search tasks or directions"), text: $query)
                 .textFieldStyle(.roundedBorder)
             if matches.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: inbox ? "tray" : "calendar")
                         .font(.title)
-                    Text(!search.isEmpty ? "No matching tasks." : inbox ? "Inbox is empty." : "No planned tasks here.")
+                    Text(!search.isEmpty
+                        ? language.text("找不到匹配的任务。", "No matching tasks.")
+                        : inbox ? language.text("收件箱为空。", "Inbox is empty.")
+                        : language.text("此时段没有安排任务。", "No planned tasks here."))
                     if !inbox && !unscheduled.isEmpty {
-                        Button("Schedule from Inbox") { inbox = true; query = "" }
+                        Button(language.text("从收件箱安排任务", "Schedule from Inbox")) { inbox = true; query = "" }
                     }
                 }
                 .font(.callout)
@@ -265,7 +272,7 @@ struct PlannerView: View {
                     .padding(.trailing, 5)
                 }
             }
-            Text("Select any open task to preview a new time. All directions are included.")
+            Text(language.text("选择任一方向的待办任务，预览新的计划时间。", "Select any open task to preview a new time. All directions are included."))
                 .font(.caption)
                 .foregroundStyle(DeckTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -274,30 +281,42 @@ struct PlannerView: View {
 
     private func taskRow(_ task: TaskItem, conflict: Bool) -> some View {
         let late = task.dueAt.map { $0 < Date() } ?? false
-        let priority = task.priority.title(in: .english)
         return Button { select(task) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(priority).foregroundStyle(PlannerText.color(task))
-                    Text("\(task.estimatedMinutes)m").foregroundStyle(DeckTheme.muted)
-                    Spacer()
-                    if late { Text("Late").foregroundStyle(DeckTheme.warning) }
+                HStack(spacing: 6) {
+                    Text(task.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if late {
+                        Text(language.text("已逾期", "Late"))
+                            .foregroundStyle(DeckTheme.warning)
+                            .fixedSize()
+                    }
                     if conflict {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .accessibilityLabel("Overlaps another task")
+                            .accessibilityLabel(language.text("与其他任务重叠", "Overlaps another task"))
                             .foregroundStyle(DeckTheme.warning)
                     }
                 }
-                .font(.caption)
-                Text(task.title).font(.callout.bold()).lineLimit(2)
                 if task.dueAt != nil {
-                    Text(PlannerText.span(task, calendar: calendar)).font(.caption)
+                    Text(PlannerText.span(task, calendar: calendar, language: language.current))
+                        .fontDesign(.monospaced)
+                        .foregroundStyle(DeckTheme.muted)
                 }
-                Text(task.displayDirection(in: .english))
-                    .font(.caption).foregroundStyle(DeckTheme.muted).lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(task.displayDirection(in: language.current)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(task.priority.title(in: language.current))
+                        .foregroundStyle(PlannerText.color(task))
+                        .fixedSize()
+                    Text("\(task.estimatedMinutes)m").fontDesign(.monospaced).fixedSize()
+                }
+                .foregroundStyle(DeckTheme.muted)
             }
-            .padding(10)
-            .background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 9))
+            .font(.system(size: 11))
+            .padding(.vertical, 9)
+            .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.border).frame(height: 1) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -315,67 +334,76 @@ struct PlannerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(task.title).font(.headline).lineLimit(3).help(task.title)
-                    Text("\(task.displayDirection(in: .english)) · \(task.priority.title(in: .english)) · \(task.estimatedMinutes)m")
+                    Text("\(task.displayDirection(in: language.current)) · \(task.priority.title(in: language.current)) · \(task.estimatedMinutes)m")
                         .foregroundStyle(PlannerText.color(task))
                         .lineLimit(2)
-                    Text(PlannerText.span(task, calendar: calendar)).foregroundStyle(DeckTheme.muted)
+                    Text(PlannerText.span(task, calendar: calendar, language: language.current))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(DeckTheme.muted)
                     Divider()
-                    Text("Proposed start").font(.callout.bold())
+                    Text(language.text("拟定开始时间", "Proposed start")).font(.callout.bold())
                     HStack(spacing: 8) {
-                        DatePicker("Start date", selection: binding.input.day, displayedComponents: .date)
+                        DatePicker(language.text("开始日期", "Start date"), selection: binding.input.day, displayedComponents: .date)
                             .labelsHidden().datePickerStyle(.field)
                         TextField("HH:mm:ss", text: binding.input.time)
+                            .fontDesign(.monospaced)
                             .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Start time")
-                            .accessibilityHint("Use 24-hour time, for example 09:15:00.")
+                            .accessibilityLabel(language.text("开始时间", "Start time"))
+                            .accessibilityHint(language.text("请用 24 小时制，如 09:15:00。", "Use 24-hour time, for example 09:15:00."))
                             .frame(width: 94)
                     }
-                    Text("24-hour · HH:mm or HH:mm:ss")
+                    Text(language.text("24 小时制 · HH:mm 或 HH:mm:ss", "24-hour · HH:mm or HH:mm:ss"))
                         .foregroundStyle(DeckTheme.muted)
                     if stale {
-                        notice("This task changed or closed. Select it again.")
+                        notice(language.text("任务已变更或结束，请重新选择。", "This task changed or closed. Select it again."))
                     } else if let start, valid {
                         let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("Start  \(PlannerText.stamp(start, calendar: calendar))")
-                            Text("End    \(PlannerText.stamp(end, calendar: calendar))")
+                            Text(language.text("开始  ", "Start  ") + PlannerText.stamp(start, calendar: calendar))
+                            Text(language.text("结束  ", "End    ") + PlannerText.stamp(end, calendar: calendar))
                         }
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(DeckTheme.cyan)
                         if let interval = calendar.dateInterval(of: .day, for: start), interval.duration > 86_400 {
-                            Text("New times use the first occurrence of a repeated hour.")
+                            Text(language.text("遇到重复的本地时间时，采用第一次出现的时间。", "New times use the first occurrence of a repeated hour."))
                                 .foregroundStyle(DeckTheme.muted)
                         }
                         if start == task.dueAt {
-                            Text("Choose a different time.").foregroundStyle(DeckTheme.muted)
+                            Text(language.text("请选择其他时间。", "Choose a different time.")).foregroundStyle(DeckTheme.muted)
                         }
                         if let deadline = task.deadlineDay {
                             if deadline < DayStamp.string(start, calendar: calendar) {
-                                notice("Starts after deadline \(deadline).")
+                                notice(language.text("晚于截止日期 \(deadline)。", "Starts after deadline \(deadline)."))
                             } else {
-                                Text("Deadline \(deadline)")
+                                Text(language.text("截止日期 \(deadline)", "Deadline \(deadline)"))
                             }
                         }
-                        if start < Date() { notice("This start is in the past.") }
+                        if start < Date() { notice(language.text("开始时间已过。", "This start is in the past.")) }
                         if !conflicts.isEmpty {
-                            notice("Overlaps \(conflicts.count) other \(conflicts.count == 1 ? "task" : "tasks")")
+                            notice(language.format(
+                                "与其他 %d 项任务重叠",
+                                conflicts.count == 1 ? "Overlaps %d other task" : "Overlaps %d other tasks",
+                                conflicts.count
+                            ))
                             ForEach(conflicts) { item in
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.title).bold()
-                                    Text(PlannerText.span(item, calendar: calendar))
+                                    Text(PlannerText.span(item, calendar: calendar, language: language.current))
                                         .font(.caption).foregroundStyle(DeckTheme.muted)
                                 }
                             }
                         }
                         if let reminder = task.reminderAt {
-                            Text("Reminder stays at \(PlannerText.stamp(reminder, calendar: calendar)).")
+                            let reminderTime = PlannerText.stamp(reminder, calendar: calendar)
+                            Text(language.text("提醒时间保持为 \(reminderTime)。", "Reminder stays at \(reminderTime)."))
                         } else if task.reminderEnabled {
-                            Text("Reminder follows the new plan.")
+                            Text(language.text("提醒将跟随新计划。", "Reminder follows the new plan."))
                         }
                         if focus.active?.taskID == task.id {
-                            Text("The current timer will stay unchanged.")
+                            Text(language.text("当前计时不变。", "The current timer will stay unchanged."))
                         }
                     } else {
-                        notice("Use an existing local time and dates from 1583 to 9999.")
+                        notice(language.text("请输入有效本地时间，年份在 1583 到 9999 之间。", "Use an existing local time and dates from 1583 to 9999."))
                     }
                 }
                 .font(.callout)
@@ -383,13 +411,15 @@ struct PlannerView: View {
                 .padding(5)
             }
             HStack {
-                Button("Cancel") { draft = nil; feedback = "" }
+                Button(language.text("取消", "Cancel")) { draft = nil; feedback = "" }
                 Spacer()
                 Button {
                     guard let start else { return }
                     apply(task, start: start, conflicts: conflicts)
                 } label: {
-                    Text(conflicts.isEmpty || !canApply ? "Apply" : "Move anyway")
+                    Text(conflicts.isEmpty || !canApply
+                         ? language.text("应用", "Apply")
+                         : language.text("仍然移动", "Move anyway"))
                         .font(.callout.bold())
                         .foregroundStyle(DeckTheme.void)
                         .frame(width: 130, height: 30)
@@ -418,7 +448,7 @@ struct PlannerView: View {
         guard let updated = store.moveBlock(task, to: start, accepting: conflicts) else {
             store.refreshFromDisk()
             failed = true
-            feedback = "The plan changed. Review current tasks and overlaps, then try again."
+            feedback = language.text("计划已变更，请重新核对任务和冲突后再试。", "The plan changed. Review current tasks and overlaps, then try again.")
             return
         }
         notifications.cancel(for: task)
@@ -428,11 +458,14 @@ struct PlannerView: View {
         inbox = false
         failed = false
         anchor = start
-        feedback = "Planned for \(PlannerText.stamp(start, calendar: calendar))."
+        let stamp = PlannerText.stamp(start, calendar: calendar)
+        feedback = language.text("已安排到 \(stamp)。", "Planned for \(stamp).")
     }
 }
 
 private struct PlannerTimeline: View {
+    @EnvironmentObject private var language: LanguageStore
+
     private struct Position: Equatable {
         let date: Date?
         let compact: Bool
@@ -484,45 +517,56 @@ private struct PlannerTimeline: View {
     }
 
     private var summary: some View {
-        HStack(spacing: 10) {
-            Text(compact ? "Week of \(DayStamp.string(range.days[0].date, calendar: calendar))"
-                 : DayStamp.string(anchor, calendar: calendar))
-                .bold()
-            Text("\(range.planned.count) open").foregroundStyle(DeckTheme.muted)
-            Spacer()
+        let date = DayStamp.string(range.days.first?.date ?? anchor, calendar: calendar)
+        return HStack(spacing: 10) {
+            Text(compact ? language.text("\(date) 起的一周", "Week of \(date)") : date)
+                .fontWeight(.semibold)
+                .monospacedDigit()
+            Text(language.format("%d 项待办", "%d open", range.planned.count))
+                .foregroundStyle(DeckTheme.muted)
+            Spacer(minLength: 4)
             if !range.overlaps.isEmpty {
-                Label("\(range.overlaps.count) overlapping", systemImage: "exclamationmark.triangle.fill")
+                Label(language.format("%d 项重叠", "%d overlapping", range.overlaps.count),
+                      systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(DeckTheme.warning)
             }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.9)
         .font(.callout)
         .padding(.horizontal, 14)
         .frame(height: 38)
     }
 
     private func headings(width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Text("Local")
+        var localCalendar = calendar
+        localCalendar.locale = language.current.locale
+        let weekdays = localCalendar.shortWeekdaySymbols
+        return HStack(spacing: 0) {
+            Text(language.text("本地", "Local"))
                 .font(.caption2).foregroundStyle(DeckTheme.muted)
                 .frame(width: axis)
             ForEach(range.days) { day in
                 let active = calendar.isDate(day.date, inSameDayAs: anchor)
-                let name = calendar.shortWeekdaySymbols[calendar.component(.weekday, from: day.date) - 1]
+                let name = weekdays[calendar.component(.weekday, from: day.date) - 1]
+                let date = DayStamp.string(day.date, calendar: calendar)
                 Button { showDay(day.date) } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text(name)
-                        Text("\(calendar.component(.day, from: day.date))").bold()
+                        Text("\(calendar.component(.day, from: day.date))").bold().monospacedDigit()
                         if calendar.isDateInToday(day.date) {
                             Circle().fill(DeckTheme.cyan).frame(width: 5, height: 5)
                         }
                     }
                     .font(.system(size: 11))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .frame(width: width, height: 32)
                     .foregroundStyle(active ? DeckTheme.cyan : DeckTheme.text)
                     .background(active ? DeckTheme.cyan.opacity(0.09) : DeckTheme.panelRaised)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open \(DayStamp.string(day.date, calendar: calendar)) in day view")
+                .accessibilityLabel(language.text("打开 \(date) 的日视图", "Open \(date) in day view"))
             }
         }
     }
@@ -532,8 +576,13 @@ private struct PlannerTimeline: View {
             VStack(spacing: 8) {
                 Image(systemName: "calendar.badge.plus")
                     .font(.title2).foregroundStyle(DeckTheme.cyan)
-                Text(compact ? "This week is open" : "This day is open").bold()
-                Text(range.hasInbox ? "Select an Inbox task to plan time here." : "Try another date or add a task on the board.")
+                Text(compact
+                     ? language.text("这周还没有安排", "This week is open")
+                     : language.text("当天还没有安排", "This day is open"))
+                    .font(.system(size: 14, weight: .semibold))
+                Text(range.hasInbox
+                     ? language.text("从收件箱选择任务并安排时间。", "Select an Inbox task to plan time here.")
+                     : language.text("换个日期，或在任务列表添加任务。", "Try another date or add a task on the board."))
                     .font(.callout).foregroundStyle(DeckTheme.muted)
             }
             .deckPanel()
@@ -544,14 +593,15 @@ private struct PlannerTimeline: View {
     private var footer: some View {
         HStack {
             if let drag {
-                Text("Release to preview \(PlannerText.stamp(drag.start, calendar: calendar))")
+                Text(language.text("松开以预览 ", "Release to preview ") + PlannerText.stamp(drag.start, calendar: calendar))
+                    .monospacedDigit()
                     .foregroundStyle(DeckTheme.cyan)
             } else {
                 Text(selection == nil
-                     ? "Drag start blocks in 15-minute steps. Select a task for exact times."
-                     : "Click open space for a new start. Edit overnight tasks in the list.")
+                     ? language.text("拖动起始块可按 15 分钟调整，点选任务可输入精确时间。", "Drag in 15-minute steps or select a task to set the time.")
+                     : language.text("点空白处设置起点。跨夜任务可在列表中编辑。", "Click a new start. Edit overnight tasks in the list."))
                 Spacer(minLength: 4)
-                Text(calendar.timeZone.identifier).lineLimit(1)
+                Text(calendar.timeZone.identifier).lineLimit(1).help(calendar.timeZone.identifier)
             }
         }
         .foregroundStyle(DeckTheme.muted)
@@ -588,7 +638,7 @@ private struct PlannerTimeline: View {
                 ForEach(0...Int(height / 60), id: \.self) { hour in
                     HStack(spacing: 6) {
                         Text(tick(hour: hour))
-                            .font(.system(size: 9).monospacedDigit()).foregroundStyle(DeckTheme.muted)
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(DeckTheme.muted)
                             .frame(width: axis - 6, alignment: .trailing)
                             .offset(y: 6)
                             .overlay(alignment: .trailing) {
@@ -647,7 +697,7 @@ private struct PlannerTimeline: View {
                 if compact && day.minutes != 1_440 {
                     let time = day.date.addingTimeInterval(Double(hour * 3_600))
                     Text(PlannerText.clock(time, calendar: calendar))
-                        .font(.system(size: 8)).foregroundStyle(DeckTheme.warning)
+                        .font(.system(size: 9, design: .monospaced)).foregroundStyle(DeckTheme.warning)
                         .offset(x: 3, y: CGFloat(hour * 60) + 1)
                         .allowsHitTesting(false)
                 }
@@ -687,9 +737,9 @@ private struct PlannerTimeline: View {
             }
             if calendar.isDateInToday(day.date) {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
-                    Rectangle().fill(DeckTheme.lime)
+                    Rectangle().fill(DeckTheme.cyan)
                         .frame(width: width, height: 1)
-                        .overlay(alignment: .leading) { Circle().fill(DeckTheme.lime).frame(width: 5, height: 5) }
+                        .overlay(alignment: .leading) { Circle().fill(DeckTheme.cyan).frame(width: 5, height: 5) }
                         .offset(y: day.offset(context.date))
                 }
                 .allowsHitTesting(false)
@@ -705,11 +755,13 @@ private struct PlannerTimeline: View {
         let conflict = block.hasConflicts
         let late = (task.dueAt ?? block.start) < Date()
         let title = (continued ? "↳ " : "") + task.title
-        let span = PlannerText.span(task, calendar: calendar)
+        let span = PlannerText.span(task, calendar: calendar, language: language.current)
         let clock = width > 260 ? PlannerText.localTime : PlannerText.clock
         let start = clock(block.start, calendar)
         let finish = clock(block.end, calendar)
-        let detail = "\(span) · \(task.priority.title(in: .english))" + (conflict ? " · Overlap" : "") + (late ? " · Late" : "")
+        let detail = "\(span) · \(task.priority.title(in: language.current))"
+            + (conflict ? language.text(" · 时间重叠", " · Overlap") : "")
+            + (late ? language.text(" · 已逾期", " · Late") : "")
         let small = compact || width < 95
         return ZStack(alignment: height > 90 ? .topLeading : .leading) {
             tint.opacity(selected ? 0.32 : 0.15)
@@ -721,10 +773,10 @@ private struct PlannerTimeline: View {
                     }
                     Text(title).bold().lineLimit(height > 50 ? 2 : 1)
                     if height > 21 {
-                        Text(start.prefix(5)).font(.system(size: 7)).lineLimit(1).minimumScaleFactor(0.7)
+                        Text(start.prefix(5)).font(.system(size: 8, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
                     }
                 }
-                .font(.system(size: 8))
+                .font(.system(size: 9))
                 .padding(.leading, 5)
                 .padding(.top, height > 90 ? 5 : 0)
             } else if width >= 48 && height > 10 {
@@ -735,19 +787,19 @@ private struct PlannerTimeline: View {
                         Text(title).bold().lineLimit(height > 65 ? 2 : 1)
                         if width > 180 && height < 30 {
                             Spacer(minLength: 3)
-                            Text("\(start) – \(finish)").foregroundStyle(tint).fixedSize()
+                            Text("\(start) – \(finish)").fontDesign(.monospaced).foregroundStyle(tint).fixedSize()
                         }
                     }
                     if height >= (small ? 23 : 30) {
-                        Text(width >= 94 ? "\(start) – \(finish)" : start).lineLimit(1)
+                        Text(width >= 94 ? "\(start) – \(finish)" : start).fontDesign(.monospaced).lineLimit(1)
                             .foregroundStyle(tint)
                     }
                     if height >= 46 && width > 53 {
-                        Text(task.priority.title(in: .english))
+                        Text(task.priority.title(in: language.current))
                             .foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
-                .font(.system(size: small ? 9 : 11))
+                .font(.system(size: small ? 10 : 12))
                 .padding(.leading, min(7, width * 0.2))
                 .padding(.trailing, 2)
                 .padding(.top, height > 90 ? 7 : 0)
@@ -758,7 +810,8 @@ private struct PlannerTimeline: View {
         .background(DeckTheme.void)
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? DeckTheme.cyan : tint.opacity(0.38)))
-        .help("\(title)\n\(detail)" + (continued ? "\nSelect to change the original start." : ""))
+        .help("\(title)\n\(detail)" + (continued
+            ? language.text("\n点选以修改原始开始时间。", "\nSelect to change the original start.") : ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title), \(detail)")
     }

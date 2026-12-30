@@ -662,7 +662,9 @@ final class TaskStore: ObservableObject {
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
+        #if !TASKDECK_LOCAL_WIDGET
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+        #endif
     }
 
     func importArchive(_ data: Data, focusStore: FocusStore) throws {
@@ -683,7 +685,9 @@ final class TaskStore: ObservableObject {
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
+        #if !TASKDECK_LOCAL_WIDGET
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+        #endif
     }
 
     @discardableResult
@@ -706,7 +710,9 @@ final class TaskStore: ObservableObject {
             tasks = latestTasks
             persistenceError = nil
             if changed {
+                #if !TASKDECK_LOCAL_WIDGET
                 WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+                #endif
                 TaskDeckShared.notifyDataChanged()
             }
             return changed

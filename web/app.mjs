@@ -39,6 +39,8 @@ const paths = {
   repeat:'M3 11V8q0-2 2-2h15l-3-3m0 6 3-3M21 13v3q0 2-2 2H4l3 3m0-6-3 3',
   clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
   arrow:'M4 12h16m-6-6 6 6-6 6', down:'M6 9l6 6 6-6', sort:'M7 20V4L3 8m14-4v16l4-4',
+  filter:'M3 7h5m4 0h9M3 17h10m4 0h4M8 4v6h4V4ZM13 14v6h4v-6Z',
+  hash:'M5 8h16M3 16h16M10 3 6 21M18 3l-4 18',
   steps:'M9 6h12M9 17h12M2 6l2 2 3-4m-5 13 2 2 3-4', timer:'M20.5 13.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0ZM10 2h4M12 5V2m6 5 2-2m-8 8 3-3',
   flag:'M5 21V4q4-3 8 0t7 0v10q-3 3-7 0t-8 0', more:'M5 12h.1M12 12h.1M19 12h.1',
   bell:'M3 17h18c-5-6 0-13-9-13S8 11 3 17ZM10 21h4'
@@ -47,15 +49,9 @@ const icon = key => `<svg aria-hidden="true" viewBox="0 0 24 24" class="i ${key=
 const button = (action, symbol, label, css='icon') => `<button type="button" class="${css}" title="${label}" aria-label="${label}" data-action="${action}">${icon(symbol)}</button>`;
 const option = (value, label, current) => `<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`;
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon));
-for (let i = 1; i <= 62; i++) {
-  $('#stars').insertAdjacentHTML('beforeend', `<circle cx="${295+i*61%345}" cy="${i*23%87}" r="${i%7===0?1.1:.55}" opacity=".72"/>`);
-  const x = 300+i*5.6;
-  const height = (i*13%28+8)*(1+Math.abs(x-460)/330);
-  $('#forest').insertAdjacentHTML('beforeend', `<use href="#fir" fill="#0c1d29" transform="translate(${x} ${192-Math.abs(x-455)*.32-height*.8}) scale(${height/34})"/>`);
-}
 
 const labels = {today:'Today',inbox:'Inbox',overdue:'Overdue',tomorrow:'Tomorrow',week:'Next 7 days',all:'All tasks',completed:'Completed',trash:'Trash'};
-const palette = ['#56dfc3','#b29aff','#f7b272','#75baff','#f38da9','#d5d978'];
+const palette = ['#5dd9c8','#99b8e0','#cac8a7','#a4acd5','#9ac5b6','#9abbc5'];
 const presets = ['Design','Development','Personal','Learning'];
 const color = name => palette[presets.includes(name) ? presets.indexOf(name) : [...name].reduce((n,c)=>n+c.codePointAt(0),0)%palette.length];
 function demo() {
@@ -194,36 +190,52 @@ function withoutSamples(data) {
 const taskByID = id => state.deck.tasks.find(t=>t.id===id);
 const directions = () => [...new Set(state.deck.tasks.filter(t=>!t.deletedAt).map(t=>t.direction).filter(Boolean))];
 const query = () => $('#query').value.trim().toLowerCase();
+function resetScroll() {
+  $('.workspace').scrollTop = 0;
+  window.scrollTo(0,0);
+}
 function navigate(list, filter='') {
   priorityFilter = dateFilter = 'all';
+  slotMinutes = null;
   view=list;
   direction=filter;
   $('#query').value='';
   render();
-  window.scrollTo(0,0);
+  resetScroll();
 }
 function renderNav() {
   const nav = Object.entries(labels).map(([key,label])=>{
     const count = tasksFor(state.deck,key).filter(t=>key==='trash'||key==='completed'||!t.completedAt).length;
-    return `<button class="navitem ${view===key&&!direction&&!query()?'active':''}" data-action="nav" data-view="${key}">${icon(key)}${label}<small>${count||''}</small></button>`;
+    const active = view === key && !direction && !query();
+    return `<button class="navitem ${active?'active':''}" aria-current="${active}" data-action="nav" data-view="${key}">${icon(key)}${label}<small>${count||''}</small></button>`;
   });
   $('#trash').innerHTML = nav.pop();
-  $('#views').innerHTML = nav.join('');
+  $('#views').innerHTML = '<h3>Lists</h3>' + nav.join('');
   const groups = directions();
   $('#directions').innerHTML = !groups.length?'':`<h3>Directions</h3>`+groups.map(name=>
-    `<button class="navitem ${direction===name&&!query()?'active':''}" data-action="direction" data-name="${esc(name)}"><i style="--dot:${color(name)}"></i><span>${esc(name)}</span></button>`).join('');
+    `<button class="navitem ${direction===name&&!query()?'active':''}" aria-current="${direction===name&&!query()}" data-action="direction" data-name="${esc(name)}">${icon('hash')}<span>${esc(name)}</span></button>`).join('');
   $('#example').innerHTML = state.samples.length?`<button class="demo" data-action="clear">Remove sample data ${icon('close')}</button>`:'';
   $('#trial').hidden = !state.samples.length;
 }
 function renderPlan() {
   const {planned,available,excess,completed,total} = budget(state.deck);
   const pct = Math.min(100, planned/state.deck.budgetMinutes*100);
-  $('#planBody').innerHTML = `<div class="eyebrow">${icon('clock')} Daily budget ${button('budget','edit','Edit daily budget')}</div>
-    <div class="estimate">${minutes(planned)} <span>/ ${minutes(state.deck.budgetMinutes)}</span></div>
-    <div class="progress"><b style="width:${pct}%" class="${excess?'over':''}"></b></div>
-    <div class="caption">${excess?`<button class="excess" data-action="budget">${minutes(excess)} over · Replan ${icon('arrow')}</button>`:`${minutes(available)} left`}
-      <em></em>${completed} of ${total} done</div>`;
+  $('#planToggle').innerHTML = `${icon('down')}
+    <span class="metric ${completed?'success':''}"><strong>${completed}/${total}</strong> done</span>
+    <span class="metric"><strong>${minutes(planned)}</strong> planned</span>
+    <span class="metric ${excess?'over':''}"><strong>${minutes(excess || available)}</strong> ${excess?'over':'left'}</span>`;
+  $('#planDetails').innerHTML = `<div class="budgetLine">
+      <span>Daily budget <b>${minutes(state.deck.budgetMinutes)}</b></span>
+      <span>Focused <b id="planFocused">${duration(focusedSeconds(state.deck,today))}</b></span>
+      <button class="small" data-action="budget">${excess?'Replan':'Edit budget'} ${icon('arrow')}</button>
+    </div>
+    <div class="progress" aria-hidden="true"><b style="width:${pct}%" class="${excess?'over':''}"></b></div>`;
 }
+$('#planToggle').onclick = () => {
+  const details = $('#planDetails');
+  details.hidden = !details.hidden;
+  $('#planToggle').setAttribute('aria-expanded', String(!details.hidden));
+};
 
 function deadlineWarning(deadline, plan) {
   if (!deadline) return '';
@@ -237,6 +249,7 @@ function row(t) {
   const done = !!t.completedAt, active = t.id===state.deck.activeFocus?.taskID;
   const group = t.direction || 'Uncategorized';
   const planDay = t.dueAt && dayKey(t.dueAt);
+  const overdue = !done && !t.deletedAt && planDay && planDay < today;
   const plan = t.dueAt ? 'Plan ' + (planDay===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : 'Inbox';
   const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, planDay);
   const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">Deadline ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
@@ -247,21 +260,33 @@ function row(t) {
     ? `<button type="button" class="small" data-action="skip" ${active ? 'disabled' : ''}
         title="${active ? 'Finish focus before skipping' : 'Move the plan, deadline and reminder to the next occurrence'}">Skip once</button>` : '';
   const steps = t.subtasks.length ? `<span>${icon('steps')}${t.subtasks.filter(s=>s.completedAt).length}/${t.subtasks.length}</span>` : '';
-  const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" title="${t.priority}">${icon('flag')}</span>`;
+  const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" role="img" aria-label="${t.priority}" title="${t.priority}">${icon('flag')}</span>`;
   const playing=active&&state.deck.activeFocus.runningSince;
   return `<article class="task ${done?'done':''} ${active?'current':''}" data-id="${t.id}">
     ${!t.deletedAt?button('toggle','check',done?'Reopen task':'Complete task','toggle'):''}
     <button type="button" data-action="${t.deletedAt?'restore':'edit'}" class="taskName" title="${esc(t.title)}">
       <strong>${priority}<span>${esc(t.title)}</span></strong>
-      <span class="meta"><span class="group"><i style="--dot:${color(group)}"></i>${esc(group)}</span>
-      <span>${plan}</span>${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
+      <span class="meta"><span class="group">${esc(group)}</span>
+      <span class="${overdue?'late':''}">${overdue ? 'Overdue · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} est.</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
       ${deadline}${reminder}
     </button>
     ${t.deletedAt?'<button data-action="restore" class="small">Restore</button>':`
     ${!done&&!t.dueAt?'<button data-action="schedule" class="small">Today</button>':skip}
-    <span class="length">${icon('clock')}${minutes(t.estimatedMinutes)}</span>
+    ${active ? '<span class="length" id="rowClock"></span>' : `<span class="length">${minutes(t.estimatedMinutes)}</span>`}
     ${done?button('reopenEdit','edit','Edit completed task'):button(playing?'pause':'play',playing?'pause':'play',playing?'Pause focus':'Start focus','playTask')}`}
     </article>`;
+}
+function emptyList(filtering) {
+  const title = filtering ? 'No matching tasks' : {
+    today: 'Today is clear', completed: 'No completed tasks', overdue: 'Nothing overdue',
+    trash: 'Trash is empty', inbox: 'Inbox is empty'
+  }[view] || 'No tasks here yet';
+  const detail = filtering ? 'Try another search or clear the filters.' :
+    view === 'trash' ? 'Deleted tasks can be restored here.' :
+    view === 'completed' ? 'Finished tasks will appear here.' :
+    view === 'overdue' ? 'Past plans will appear here.' : 'Use quick add below or open Add task.';
+  return `<div class="empty">${icon(filtering?'search':view==='trash'?'trash':view==='overdue'?'completed':'inbox')}
+    <strong>${title}</strong><span>${detail}</span></div>`;
 }
 function renderList() {
   const q = query();
@@ -274,29 +299,51 @@ function renderList() {
   const now = new Date();
   const tasks = matches.filter(t=>matchesTaskFilters(t, priorityFilter, dateFilter, now));
   const applied = [priorityFilter !== 'all' && priorityFilters[priorityFilter], dateFilter !== 'all' && dateFilters[dateFilter]].filter(Boolean);
-  $('#activeFilters').hidden = !applied.length;
-  $('#activeFilters span').textContent = applied.join(' · ');
+  $('#clearFilters').hidden = !applied.length;
+  $('#filters').classList.toggle('applied', !!applied.length);
   if (sort==='estimate') tasks.sort((a,b)=>b.estimatedMinutes-a.estimatedMinutes);
   if (sort==='due') tasks.sort((a,b)=>(a.dueAt||'z').localeCompare(b.dueAt||'z'));
   if (sort==='newest') tasks.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   const groupDone = !!q || view==='today';
   const shown = tasks.filter(t=>!groupDone||!t.completedAt);
   const finished = groupDone ? tasks.filter(t=>t.completedAt) : [];
-  $('#listHeading').innerHTML = `${q?'Matches':view==='completed'?'Finished':view==='trash'?'Deleted':'Tasks'} <span class="badge">${shown.length}</span>`;
+  const heading = q ? 'Matches' : view === 'completed' ? 'Finished' : view === 'trash' ? 'Deleted' : 'Tasks';
+  const summary = [heading, ...applied].join(' · ');
+  $('#listName').textContent = applied.length ? applied.join(' · ') : heading;
+  $('#listHeading .badge').textContent = shown.length;
+  $('#listHeading').title = summary;
+  $('#listHeading').setAttribute('aria-label', `${summary}, ${shown.length}`);
   $('#sort').value = sort;
   renderSlots();
   $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} Completed <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
-    (tasks.length?'':`<p class="empty">${q||applied.length?'No matching tasks.':view==='trash'?'Trash is empty.':view==='completed'?'Completed tasks will appear here.':'No tasks here yet.'}</p>`);
+    (tasks.length?'':emptyList(q || applied.length));
+  // Partial renders from search and sorting also replace the paused timer.
+  if ($('#rowClock') && $('#clock')) syncRowClock();
   reminderLabels = [...$('#list').querySelectorAll('.task:not(.done) [data-reminder-at]')]
     .map(label => ({label, at: Date.parse(label.dataset.reminderAt)}));
   $('#quick').hidden = !!q || ['trash','completed','overdue'].includes(view);
   renderQuickPreview();
 }
 
+function showSlots(open) {
+  $('#slotOptions').hidden = !open;
+  $('#slotToggle').setAttribute('aria-expanded', String(open));
+}
+function clearSlots() {
+  slotMinutes = null;
+  renderSlots();
+}
 function renderSlots() {
   const picker = $('#slotPicker'), results = $('#slotResults');
   picker.hidden = !!query() || !(view === 'today' || (view === 'all' && direction));
-  for (const control of picker.querySelectorAll('button')) {
+  if (picker.hidden) {
+    slotMinutes = null;
+    showSlots(false);
+  }
+  $('#slotToggle .slotLabel').textContent = slotMinutes ? `${slotMinutes}m` : 'Available time';
+  $('#slotToggle').setAttribute('aria-label', slotMinutes ? `Available time, ${slotMinutes} minutes` : 'Available time');
+  $('#slotToggle').classList.toggle('applied', !!slotMinutes);
+  for (const control of picker.querySelectorAll('[data-minutes]')) {
     control.setAttribute('aria-pressed', String(Number(control.dataset.minutes) === slotMinutes));
   }
   results.hidden = picker.hidden || !slotMinutes;
@@ -318,7 +365,7 @@ function renderSlots() {
       <span>${when}</span><strong>${remaining}</strong>
     </button>`;
   }).join('') : `<p>No tasks fit ${slotMinutes} minutes. Try another time.</p>`;
-  if (hadFocus) picker.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+  if (hadFocus) $('#slotToggle').focus({preventScroll:true});
 }
 
 function targetDay() {
@@ -332,25 +379,33 @@ function renderFocus() {
   selected=active?.taskID || choices.find(t=>t.id===selected)?.id || tasksFor(state.deck,'today').find(t=>!t.completedAt)?.id || choices[0]?.id || '';
   const task=taskByID(selected);
   const marks = Array.from({length:60},(_,i)=>`<path transform="rotate(${i*6} 100 100)" d="M100 12v${i%5===0?8:4}"/>`).join('');
+  $('#focus').classList.toggle('active', !!active);
   $('#focus').innerHTML=`<div class="sectionTitle"><h2>${icon('timer')} Focus timer</h2>${button('timer','settings','Timer settings')}</div>
     <div class="dial">
       <svg viewBox="0 0 200 200" aria-hidden="true">
-        <circle cx="100" cy="100" r="96" stroke="#29383f" stroke-width="4" fill="none"/>
-        <g stroke="#456067" stroke-width="1.5">${marks}</g>
-        <circle transform="rotate(-90 100 100)" id="arc" cx="100" cy="100" r="96" stroke="currentColor" stroke-width="4" fill="none" stroke-linecap="round" pathLength="100" stroke-dasharray="100"/>
+        <circle cx="100" cy="100" r="96" stroke="var(--line)" stroke-width="3" fill="none"/>
+        <g stroke="#445461" stroke-width="1.5">${marks}</g>
+        <circle transform="rotate(-90 100 100)" id="arc" cx="100" cy="100" r="96" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round" pathLength="100" stroke-dasharray="100"/>
       </svg>
       <div class="digits"><b id="clock"></b><span id="clockLabel"></span></div>
     </div>
-    ${task?`<label class="picker"><i style="--dot:${color(task.direction)}"></i><span>${esc(task.title)}</span>${icon('down')}
+    ${task?`<label class="picker"><span>${esc(task.title)}</span>${icon('down')}
       <select id="choose" aria-label="Choose focus task">${taskOptions(choices,selected)}</select></label>`:''}
-    <div class="actions">${!task?'<button data-action="new" class="primary">New task</button>':
-    `<button class="primary" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?'Start focus':active.runningSince?'Pause':'Resume'}</button>
+    <div class="actions">${!task?'<p>Add a task to start a focus session.</p>':
+    `<button class="secondary focusAction" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?'Start focus':active.runningSince?'Pause':'Resume'}</button>
     ${active?button('stop','stop','Finish focus','secondary'):''}`}</div>
     ${active&&task.subtasks.length?`<div class="liveSteps">${task.subtasks.map((s,i)=>`<label><input type="checkbox" data-step="${i}" ${s.completedAt?'checked':''}>${esc(s.title)}</label>`).join('')}</div>`:''}`;
   $('#jump').hidden = !active;
+  $('#jump .jumpTask').textContent = active?.taskTitle || '';
   tick();
 }
 let goal = 25, clockMode = 'countdown', announced = '';
+function syncRowClock() {
+  const timer = $('#rowClock');
+  if (!timer) return;
+  timer.textContent = $('#clock').textContent;
+  timer.setAttribute('aria-label', $('#clockLabel').textContent + ' ' + timer.textContent);
+}
 function tick() {
   const sec = elapsed(state.deck);
   const active = state.deck.activeFocus;
@@ -362,8 +417,9 @@ function tick() {
   $('#clock').textContent = display;
   $('#clock').classList.toggle('long',display.length>5);
   $('#clockLabel').textContent = !active?(countdown?'Focus':'Stopwatch'):!active.runningSince?'Paused':over?'Overtime':'Focusing';
+  syncRowClock();
   $('#arc').style.strokeDashoffset=String(100*Math.min(1,sec/limit));
-  $('#jump').textContent=display+' · Focus';
+  $('#jump strong').textContent = display + ' · ' + $('#clockLabel').textContent;
   if (active && countdown && sec>=limit && announced!==active.initiatedAt) {
     announced = active.initiatedAt;
     toast('Focus goal reached. Finish your session or keep going.');
@@ -373,8 +429,9 @@ function renderActivity() {
   const week=Array.from({length:7},(_,i)=>dateAt(i-6));
   const data=week.map(d=>focusedSeconds(state.deck,dayKey(d)));
   const max=Math.max(1,...data);
-  $('#activityChart').innerHTML=`<div class="stats"><strong>${duration(data[6])}</strong><span>focused today</span></div>
-    <div class="chart">${week.map((d,i)=>`<div class="bar" title="${fmt(d,{weekday:'short',day:'numeric',month:'short'})} · ${duration(data[i])}">
+  $('#planFocused').textContent = duration(data[6]);
+  $('#activityChart').innerHTML=`<div class="stats"><strong class="${data[6]?'':'zero'}">${duration(data[6])}</strong><span>focused today</span></div>
+    <div class="chart">${week.map((d,i)=>`<div class="bar ${data[i]?'':'zero'}" title="${fmt(d,{weekday:'short',day:'numeric',month:'short'})} · ${duration(data[i])}">
       <div><b style="height:${data[i]/max*100}%"></b></div>${fmt(d,{weekday:'short'})}</div>`).join('')}</div>`;
 }
 function render() {
@@ -400,19 +457,23 @@ function dialog(title,body,save,onSubmit,extra='') {
   return form;
 }
 
-function finish(next='') {
+function finish(next='', fromSuggestion=false) {
   const active=state.deck.activeFocus;
   if(!active) return;
   const others=openTasks().filter(t=>t.id!==active.taskID);
   dialog('Finish focus',`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
     <label>Outcome<textarea name="note" placeholder="What did you get done?" rows="3"></textarea></label>
     <label class="inline"><input type="checkbox" name="complete">Complete this task</label>
-    <label>Up next<select name="next">${option('','Stop focusing',next)}${taskOptions(others,next)}</select></label>`,'Finish',data=>change((deck,copy)=>{
-    const now=new Date();
-    focusStop(deck,now,data.get('note'));
-    if(data.has('complete')) complete(deck,copy,active.taskID);
-    if(data.get('next')) focusStart(deck,data.get('next'),now);
-  }));
+    <label>Up next<select name="next">${option('','Stop focusing',next)}${taskOptions(others,next)}</select></label>`,'Finish',data=>{
+    const success = change((deck,copy)=>{
+      const now=new Date();
+      focusStop(deck,now,data.get('note'));
+      if(data.has('complete')) complete(deck,copy,active.taskID);
+      if(data.get('next')) focusStart(deck,data.get('next'),now);
+    });
+    if (success && fromSuggestion && data.get('next')) clearSlots();
+    return success;
+  });
 }
 function timerSettings() {
   const form=dialog('Timer settings',`<label>Timer mode<select name="mode">
@@ -520,6 +581,7 @@ function filterEditor() {
     }
     priorityFilter = next.priority;
     dateFilter = next.date;
+    if (priorityFilter === 'all' && dateFilter === 'all') slotMinutes = null;
     renderList();
     if (next.name) toast('View saved.');
     return true;
@@ -532,9 +594,10 @@ function filterEditor() {
       const item = views[Number(control.dataset.recall)];
       ({view, direction, sort, priority:priorityFilter, date:dateFilter} = item);
       $('#query').value = item.query;
+      slotMinutes = null;
       modal.close();
       render();
-      window.scrollTo(0,0);
+      resetScroll();
     };
   }
   for (const control of form.querySelectorAll('[data-remove]')) {
@@ -568,7 +631,7 @@ document.addEventListener('click',e=>{
     case 'menu': drawer($('#shade').hidden);break;
     case 'filters': filterEditor();break;
     case 'planner': planner();break;
-    case 'clearFilters': priorityFilter = dateFilter = 'all';renderList();break;
+    case 'clearFilters': priorityFilter = dateFilter = 'all';slotMinutes = null;renderList();break;
     case 'nav': navigate(el.dataset.view);break;
     case 'direction': navigate('all',el.dataset.name);break;
     case 'new': editor();break;
@@ -583,13 +646,18 @@ document.addEventListener('click',e=>{
       }
       break;
     case 'budget': budgetEditor();break;
-    case 'play':
-      if(id && state.deck.activeFocus && state.deck.activeFocus.taskID!==id) finish(id);
-      else change(deck=>focusStart(deck,id||selected));
+    case 'play': {
+      const fromSuggestion = el.classList.contains('slotMatch');
+      if(id && state.deck.activeFocus && state.deck.activeFocus.taskID!==id) finish(id, fromSuggestion);
+      else if (change(deck=>focusStart(deck,id||selected)) && fromSuggestion) clearSlots();
       break;
+    }
     case 'pause': change(deck=>focusPause(deck));break;
     case 'stop': finish();break;
-    case 'jump': $('#focus').scrollIntoView({block:'center'});break;
+    case 'jump':
+      $('#focus .focusAction')?.focus({preventScroll:true});
+      $('#focus').scrollIntoView({block:'center'});
+      break;
     case 'timer': timerSettings();break;
     case 'history': focusHistory();break;
     case 'report': report();break;
@@ -601,12 +669,20 @@ document.addEventListener('click',e=>{
 });
 $('#query').oninput=()=>{renderNav();renderList();};
 $('#sort').onchange=e=>{sort=e.target.value;renderList();};
+$('#slotToggle').onclick = () => showSlots($('#slotOptions').hidden);
+for (const event of ['click', 'focusin']) {
+  document.addEventListener(event, e => {
+    if (!$('#slotOptions').hidden && !$('#slotPicker').contains(e.target)) showSlots(false);
+  });
+}
 $('#slotPicker').onclick = e => {
   const control = e.target.closest('[data-minutes]');
   if (!control) return;
   const minutes = Number(control.dataset.minutes);
   slotMinutes = slotMinutes === minutes ? null : minutes;
+  showSlots(false);
   renderSlots();
+  $('#slotToggle').focus({preventScroll:true});
 };
 $('#focus').onchange=e=>{
   const input=e.target;
@@ -678,10 +754,14 @@ $('#quick').onsubmit = event => {
 };
 document.addEventListener('keydown',e=>{
   if(modal.open||e.isComposing||e.ctrlKey||e.altKey||e.metaKey) return;
+  if (e.key === 'Escape' && !$('#slotOptions').hidden) {
+    showSlots(false);
+    $('#slotToggle').focus({preventScroll:true});
+    return;
+  }
   if (e.key === 'Escape' && slotMinutes && e.target.closest('#slotPicker, #slotResults')) {
-    $('#slotPicker [aria-pressed=true]').focus({preventScroll:true});
-    slotMinutes = null;
-    renderSlots();
+    $('#slotToggle').focus({preventScroll:true});
+    clearSlots();
     return;
   }
   if(e.key==='Escape') drawer(false);

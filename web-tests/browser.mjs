@@ -22,11 +22,88 @@ async function openPlanner(name, width, height) {
   assert.equal(await page.locator('#title').innerText(), 'Today');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(overflow <= 0, `${name} overflows by ${overflow}px`);
+  const firstRow = await page.locator('#list .task').first().boundingBox();
+  assert.ok(firstRow.y < height / 3, `${name} first task starts too low at ${firstRow.y}px`);
+  assert.equal(await page.locator('[data-action=new]:visible').count(), 1);
   if (screens) {
     mkdirSync(screens, { recursive: true });
     await page.screenshot({ path: join(screens, name + '.png'), animations: 'disabled' });
   }
   return page;
+}
+
+async function checkCompactControls(page) {
+  const list = page.locator('#list');
+  const originalTop = (await list.boundingBox()).y;
+  await page.locator('#filters').click();
+  await page.locator('#modal select[name=priority]').selectOption({ label: 'Urgent' });
+  await page.locator('#modal button[type=submit]').click();
+  assert.equal(await page.locator('#listName').innerText(), 'Urgent');
+  assert.equal((await list.boundingBox()).y, originalTop);
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  assert.equal((await list.boundingBox()).y, originalTop);
+
+  const plan = page.locator('#planToggle');
+  const details = page.locator('#planDetails');
+  assert.equal(await plan.getAttribute('aria-expanded'), 'false');
+  assert.equal(await plan.locator('.metric').count(), 3);
+  await plan.click();
+  assert.ok(await details.isVisible());
+  await details.locator('[data-action=budget]').click();
+  assert.equal(await page.locator('#modalTitle').innerText(), 'Daily budget');
+  await page.locator('#modal .icon[data-action=close]').click();
+  await plan.click();
+  assert.ok(!await details.isVisible());
+
+  const slots = page.locator('#slotToggle');
+  const options = page.locator('#slotOptions');
+  const results = page.locator('#slotResults');
+  await slots.click();
+  await options.locator('[data-minutes="30"]').click();
+  assert.ok(await results.isVisible());
+  assert.ok(!await options.isVisible());
+  await slots.click();
+  assert.equal(await options.locator('[aria-pressed=true]').getAttribute('data-minutes'), '30');
+  await slots.press('Escape');
+  assert.ok(!await options.isVisible());
+  assert.ok(await results.isVisible());
+  await slots.press('Escape');
+  assert.ok(!await results.isVisible());
+  await slots.click();
+  await options.locator('[data-minutes="15"]').click();
+  await slots.click();
+  await options.locator('[data-minutes="15"]').click();
+  assert.ok(!await results.isVisible());
+
+  await slots.click();
+  await options.locator('[data-minutes="30"]').click();
+  await page.locator('#query').fill('test');
+  await page.locator('#query').fill('');
+  assert.ok(!await results.isVisible(), 'A previous time slot reappeared after a search');
+}
+
+async function checkMobileTimer(page) {
+  const choose = async minutes => {
+    await page.locator('#slotToggle').click();
+    await page.locator(`#slotOptions [data-minutes="${minutes}"]`).click();
+    await page.locator('#slotResults .slotMatch').first().click();
+  };
+  const results = page.locator('#slotResults');
+  const jump = page.locator('#jump');
+  await choose(15);
+  assert.ok(!await results.isVisible(), 'Time suggestions persisted after starting focus');
+  await page.locator('#quick').scrollIntoViewIfNeeded();
+  const reserved = await page.locator('.workspace').boundingBox();
+  const timer = await jump.boundingBox();
+  assert.ok(timer.y >= reserved.y + reserved.height - 1, 'Timer overlaps the task scrollport');
+  await jump.click();
+  assert.ok(await page.locator('#focus [data-action=pause]').evaluate(el => document.activeElement === el));
+  await choose(30);
+  await page.locator('#modal .icon[data-action=close]').click();
+  assert.ok(await results.isVisible(), 'Cancelling a switch should keep the previous suggestions');
+  await page.locator('#slotResults .slotMatch').first().click();
+  await page.locator('#modal [type=submit]').click();
+  assert.ok(!await results.isVisible(), 'Time suggestions persisted after switching focus');
 }
 
 async function checkTasks(page) {
@@ -66,6 +143,10 @@ async function checkTasks(page) {
   }, initial);
   await pause.click();
   await pause.waitFor({ state: 'hidden' });
+  const rowClock = task.locator('#rowClock');
+  assert.equal(await rowClock.innerText(), await page.locator('#clock').innerText());
+  await page.locator('#query').fill(edited);
+  assert.equal(await rowClock.innerText(), await page.locator('#clock').innerText());
   await page.reload();
   await stop.waitFor();
   assert.ok(!await pause.isVisible(), 'The timer resumed on reload');
@@ -88,8 +169,15 @@ async function checkTasks(page) {
 
 try {
   const desktop = await openPlanner('desktop', 1440, 960);
+  await desktop.setViewportSize({width:1260, height:748});
+  const sidebar = await desktop.locator('#sidebar').evaluate(el => el.scrollHeight - el.clientHeight);
+  assert.ok(sidebar <= 1, 'The sample sidebar needs scrolling to reach Settings');
   const mobile = await openPlanner('mobile', 390, 844);
+  await mobile.setViewportSize({width:360, height:780});
+  await checkCompactControls(mobile);
+  await checkMobileTimer(mobile);
   await mobile.close();
+  await checkCompactControls(desktop);
   await checkTasks(desktop);
   assert.deepEqual(errors, []);
   console.log('TaskDeck layout, task, persistence, focus and sample cleanup checks passed.');

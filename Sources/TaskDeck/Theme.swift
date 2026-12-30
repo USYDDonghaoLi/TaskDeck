@@ -1,26 +1,26 @@
 import SwiftUI
 
 enum DeckTheme {
-    static let void = Color(red: 0.018, green: 0.027, blue: 0.047)
-    static let panel = Color(red: 0.035, green: 0.053, blue: 0.082)
-    static let panelRaised = Color(red: 0.055, green: 0.078, blue: 0.114)
-    static let cyan = Color(red: 0.0, green: 0.94, blue: 0.82)
-    static let lime = Color(red: 0.68, green: 1.0, blue: 0.28)
-    static let violet = Color(red: 0.55, green: 0.42, blue: 1.0)
-    static let warning = Color(red: 1.0, green: 0.55, blue: 0.28)
-    static let text = Color(red: 0.88, green: 0.94, blue: 1.0)
-    static let muted = Color(red: 0.43, green: 0.52, blue: 0.63)
-    static let border = Color.white.opacity(0.08)
+    static let void = Color(red: 0.047, green: 0.063, blue: 0.086)
+    static let panel = Color(red: 0.063, green: 0.082, blue: 0.110)
+    static let panelRaised = Color(red: 0.090, green: 0.118, blue: 0.153)
+    static let cyan = Color(red: 0.302, green: 0.898, blue: 0.812)
+    static let lime = Color(red: 0.416, green: 0.870, blue: 0.608)
+    static let violet = Color(red: 0.606, green: 0.736, blue: 0.910)
+    static let warning = Color(red: 1, green: 0.598, blue: 0.407)
+    static let text = Color(red: 0.941, green: 0.957, blue: 0.980)
+    static let muted = Color(red: 0.627, green: 0.678, blue: 0.741)
+    static let border = Color(red: 0.149, green: 0.192, blue: 0.243)
 }
 
 struct DeckPanel: ViewModifier {
-    var radius: CGFloat = 16
+    var radius: CGFloat = 9
     var padding: CGFloat = 16
 
     func body(content: Content) -> some View {
         content
             .padding(padding)
-            .background(DeckTheme.panel.opacity(0.94))
+            .background(DeckTheme.panel)
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -30,30 +30,8 @@ struct DeckPanel: ViewModifier {
 }
 
 extension View {
-    func deckPanel(radius: CGFloat = 16, padding: CGFloat = 16) -> some View {
+    func deckPanel(radius: CGFloat = 9, padding: CGFloat = 16) -> some View {
         modifier(DeckPanel(radius: radius, padding: padding))
-    }
-}
-
-struct GridBackground: View {
-    var body: some View {
-        GeometryReader { geometry in
-            Canvas { context, size in
-                var path = Path()
-                let step: CGFloat = 28
-                stride(from: CGFloat.zero, through: size.width, by: step).forEach { x in
-                    path.move(to: CGPoint(x: x, y: 0))
-                    path.addLine(to: CGPoint(x: x, y: size.height))
-                }
-                stride(from: CGFloat.zero, through: size.height, by: step).forEach { y in
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: size.width, y: y))
-                }
-                context.stroke(path, with: .color(DeckTheme.cyan.opacity(0.026)), lineWidth: 0.5)
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-        }
-        .allowsHitTesting(false)
     }
 }
 

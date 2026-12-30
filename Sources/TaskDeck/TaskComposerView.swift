@@ -90,7 +90,6 @@ struct TaskComposerView: View {
     var body: some View {
         ZStack {
             DeckTheme.void.ignoresSafeArea()
-            GridBackground().ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -98,7 +97,7 @@ struct TaskComposerView: View {
                 Rectangle()
                     .fill(DeckTheme.border)
                     .frame(height: 1)
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 12)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -120,12 +119,12 @@ struct TaskComposerView: View {
                 actionBar
                     .padding(.top, 18)
             }
-            .padding(26)
+            .padding(22)
         }
         .frame(width: 560, height: min(780, max(400, (NSScreen.main?.visibleFrame.height ?? 860) - 80)))
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
+        .environment(\.locale, language.current.locale)
         .onChange(of: recurrence) { value in
             if value != .none { hasDueDate = true }
             if !value.supportsInterval { recurrenceInterval = 1 }
@@ -140,30 +139,17 @@ struct TaskComposerView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(editingTask == nil ? "INJECT NEW TASK" : "PATCH TASK NODE")
-                    .font(.system(size: 9, weight: .black))
-                    .foregroundStyle(DeckTheme.cyan)
-                    .tracking(1.7)
-                Text(editingTask == nil
-                    ? language.text("创建精准任务", "Create Precise Task")
-                    : language.text("编辑精准任务", "Edit Precise Task"))
-                    .font(.system(size: 21, weight: .black))
-                Text(editingTask == nil
-                    ? language.text("方向决定为什么做，描述明确下一步做什么。", "The direction explains why; the description defines the next action.")
-                    : language.text("任务 ID 与历史记录保持不变。", "The task ID and history remain unchanged."))
-                    .font(.system(size: 10))
-                    .foregroundStyle(DeckTheme.muted)
-            }
+        HStack {
+            Text(editingTask == nil ? language.text("添加任务", "Add task") : language.text("编辑任务", "Edit task"))
+                .font(.system(size: 20, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(DeckTheme.muted)
                     .frame(width: 30, height: 30)
-                    .background(DeckTheme.panelRaised)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(language.text("关闭任务编辑器", "Close task editor"))
@@ -171,53 +157,42 @@ struct TaskComposerView: View {
     }
 
     private var directionSection: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
-                FieldLabel(number: "01", text: language.text("大方向", "Direction"))
+                FieldLabel(text: language.text("方向", "Direction"))
                 Spacer()
-                Label(
-                    language.text("选择已有或创建新方向", "Choose existing or create new"),
-                    systemImage: "arrow.down.circle"
-                )
-                .font(.system(size: 7.5, weight: .bold))
-                .foregroundStyle(DeckTheme.cyan)
+                Text(language.text("选择已有方向或输入新方向", "Choose a direction or enter a new one"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(DeckTheme.muted)
             }
-
             DirectionInputField(direction: $direction, directions: store.directions)
-
-            Text(language.text(
-                "方向用于归类长期目标；点击输入框即可从匹配结果中选择。",
-                "Directions group long-term goals; click the field to choose from matching results."
-            ))
-            .font(.system(size: 8, weight: .medium))
-            .foregroundStyle(DeckTheme.muted)
         }
     }
 
     private var descriptionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            FieldLabel(number: "02", text: language.text("精准任务描述", "Precise Task Description"))
+            FieldLabel(text: language.text("任务名称", "Task name"))
             ZStack(alignment: .topLeading) {
                 if title.isEmpty {
-                    Text(language.text("用动词开头，例如：整理反馈并输出 3 条改版结论", "Start with a verb, e.g. Review feedback and write three decisions"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(DeckTheme.muted.opacity(0.72))
+                    Text(language.text("例如，整理本周的用户反馈", "e.g. Review this week’s feedback"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(DeckTheme.muted)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 12)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .scrollContentBackground(.hidden)
                     .padding(8)
-                    .frame(height: 72)
-                    .accessibilityLabel(language.text("精准任务描述", "Precise task description"))
+                    .frame(height: 58)
+                    .accessibilityLabel(language.text("任务名称", "Task name"))
             }
             .background(DeckTheme.panel)
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(DeckTheme.border))
 
-            TextField(language.text("补充备注（可选）", "Additional notes (optional)"), text: $notes)
+            TextField(language.text("备注（可选）", "Notes (optional)"), text: $notes)
                 .deckTextField()
                 .accessibilityLabel(language.text("任务备注", "Task notes"))
         }
@@ -225,20 +200,25 @@ struct TaskComposerView: View {
 
     private var prioritySection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            FieldLabel(number: "05", text: language.text("优先级", "Priority"))
+            FieldLabel(text: language.text("优先级", "Priority"))
             HStack(spacing: 7) {
                 ForEach(TaskPriority.allCases) { item in
                     Button { priority = item } label: {
                         Label(item.title(in: language.current), systemImage: item.symbol)
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(priority == item ? DeckTheme.void : priorityColor(item))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(priority == item ? priorityColor(item) : DeckTheme.muted)
                             .frame(maxWidth: .infinity)
                             .frame(height: 32)
-                            .background(priority == item ? priorityColor(item) : DeckTheme.panelRaised)
+                            .background(priority == item ? priorityColor(item).opacity(0.10) : DeckTheme.panel)
                             .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(priority == item ? priorityColor(item).opacity(0.7) : DeckTheme.border)
+                            }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(language.text("设置优先级", "Set priority") + " " + item.title(in: language.current))
+                    .accessibilityAddTraits(priority == item ? .isSelected : [])
                     .accessibilityValue(priority == item
                         ? language.text("已选择", "Selected")
                         : language.text("未选择", "Not selected"))
@@ -250,11 +230,11 @@ struct TaskComposerView: View {
     private var subtaskSection: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                FieldLabel(number: "04", text: language.text("子任务", "Subtasks"))
+                FieldLabel(text: language.text("子任务", "Subtasks"))
                 Spacer()
                 if !subtasks.isEmpty {
                     Text("\(subtasks.filter(\.isCompleted).count)/\(subtasks.count)")
-                        .font(.system(size: 8, weight: .black))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(DeckTheme.cyan)
                 }
             }
@@ -265,16 +245,16 @@ struct TaskComposerView: View {
                         subtask.completedAt = subtask.isCompleted ? nil : Date()
                     } label: {
                         Image(systemName: subtask.isCompleted ? "checkmark.square.fill" : "square")
-                            .foregroundStyle(subtask.isCompleted ? DeckTheme.lime : DeckTheme.cyan)
+                            .foregroundStyle(subtask.isCompleted ? DeckTheme.lime : DeckTheme.muted)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(subtask.isCompleted
-                        ? language.text("将子任务恢复为未完成", "Restore subtask as incomplete")
+                        ? language.text("将子任务恢复为未完成", "Mark subtask incomplete")
                         : language.text("完成子任务", "Complete subtask"))
                     .accessibilityValue(subtask.title)
                     TextField(language.text("子任务描述", "Subtask description"), text: $subtask.title)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 12))
                         .strikethrough(subtask.isCompleted)
                     Button {
                         subtasks.removeAll { $0.id == subtask.id }
@@ -293,16 +273,16 @@ struct TaskComposerView: View {
             }
 
             HStack(spacing: 8) {
-                TextField(language.text("添加一个可勾选的步骤", "Add a checkable step"), text: $newSubtaskTitle)
+                TextField(language.text("添加子任务", "Add a subtask"), text: $newSubtaskTitle)
                     .deckTextField()
                     .onSubmit(addSubtaskDraft)
                     .accessibilityLabel(language.text("新子任务", "New subtask"))
                 Button(action: addSubtaskDraft) {
                     Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .black))
-                        .foregroundStyle(DeckTheme.void)
-                        .frame(width: 34, height: 34)
-                        .background(DeckTheme.cyan)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DeckTheme.cyan)
+                        .frame(width: 36, height: 36)
+                        .background(DeckTheme.panelRaised)
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
@@ -314,7 +294,7 @@ struct TaskComposerView: View {
 
     private var durationSection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            FieldLabel(number: "06", text: language.text("预计时间", "Estimated Time"))
+            FieldLabel(text: language.text("预计时间", "Estimated time"))
             DurationInputField(estimatedMinutes: $estimatedMinutes)
         }
     }
@@ -343,7 +323,7 @@ struct TaskComposerView: View {
 
     private var schedulingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FieldLabel(number: "03", text: language.text("计划、截止与重复", "Plan, Deadline & Repeat"))
+            FieldLabel(text: language.text("日程与提醒", "Schedule and reminders"))
 
             HStack {
                 Toggle(language.text("计划日期", "Planned date"), isOn: $hasDueDate)
@@ -391,7 +371,7 @@ struct TaskComposerView: View {
                     "手动推迟计划不会更改截止日期。重复任务的下一次计划会相应移动截止日期。",
                     "Postponing keeps the deadline. A new or skipped occurrence shifts it with the plan."
                 ))
-                .font(.system(size: 9))
+                .font(.system(size: 11))
                 .foregroundStyle(DeckTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -399,9 +379,9 @@ struct TaskComposerView: View {
             if hasDueDate { repeatOptions }
             reminderOptions
         }
-        .font(.system(size: 10, weight: .medium))
+        .font(.system(size: 12))
         .padding(12)
-        .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+        .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var reminderSelection: Binding<ReminderMode> {
@@ -442,16 +422,16 @@ struct TaskComposerView: View {
     @ViewBuilder
     private var reminderOptions: some View {
         Divider()
-        Picker("Reminder", selection: reminderSelection) {
-            Text("Off").tag(ReminderMode.off)
-            if hasDueDate { Text("At plan time").tag(ReminderMode.planned) }
-            Text("Custom date & time").tag(ReminderMode.custom)
+        Picker(language.text("提醒", "Reminder"), selection: reminderSelection) {
+            Text(language.text("关闭", "Off")).tag(ReminderMode.off)
+            if hasDueDate { Text(language.text("按计划时间", "At plan time")).tag(ReminderMode.planned) }
+            Text(language.text("自定义时间", "Custom date & time")).tag(ReminderMode.custom)
         }
         .pickerStyle(.segmented)
 
         if reminderMode == .custom, let input = Binding($customReminder) {
             HStack {
-                DatePicker("Reminder date", selection: input.day, displayedComponents: .date)
+                DatePicker(language.text("提醒日期", "Reminder date"), selection: input.day, displayedComponents: .date)
                     .datePickerStyle(.field)
                     .environment(\.calendar, reminderCalendar)
                     .environment(\.timeZone, reminderCalendar.timeZone)
@@ -459,40 +439,41 @@ struct TaskComposerView: View {
                     .textFieldStyle(.roundedBorder)
                     .monospacedDigit()
                     .frame(width: 90)
-                    .accessibilityLabel("Reminder time")
-                    .accessibilityHint("Use 24-hour time, for example 14:30:00.")
-                Text("24-hour example 14:30:00")
+                    .accessibilityLabel(language.text("提醒时间", "Reminder time"))
+                    .accessibilityHint(language.text("请用 24 小时制，如 14:30:00。", "Use 24-hour time, for example 14:30:00."))
+                Text(language.text("24 小时制，如 14:30:00", "24-hour example 14:30:00"))
+                    .font(.system(size: 11))
                     .foregroundStyle(DeckTheme.muted)
             }
             Text(recurrence == .none
-                 ? "Changing or removing the plan keeps this reminder."
-                 : "Changing the plan keeps this reminder. Repeating or skipping shifts it with the next plan.")
+                 ? language.text("更改或取消计划后，提醒时间保持不变。", "Changing or removing the plan keeps this reminder.")
+                 : language.text("更改计划后，提醒时间保持不变。重复或跳过时，提醒会随下次计划移动。", "Changing the plan keeps this reminder. Repeating or skipping shifts it with the next plan."))
                 .foregroundStyle(DeckTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
 
         if !validReminder {
             let issue = reminderTime == nil
-                ? "Enter a valid local time in HH:mm:ss format."
-                : "Choose a reminder between 1583 and 9999 UTC."
+                ? language.text("请按 HH:mm:ss 输入有效的本地时间。", "Enter a valid local time in HH:mm:ss format.")
+                : language.text("提醒时间的 UTC 年份须在 1583 到 9999 之间。", "Choose a reminder between 1583 and 9999 UTC.")
             Label(issue, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(DeckTheme.warning)
         } else if let date = reminderTime {
             let preview = TaskReminderLabel.timestamp(date, calendar: reminderCalendar)
             if editingTask?.isCompleted == true {
-                Label("\(preview) · Notifications pause while completed.", systemImage: "bell.slash")
+                Label(preview + language.text(" · 任务完成后暂停通知。", " · Notifications pause while completed."), systemImage: "bell.slash")
                     .foregroundStyle(DeckTheme.muted)
             } else {
                 ReminderStatus(trigger: TaskReminderLabel.triggerDate(date)) { passed in
                     if passed {
-                        Label("\(preview) · Past time. Saving will not send a notification.", systemImage: "bell.slash")
+                        Label(preview + language.text(" · 提醒时间已过，保存后不会发送通知。", " · Past time. Saving will not send a notification."), systemImage: "bell.slash")
                             .foregroundStyle(DeckTheme.warning)
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("\(preview) · \(reminderCalendar.timeZone.identifier)", systemImage: "bell.fill")
                                 .foregroundStyle(DeckTheme.cyan)
                             if notifications.authorizationStatus == .denied {
-                                Text("Notifications are disabled. Enable TaskDeck in System Settings → Notifications.")
+                                Text(language.text("通知已关闭。请在“系统设置 → 通知”中允许 TaskDeck 发送通知。", "Notifications are disabled. Enable TaskDeck in System Settings → Notifications."))
                                     .foregroundStyle(DeckTheme.warning)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -532,37 +513,37 @@ struct TaskComposerView: View {
                 ? language.text("保留计划时刻。短月没有对应日期时使用月底。", "Keeps the planned time. Shorter months use the last available day.")
                 : language.text("保留计划时刻。", "Keeps the planned time of day.")
             Text("\(cadence) · \(hint)")
-                .font(.system(size: 9))
+                .font(.system(size: 11))
                 .foregroundStyle(DeckTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var actionBar: some View {
-        HStack(spacing: 10) {
-            Button(language.text("取消", "Cancel")) { dismiss() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .bold))
+        let saveLabel = editingTask == nil ? language.text("添加任务", "Add task") : language.text("保存修改", "Save changes")
+        return HStack(spacing: 10) {
+            Text(language.text("⌘ ↩ 保存", "⌘ ↩ Save"))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(DeckTheme.muted)
-                .frame(maxWidth: .infinity)
-                .frame(height: 42)
-                .background(DeckTheme.panelRaised)
-                .clipShape(RoundedRectangle(cornerRadius: 9))
-                .keyboardShortcut(.cancelAction)
+            Spacer()
+            Button { dismiss() } label: {
+                Text(language.text("取消", "Cancel"))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(DeckTheme.text)
+                    .frame(minWidth: 72, minHeight: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
 
             Button(action: saveTask) {
-                Label(
-                    editingTask == nil
-                        ? language.text("写入任务队列", "Add to Task Queue")
-                        : language.text("保存任务修改", "Save Changes"),
-                    systemImage: editingTask == nil ? "arrow.down.to.line" : "checkmark"
-                )
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(DeckTheme.void)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 42)
-                    .background(canSave ? DeckTheme.cyan : DeckTheme.muted)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                Label(saveLabel, systemImage: editingTask == nil ? "plus" : "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(canSave ? DeckTheme.void : DeckTheme.muted)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 110, minHeight: 34)
+                    .background(canSave ? DeckTheme.cyan : DeckTheme.panelRaised)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
             .disabled(!canSave)
@@ -576,8 +557,8 @@ struct TaskComposerView: View {
 
     private func priorityColor(_ item: TaskPriority) -> Color {
         switch item {
-        case .normal: return DeckTheme.cyan
-        case .important: return DeckTheme.violet
+        case .normal: return DeckTheme.text
+        case .important: return DeckTheme.cyan
         case .urgent: return DeckTheme.warning
         }
     }
@@ -666,8 +647,8 @@ struct TaskSaveFailureNotice: View {
 
     var body: some View {
         let message = "Task not saved. Your input is still here. Please try again."
-        Label(language.text(store.persistenceError ?? message, message), systemImage: "exclamationmark.triangle.fill")
-            .font(.system(size: 10, weight: .medium))
+        Label(language.text(store.persistenceError ?? "未保存任务。输入内容已保留，请重试。", message), systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 12))
             .foregroundStyle(DeckTheme.warning)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -685,7 +666,7 @@ struct DirectionInputField: View {
     var body: some View {
         HStack(spacing: compact ? 7 : 9) {
             Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: compact ? 9 : 11, weight: .bold))
+                .font(.system(size: compact ? 11 : 13, weight: .medium))
                 .foregroundStyle(DeckTheme.cyan)
 
             TextField(
@@ -693,13 +674,13 @@ struct DirectionInputField: View {
                 text: $direction
             )
             .textFieldStyle(.plain)
-            .font(.system(size: compact ? 10 : 12, weight: .medium))
+            .font(.system(size: compact ? 12 : 13, weight: .medium))
             .focused($isFocused)
             .onSubmit {
                 direction = trimmedDirection
                 showingSuggestions = false
             }
-            .accessibilityLabel(language.text("大方向", "Direction"))
+            .accessibilityLabel(language.text("方向", "Direction"))
             .accessibilityHint(language.text(
                 "输入时会显示匹配的已有方向，也可以创建新方向",
                 "Typing shows matching existing directions and also allows a new direction"
@@ -723,7 +704,7 @@ struct DirectionInputField: View {
                 if showingSuggestions { isFocused = true }
             } label: {
                 Image(systemName: showingSuggestions ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8, weight: .black))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DeckTheme.cyan)
                     .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
                     .background(DeckTheme.cyan.opacity(0.09))
@@ -733,7 +714,7 @@ struct DirectionInputField: View {
             .accessibilityLabel(language.text("显示匹配方向", "Show matching directions"))
         }
         .padding(.horizontal, compact ? 10 : 12)
-        .frame(height: compact ? 34 : 42)
+        .frame(height: compact ? 34 : 36)
         .background(compact ? DeckTheme.panelRaised : DeckTheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: compact ? 7 : 9))
         .overlay(
@@ -754,25 +735,19 @@ struct DirectionInputField: View {
     private var directionSuggestions: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("TASKDECK // DIRECTION")
-                        .font(.system(size: 7, weight: .black))
-                        .tracking(0.9)
-                        .foregroundStyle(DeckTheme.cyan)
-                    Text(language.text("匹配方向", "Matching Directions"))
-                        .font(.system(size: 12, weight: .black))
-                }
+                Text(language.text("匹配方向", "Matching directions"))
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text("\(matchingDirections.count)")
-                    .font(.system(size: 9, weight: .black))
+                    .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(DeckTheme.muted)
             }
 
             if matchingDirections.isEmpty {
                 Text(trimmedDirection.isEmpty
-                    ? language.text("暂无已有方向，直接输入即可创建。", "No existing direction yet. Type to create one.")
+                    ? language.text("输入名称即可新建方向。", "Type a name to create a direction.")
                     : language.text("没有匹配的已有方向。", "No existing direction matches."))
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 11))
                     .foregroundStyle(DeckTheme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8)
@@ -795,7 +770,7 @@ struct DirectionInputField: View {
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .black))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(DeckTheme.void)
                             .frame(width: 24, height: 24)
                             .background(DeckTheme.cyan)
@@ -805,7 +780,7 @@ struct DirectionInputField: View {
                             "Create new direction “%@”",
                             trimmedDirection
                         ))
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         Spacer()
                     }
@@ -823,7 +798,6 @@ struct DirectionInputField: View {
         .frame(width: compact ? 292 : 360)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
     }
 
@@ -835,17 +809,17 @@ struct DirectionInputField: View {
                 Image(systemName: item.caseInsensitiveCompare(trimmedDirection) == .orderedSame
                     ? "checkmark.circle.fill"
                     : "folder")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DeckTheme.cyan)
                     .frame(width: 24, height: 24)
                     .background(DeckTheme.cyan.opacity(0.09))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 Text(item)
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                 Spacer()
                 Image(systemName: "arrow.turn.down.left")
-                    .font(.system(size: 7, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DeckTheme.muted)
             }
             .padding(.horizontal, 8)
@@ -927,8 +901,7 @@ struct DurationInputField: View {
             HStack(spacing: 8) {
                 TextField(language.text("输入时长", "Enter duration"), value: amount, format: .number)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 11, weight: .bold))
-                    .monospacedDigit()
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .padding(.horizontal, 11)
                     .frame(height: 34)
                     .background(DeckTheme.panel)
@@ -948,10 +921,10 @@ struct DurationInputField: View {
 
             if showsHint {
                 Text(language.text(
-                    "填写数字并选择分钟或小时；最长 60 小时。",
-                    "Enter a number in minutes or hours; maximum 60 hours."
+                    "最长 60 小时。",
+                    "Up to 60 hours."
                 ))
-                    .font(.system(size: 8, weight: .medium))
+                    .font(.system(size: 11))
                     .foregroundStyle(DeckTheme.muted)
             }
         }
@@ -989,16 +962,13 @@ struct DurationInputField: View {
 }
 
 private struct FieldLabel: View {
-    let number: String
     let text: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(number).foregroundStyle(DeckTheme.cyan)
-            Text(text.uppercased()).foregroundStyle(DeckTheme.muted)
-        }
-        .font(.system(size: 8, weight: .black))
-        .tracking(1.1)
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(DeckTheme.text)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -1006,9 +976,9 @@ private extension View {
     func deckTextField() -> some View {
         self
             .textFieldStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 13)
-            .frame(height: 40)
+            .font(.system(size: 13))
+            .padding(.horizontal, 12)
+            .frame(height: 36)
             .background(DeckTheme.panel)
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(DeckTheme.border))

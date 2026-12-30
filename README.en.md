@@ -8,7 +8,13 @@ English | [简体中文](README.md)
 
 TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13+ and the system zip utility, run `node scripts/build_web.mjs` in the repository root and open `outputs/web/index.html`. Try the sample tasks, focus timer and reports. **Remove sample data** keeps the tasks you created.
 
-Web data stays in the current browser. Transfer JSON backups manually through **Import & export**. Imports replace the workspace. Reminders require an open page.
+The web interface is in English. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
+
+## The 3.1.0 workspace
+
+Both clients use a dark workspace with fine separators and monospaced timers. **Today** shows the completion count, planned time and remaining budget in one line. Click the summary for details. Start focus with the play button. The active row stays highlighted and shows a `+` when a countdown runs over.
+
+Upgrading reuses the local Mac database and the web workspace in the same browser at the same site. No reimport is needed. Data does not sync automatically. Pause the timer and back up both workspaces before moving data. Confirming an import replaces the destination workspace.
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
@@ -28,23 +34,23 @@ Mac uses authorized system notifications. Keep the web page open to see reminder
 
 ## Correct your focus history
 
-Open focus history in the report area. Filter by period or search a task, direction or note. Add missed time to an existing task, correct a range or edit a note. A note edit preserves the recorded seconds. Changing the timestamps recomputes the duration. Edits apply to the whole record even when reports split it across midnight.
+Open **Activity report → Focus history** on Mac or **Reports → Focus history** on the web. Filter by period or search a task, direction or note. Add missed time to an existing task, correct a range or edit a note. A note edit preserves the recorded seconds. Changing the timestamps recomputes the duration. Edits apply to the whole record even when reports split it across midnight.
 
 Sessions may touch but cannot overlap. Manual time must be in the past and clear of an active or paused timer. Deletion requires confirmation. Undo the latest manual change in the current workspace before importing or restoring a backup.
 
 ## Plan around a deadline
 
-The plan controls daily capacity and reminders set to the plan time. An independent deadline stays put when you reschedule a task or move it into the Inbox. Cards flag late plans and past deadlines.
+The plan controls daily capacity and reminders set to the plan time. An independent deadline stays put when you reschedule a task or move it into the Inbox. Task rows flag late plans and past deadlines.
 
 Repeat every 1–99 days, weeks or months, or on weekdays. Count from the planned day or from completion. **Skip once** advances the plan and deadline without recording a completion.
 
-Use the bookmark beside Mac search or **Filters** on the web to save your list, direction, search and filters. Relative dates update each day. Views stay on the current device. Keep the latest JSON backup before downgrading.
+On Mac, choose **Priority** and **Date** beside search, then use the bookmark to save the list, direction, search and filters. On the web, open **Filters** to apply or save a view. Relative dates update each day. Views stay on the current device. Keep the latest JSON backup before downgrading.
 
 ## Capture a task and fill a gap
 
-Type `Draft @tomorrow/14:30 30m #Design !1` in the Mac menu bar or below the web task list. Check the preview and press Return to schedule an urgent 30-minute Design task for 2:30 PM tomorrow. Turn off parsing to keep the whole line. On Mac, you can enable the global shortcut `⌃⌥⌘N` in Settings.
+Type `Draft @tomorrow/14:30 30m #Design !1` in the Mac menu bar or below the web task list. Check the preview and press Return to schedule an urgent 30-minute Design task for 2:30 PM tomorrow. Turn off parsing to keep the whole line. On Mac, enable **Global Quick Capture** (`⌃⌥⌘N`) under **Settings → Task editing**.
 
-Choose 15, 30 or 60 minutes in Today or a direction. Suggestions subtract recorded focus from the current estimate and rank urgent tasks first. Starting focus keeps the task's scheduled date. See the [syntax and matching rules](docs/WEB.md#quick-entry).
+Clear the search field and open **Time available** on Mac or **Available time** on the web in Today or a direction. Choose 15, 30 or 60 minutes to see up to three suggestions that fit your priority and date filters. Suggestions subtract recorded focus from the current estimate. Select the same duration to hide them. Starting focus keeps the scheduled date. See the [syntax and matching rules](docs/WEB.md#quick-entry).
 
 ## Review your estimates
 
@@ -54,7 +60,7 @@ Older tasks use the estimate available at upgrade or import. Each new occurrence
 
 ## Install on your Mac after forking
 
-You need an Apple Silicon Mac and the full Xcode app with Swift 6. The main app supports macOS 13+, while desktop widgets require macOS 14+. The current local packaging script builds for Apple Silicon only. Complete Xcode's license and component setup before your first build.
+Local packaging requires an Apple Silicon Mac, Swift 6 and a macOS SDK. Xcode Command Line Tools are sufficient. The app supports macOS 13 or later. Desktop widgets require macOS 14 or later. Install the full Xcode app for the team-signed project build.
 
 1. Open the [TaskDeck repository](https://github.com/USYDDonghaoLi/TaskDeck) and click **Fork** in the upper-right corner to copy it to your GitHub account.
 2. In Terminal, clone your fork and build a local test bundle (replace `YOUR_GITHUB_USERNAME` with your GitHub username):
@@ -68,7 +74,7 @@ You need an Apple Silicon Mac and the full Xcode app with Swift 6. The main app 
 3. When the build finishes, use Finder to move `outputs/TaskDeck.app` into Applications. If you already have TaskDeck installed, export a JSON backup from Settings, quit the app, and choose Replace. Avoid keeping multiple app copies with the same name. Replacing the app does not delete the task database in your user data folder.
 4. On first launch, if macOS shows a security warning, confirm that you trust the code in your fork, then right-click the app and choose Open. If macOS asks for access to TaskDeck's shared data folder, allow it so the app can read tasks and focus history.
 
-The script creates an **ad-hoc signed bundle for local testing only**; a paid Apple Developer membership is not needed for this step, but the desktop widget may not appear in the widget gallery. For a reliably available widget, configure the same Development Team for both targets as described under Build below. To distribute the app to others, use the proper signing and notarization workflow rather than sharing this test build. Forking does not itself grant redistribution or commercial-use rights; see Public Repository below.
+The script creates an **ad-hoc signed bundle for local testing only**. No paid developer account is needed. Launch the app, right-click the desktop, choose Edit Widgets and search for TaskDeck. Click a task title in a medium or large widget to open it in the app. Distribution requires appropriate signing and notarization. Forking does not grant redistribution or commercial-use rights. See Public Repository below.
 
 TaskDeck is a local-first, hacker-inspired native macOS app for task execution and focus tracking. Built with SwiftUI, it brings long-term directions, precise next actions, time estimates, focus sessions, and review reports into one workspace.
 
@@ -84,9 +90,9 @@ This repository is public to document TaskDeck's design, implementation, and ong
 
 ### Daily planning
 
-- Open Inbox with `⌘4` to review menu bar captures and other unscheduled tasks. Select Today on a task card to schedule it.
+- Open Inbox with `⌘4` to review menu bar captures and other unscheduled tasks. Click the calendar-plus button to add a task to today’s plan.
 - Today counts scheduled work only. Older open tasks appear in Overdue. Tomorrow and Next 7 Days show pending work, with the seven-day window starting today.
-- Use Budget on the plan card or Settings → Task Editing to adjust the local eight-hour default in 15-minute steps. When over budget, choose a task under Move to tomorrow to reschedule it for 09:00.
+- Expand the Today summary and select **Budget**, or open **Settings → Task editing**. Adjust the eight-hour default in 15-minute steps. If over budget, use **Move to tomorrow** to reschedule a task for 09:00.
 - Completed tasks keep their planned time for the day. Focused includes time spent today on all tasks, including the running timer. Reports use the actual completion date and show cumulative time per completed task.
 
 See the [product research and roadmap](docs/PRODUCT_ROADMAP.md) in Chinese.
@@ -96,7 +102,7 @@ See the [product research and roadmap](docs/PRODUCT_ROADMAP.md) in Chinese.
 - Create tasks with a direction, a precise action, and an estimated duration
 - Match existing directions from a searchable dropdown when creating or editing a task, or create a new direction inline
 - Split work into individually checkable subtasks; recurring tasks receive a fresh incomplete copy
-- Use the visible pencil on a task card to edit its name, estimate, priority, notes, and schedule
+- Use the pencil on a task row to edit its name, estimate, priority, notes and schedule
 - Repeat tasks daily, on weekdays, weekly, or monthly
 - Postpone a task by one hour, until tomorrow, or until next Monday
 - Receive reminders through macOS notifications
@@ -111,25 +117,25 @@ See the [product research and roadmap](docs/PRODUCT_ROADMAP.md) in Chinese.
 - Copy a Markdown report or export a polished one-page PDF report
 - Use a compact always-on-top task board across macOS Spaces
 - Add native WidgetKit desktop widgets: small for today's progress, medium for the top three tasks, and large for direction, task, and estimate
-- Complete tasks directly in a widget with App Intents and deep-link to the matching task in the app
-- Share tasks, focus history, and the Widget through one local SQLite database
+- Open a task from its widget title. The Xcode build also supports direct completion through App Intents with team signing and a configured App Group
+- Keep tasks and focus history in SQLite. The local test widget has read-only access to a small display file
 - Create a backup before every change and retain the latest 30 recoverable databases
 - Move tasks to Trash first, with immediate undo, later restoration, and explicit permanent deletion
 - Browse automatic backups, check integrity, and safely restore task and focus data in Settings
 - Search task names, directions, notes, and subtasks globally, then combine priority and date filters
 - Add tasks from the macOS menu bar without opening the main window first
-- Use `⌘N` for new task, `⌘F` for search, `⌘⌥F` to clear filters, `⌘1/2/3/4` to switch task flows, `⌘⇧D` for the desktop board, `⌘⌥K` for the focus switcher, and `⌘⌥J` for the recent task
+- Press `⌘N` to add, `⌘↩` to save, `⌘F` to search and `⌥⌘F` to clear search and filters. Use `⌘1/2/3/4` for Today, All Tasks, Completed and Inbox respectively
 - See bilingual onboarding only on an empty first installation; users with existing tasks are never interrupted
 - Navigate task, subtask, focus, report, filter, composer, sidebar, and desktop-board controls with descriptive VoiceOver labels
 - Run the native XCTest target against isolated temporary databases for core safety and compatibility coverage
-- Import or export a complete JSON archive from the Settings window
+- Import or export a complete JSON archive under **Settings → Data and backups**
 - Switch between Simplified Chinese and English in Settings, with the preference remembered locally
 - Support Hardened Runtime, Universal binaries, Developer ID, Apple notarization, and a public DMG release pipeline
 - Audit every release for bundled task data, JSON, certificates, email addresses, and local build paths
 
 ## Privacy and Data
 
-TaskDeck does not upload task content. Starting in 1.5, tasks, focus history, and the active timer live in a single SQLite database inside the App Group. The app and Widget use transactional access to that database:
+TaskDeck does not upload task content. Since 1.5, tasks, focus history and the active timer live in one SQLite database inside the App Group. Team-signed widgets use this App Group. The local package writes `~/Library/Application Support/TaskDeck/Widget/Today.json` with the language, dates, counts and display fields of up to six open tasks for each of today and tomorrow. See [Privacy](PRIVACY.md).
 
 ```text
 ~/Library/Group Containers/group.local.taskdeck.shared/TaskDeck/
@@ -169,7 +175,7 @@ You can also select `Product → Test` (`⌘U`) in Xcode. The same XCTest suite 
 
 The app bundle is written to `outputs/TaskDeck.app`; the distributable archive is written to `outputs/TaskDeck-macOS.zip`.
 
-`scripts/package_app.sh` creates an ad-hoc signed bundle for local testing. macOS requires an Apple Development or distribution signature before a Widget extension is reliably exposed in the system widget gallery. For a fully signed Widget build:
+The local packaging script checks the widget entry point. Gallery previews use sample tasks. Once added, the widget shows local tasks. The running app updates the display file when tasks or dates change. If the app stays closed past both days, the widget displays `Tasks unavailable`. Relaunch TaskDeck to refresh it. macOS controls refresh timing. To build a widget with direct completion, follow these steps.
 
 1. Install the full Xcode app and open `TaskDeck.xcodeproj`.
 2. Select the same Development Team for the TaskDeck and TaskDeckWidget targets under Signing & Capabilities.
@@ -194,14 +200,14 @@ If a local test archive is in a synced folder, copy the ZIP to an unsynced local
 
 1. Unzip `TaskDeck-macOS.zip` and move `TaskDeck.app` into Applications.
 2. On first launch, if macOS displays a security confirmation, right-click the app and choose Open.
-3. Add a precise task and use its play button to start focusing.
-4. Use End Focus in the HUD to stop only, complete the task, or switch next, and optionally record an outcome.
+3. Choose **Add task** (`⌘N`), enter the task name and press `⌘↩` to save. Use the play button to start focusing.
+4. Choose **Finish focus** in the overlay to stop, complete the task or switch to the next one. You can add a note before finishing.
 5. Press `⌘⌥K` for the searchable, direction-grouped switcher or `⌘⌥J` to return to a recent task.
-6. Use the pencil on a task card to change its name, estimated duration, or priority.
-7. Open Settings to change language and set the top focus HUD to Always Show, Show on Hover, or Hidden. Hover mode leaves a small handle at the top edge and expands the full controls when the pointer enters it.
+6. Use the pencil on a task row to change its name, estimated duration or priority.
+7. Open **Settings** (`⌘,`) at the bottom of the sidebar to change language. Under **Focus settings**, choose how the focus overlay appears. Hover mode leaves a small handle at the top edge that expands when the pointer enters.
 8. Settings also contains Pomodoro and idle-detection options, Trash, backup restore, JSON import/export, and the data-folder shortcut.
-9. Review daily, weekly, or monthly results and export a PDF from the report panel.
-10. Open the desktop board for an always-on-top compact view.
+9. Use **Activity report** to review daily, weekly or monthly results, copy Markdown or export a PDF.
+10. Open **Desktop board** (`⇧⌘D`) for an always-on-top compact view.
 11. Right-click the desktop, choose Edit Widgets, search for TaskDeck, and pick a small, medium, or large widget.
 
 ## Project Layout
@@ -217,6 +223,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 3.0.0 (Build 26).
+The current version is TaskDeck 3.1.0 (Build 30).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

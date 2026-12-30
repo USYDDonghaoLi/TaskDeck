@@ -28,9 +28,8 @@ enum TaskDeckShared {
             return container
         }
 
-        // Ad-hoc personal builds don't have a provisioning profile. The main
-        // application can still use this conventional path; a system Widget
-        // requires a provisioned App Group and Apple Development signature.
+        // Only the main app falls back to this path. The local widget reads
+        // its display file, and the Xcode widget requires a shared container.
         return fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Group Containers", isDirectory: true)
             .appendingPathComponent(appGroupIdentifier, isDirectory: true)

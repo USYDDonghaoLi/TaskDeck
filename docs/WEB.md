@@ -1,6 +1,6 @@
 # TaskDeck Web
 
-The browser edition is a working trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.1.0 (Build 30) is an English-language trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
 
 ## Try it locally
 
@@ -14,10 +14,10 @@ Open `outputs/web/index.html` in a modern browser. For a stable storage origin, 
 
 The first visit includes sample tasks and sample activity. Select **Remove sample data** in the sidebar or **Sample data** on a phone. This also removes edits and time recorded against the examples. Tasks you add separately survive. JSON backups omit sample tasks and their history.
 
-- Press **N** to create a task, **/** to search or click a task title to edit it. The Inbox holds unscheduled work. The seven-day view starts today.
-- Adjust the daily budget with the pencil on Today. Over budget, select which open tasks to move to tomorrow at 9 AM. Completed work retains its estimate.
-- Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
-- Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
+- With the page focused and the cursor outside an input, press `N` to add a task or `/` to search. Click a task title to edit it. The Inbox holds unscheduled work. The seven-day view starts today.
+- **Today** shows completions, planned time and time left or over budget in one line. Expand it for the daily budget and actual focus. Use the pencil to edit the budget. If over budget, choose which open tasks to move to tomorrow at 9 AM. Completed work retains its estimate.
+- Start a timer from a task row. The highlighted row mirrors the timer and shows a `+` for overtime. Choose a fixed goal, a task estimate or a stopwatch under **Settings → Timer settings**. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
+- Open **Reports** in the sidebar to review focus by task, completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
 ### Planner
 
@@ -40,7 +40,7 @@ Backups still use version 5. The optional `reminderAt` stores a UTC instant to t
 
 ### Focus history
 
-Open **History** in Activity or **Focus history** in Reports to see full records. On Mac use the history control in the report panel. Search by task, direction or note. Filters include records that touch the selected period. The history week starts on Monday. Mac weekly reports follow the system calendar. Report totals use only the portion of a record inside the report period.
+Open **History** in Activity or **Focus history** in Reports to see full records. On Mac, use **Activity report → Focus history**. Search by task, direction or note. Filters include records that touch the selected period. The history week starts on Monday. Mac weekly reports follow the system calendar. Report totals use only the portion of a record inside the report period.
 
 - **Add record** attaches past work to a task outside Trash, including completed work. Select a task and enter the actual local start and end. The web editor suggests the most recent free 25-minute gap. Sample history is excluded from exports.
 - **Edit** opens the original record. A note-only edit preserves the exact duration, including a measured zero. Turn on the time control to change a range. Changing timestamps recalculates elapsed seconds, including across midnight and daylight saving changes.
@@ -53,7 +53,7 @@ Set **Deadline** with or without a plan. This is a local calendar day, so it sur
 
 Choose daily, weekly or monthly with an interval from 1 to 99, or weekdays. The default advances from the original plan to the first future occurrence. Repeating from completion uses the local completion day and preserves the planned time. Months without the target day use their last day. **Skip once** moves the existing task along the planned cadence, even for completion-based repeats. End an active or paused timer first. A successor or skip moves the deadline by the calendar-day change in the plan. Manual edits and budget deferrals leave the deadline alone.
 
-**Filters** applies priority and date together. **Past plan time** includes open tasks scheduled earlier today. **Past deadline** compares whole days. Enter an optional name to save the list, direction, search, filters and web sort order. A search spans all non-deleted tasks. Reopening a view recomputes relative dates. Removing a view leaves tasks intact. On Mac use the bookmark beside the date filter. Views belong to local preferences and stay out of backups.
+**Filters** applies priority and date together. **Past plan time** includes open tasks scheduled earlier today. **Past deadline** compares whole days. Enter an optional name to save the list, direction, search, filters and web sort order. A search spans all non-deleted tasks. Reopening a view recomputes relative dates. Removing a view leaves tasks intact. On Mac use the bookmark in the search toolbar. Views belong to local preferences and stay out of backups.
 
 JSON version 5 adds optional `deadlineDay`, `recurrenceInterval` and `recurrenceFromCompletion`. The defaults are no deadline, one unit and planned-day recurrence. Keep the new backup if you need to use an older client that may discard unknown fields on re-export.
 
@@ -74,7 +74,7 @@ The optional Mac shortcut `Control-Option-Command-N` works while the app is runn
 
 ### Time available
 
-Select a slot in Today or a direction. Select it again to hide the suggestions. TaskDeck considers open tasks scheduled today or earlier and the Inbox. It skips the active task, including a paused timer. It subtracts lifetime recorded seconds from the latest estimate, excludes nonpositive results and shows up to three tasks that fit. Remaining minutes round up for display. Ties after priority use the earliest scheduled time, then the longest remaining work. Unscheduled tasks follow dated ones at the same priority. Starting a recommendation keeps the existing schedule and daily budget.
+Clear the search field. In Today or a direction, open **Available time** (clock icon) and select 15, 30 or 60 minutes. Choose the same duration again to hide suggestions. **Filters** narrows the results by priority and date. TaskDeck considers open tasks scheduled today or earlier and the Inbox. It skips the active task, including a paused timer. It subtracts lifetime recorded seconds from the latest estimate, excludes nonpositive results and shows up to three tasks that fit. Remaining minutes round up for display. Ties after priority use the earliest scheduled time, then the longest remaining work. Unscheduled tasks follow dated ones at the same priority. Starting a recommendation keeps the existing schedule and daily budget.
 
 ### Estimate review
 
@@ -84,7 +84,9 @@ The optional `originalEstimatedMinutes` key extends version 5 JSON. When absent,
 
 ## Personal data and compatibility
 
-**Import & export** transfers TaskDeck JSON backups between clients. Import replaces local tasks, history and timer after confirmation. Export a backup first. Pause the timer before moving to a different device to avoid recording the same work twice. There is no background sync. Each browser origin has its own data. A web backup also stores the browser's daily budget. The native client manages its budget in local preferences.
+Open **Settings** at the bottom of the sidebar. On phones, open the top-left menu first. In **Workspace settings**, select **Export JSON** or choose a file under **Import a TaskDeck JSON backup**. On Mac, use **Settings → Data and backups**.
+
+Updating in the same browser profile and origin retains the existing workspace. Mac reuses its local database. Neither update requires a JSON import. Import replaces local tasks, history and timer after confirmation. Export a backup first. Pause the timer before moving to a different device to avoid recording the same work twice. There is no background sync. Each browser origin has its own data. A web backup also stores the browser's daily budget. The native client manages its budget in local preferences.
 
 The trial uses browser storage. Private browsing, storage limits or clearing site data can affect persistence. Avoid shared profiles. The app displays reminders only while open, subject to browser timer throttling. macOS widgets, menu bar capture, global shortcuts, idle detection, desktop overlays, system notifications, automatic database backups and native PDF formatting remain native features. The web timer supports focus goals without automatic break cycles.
 

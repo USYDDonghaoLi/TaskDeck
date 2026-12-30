@@ -17,7 +17,6 @@ struct SettingsView: View {
     var body: some View {
         ZStack {
             DeckTheme.void.ignoresSafeArea()
-            GridBackground().ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -34,7 +33,7 @@ struct SettingsView: View {
                             statusMessage,
                             systemImage: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
                         )
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(statusIsError ? DeckTheme.warning : DeckTheme.lime)
                         .padding(.horizontal, 13)
                         .frame(minHeight: 36)
@@ -42,39 +41,26 @@ struct SettingsView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
                 }
-                .padding(26)
+                .padding(24)
             }
-            .scrollIndicators(.never)
         }
-        .frame(width: 700, height: 700)
+        .frame(width: 700, height: min(700, max(420, (NSScreen.main?.visibleFrame.height ?? 780) - 80)))
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
+        .environment(\.locale, language.current.locale)
         .onAppear(perform: refreshBackups)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("TASKDECK // CONFIG")
-                .font(.system(size: 9, weight: .black))
-                .tracking(1.6)
-                .foregroundStyle(DeckTheme.cyan)
-            Text(language.text("设置", "Settings"))
-                .font(.system(size: 23, weight: .black))
-            Text(language.text(
-                "语言、专注体验、编辑方式与本地数据管理",
-                "Language, focus experience, editing, and local data management"
-            ))
-            .font(.system(size: 10))
-            .foregroundStyle(DeckTheme.muted)
-        }
+        Text(language.text("设置", "Settings"))
+            .font(.system(size: 21, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var languagePanel: some View {
         settingsPanel(
-            index: "01",
-            title: language.text("界面语言", "Interface Language"),
-            subtitle: language.text("修改后主窗口、悬浮窗口和 Widget 同步更新。", "The app, desktop board, and Widget update together.")
+            title: language.text("界面语言", "Interface language"),
+            subtitle: language.text("主窗口、悬浮窗口和小组件会同步更新。", "The app, desktop board and widget update together.")
         ) {
             LanguageSelector(selection: $language.current)
                 .frame(width: 280)
@@ -84,19 +70,12 @@ struct SettingsView: View {
 
     private var editingPanel: some View {
         settingsPanel(
-            index: "02",
-            title: language.text("任务编辑", "Task Editing"),
+            title: language.text("任务编辑", "Task editing"),
             subtitle: language.text(
-                "点击任务卡片右侧的铅笔，可修改名称、预计时长与优先级；任务 ID 和历史记录保持不变。",
-                "Use the pencil on a task card to change its name, estimate, and priority without changing its ID or history."
+                "点击任务右侧的铅笔可修改名称、预计时长和优先级。任务 ID 与历史记录不变。",
+                "Use the pencil to edit a task’s name, estimate or priority while keeping its ID and history."
             )
         ) {
-            HStack(spacing: 8) {
-                editBadge("pencil", language.text("名称", "NAME"))
-                editBadge("timer", language.text("时长", "DURATION"))
-                editBadge("bolt.fill", language.text("优先级", "PRIORITY"))
-            }
-            Divider()
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: Binding(
                     get: { quickCapture.shortcutEnabled },
@@ -105,7 +84,7 @@ struct SettingsView: View {
                     Label(language.text("全局快速添加", "Global Quick Capture") + "  ⌃⌥⌘N", systemImage: "keyboard")
                 }
                 .toggleStyle(.switch)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 12, weight: .medium))
                 if quickCapture.shortcutFailed {
                     Text(quickCapture.shortcutEnabled
                          ? language.text("暂时无法关闭快捷键，请重试。", "Could not release the shortcut. Try again.")
@@ -113,13 +92,13 @@ struct SettingsView: View {
                         .foregroundStyle(DeckTheme.warning)
                 } else {
                     Text(language.text(
-                        "TaskDeck 运行时，按 Control + Option + Command + N 即可从其他应用快速添加任务。",
-                        "Press Control + Option + Command + N from another app while TaskDeck is running."
+                        "TaskDeck 运行时，可从其他应用直接打开快速添加面板。",
+                        "Open Quick Capture from other apps while TaskDeck is running."
                     ))
                     .foregroundStyle(DeckTheme.muted)
                 }
             }
-            .font(.system(size: 9))
+            .font(.system(size: 12))
             .fixedSize(horizontal: false, vertical: true)
             Divider()
             DailyBudgetEditor()
@@ -128,28 +107,27 @@ struct SettingsView: View {
 
     private var dataPanel: some View {
         settingsPanel(
-            index: "04",
-            title: language.text("数据与备份", "Data & Backups"),
+            title: language.text("数据与备份", "Data and backups"),
             subtitle: language.text(
-                "任务、专注记录和 Widget 共用 SQLite。每次修改前保留备份，最多保存最近 30 份。",
-                "Tasks, focus history, and the Widget share SQLite. A backup is made before every change; the latest 30 are retained."
+                "任务和专注记录保存在本机 SQLite 数据库。每次修改前自动备份，保留最近 30 份。",
+                "Tasks and focus history share SQLite. TaskDeck keeps the latest 30 pre-change backups."
             )
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 14) {
-                    dataMetric(value: "\(store.activeTasks.count)", label: language.text("任务", "TASKS"))
-                    dataMetric(value: "\(focus.sessions.count)", label: language.text("专注记录", "FOCUS"))
-                    dataMetric(value: "\(store.trashedTasks.count)", label: language.text("回收站", "TRASH"))
+                    dataMetric(value: "\(store.activeTasks.count)", label: language.text("任务", "Tasks"))
+                    dataMetric(value: "\(focus.sessions.count)", label: language.text("专注记录", "Focus sessions"))
+                    dataMetric(value: "\(store.trashedTasks.count)", label: language.text("回收站", "Trash"))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(language.text("数据库位置", "DATABASE LOCATION"))
-                        .font(.system(size: 7, weight: .black))
-                        .tracking(0.8)
+                    Text(language.text("数据库位置", "Database location"))
+                        .font(.system(size: 11))
                         .foregroundStyle(DeckTheme.muted)
                     Text(store.databaseURL.path)
-                        .font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(DeckTheme.cyan)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(DeckTheme.text)
+                        .help(store.databaseURL.path)
                         .textSelection(.enabled)
                         .lineLimit(2)
                 }
@@ -170,7 +148,7 @@ struct SettingsView: View {
                     Button {
                         NSWorkspace.shared.open(store.databaseURL.deletingLastPathComponent())
                     } label: {
-                        Label(language.text("打开数据目录", "Open Data Folder"), systemImage: "folder")
+                        Label(language.text("打开数据目录", "Open data folder"), systemImage: "folder")
                             .settingsAction()
                     }
                     .buttonStyle(.plain)
@@ -181,7 +159,6 @@ struct SettingsView: View {
 
     private var trashPanel: some View {
         settingsPanel(
-            index: "05",
             title: language.text("回收站", "Trash"),
             subtitle: language.text(
                 "删除的任务会保留在这里；恢复不会改变任务 ID、完成记录或专注历史。永久删除仍会先创建数据库备份。",
@@ -191,38 +168,38 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 9) {
                 if store.trashedTasks.isEmpty {
                     Label(language.text("回收站为空", "Trash is empty"), systemImage: "trash")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(DeckTheme.muted)
                 } else {
                     ForEach(store.trashedTasks.prefix(8)) { task in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(task.title)
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.system(size: 12, weight: .medium))
                                     .lineLimit(1)
                                 Text(task.deletedAt?.formatted(date: .abbreviated, time: .shortened) ?? "—")
-                                    .font(.system(size: 7))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(DeckTheme.muted)
                             }
                             Spacer()
                             Button(language.text("恢复", "Restore")) { restoreTask(task) }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(DeckTheme.cyan)
-                                .font(.system(size: 8, weight: .black))
-                            Button(language.text("永久删除", "Delete Forever")) { confirmPermanentDelete(task) }
+                                .font(.system(size: 12, weight: .medium))
+                            Button(language.text("永久删除", "Delete forever")) { confirmPermanentDelete(task) }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(DeckTheme.warning)
-                                .font(.system(size: 8, weight: .bold))
+                                .font(.system(size: 12, weight: .medium))
                         }
                         .padding(.vertical, 4)
                     }
                     if store.trashedTasks.count > 8 {
                         Text(language.format("另有 %d 个任务未显示", "%d more tasks are not shown", store.trashedTasks.count - 8))
-                            .font(.system(size: 7))
+                            .font(.system(size: 11))
                             .foregroundStyle(DeckTheme.muted)
                     }
                     Button(action: confirmEmptyTrash) {
-                        Label(language.text("清空回收站", "Empty Trash"), systemImage: "trash.slash")
+                        Label(language.text("清空回收站", "Empty trash"), systemImage: "trash.slash")
                             .settingsAction()
                     }
                     .buttonStyle(.plain)
@@ -233,8 +210,7 @@ struct SettingsView: View {
 
     private var backupPanel: some View {
         settingsPanel(
-            index: "06",
-            title: language.text("数据库备份", "Database Backups"),
+            title: language.text("数据库备份", "Database backups"),
             subtitle: language.text(
                 "只显示 TaskDeck 自动生成的 SQLite 备份。恢复前会校验完整性，并额外保存当前数据库。",
                 "Only TaskDeck's automatic SQLite backups are shown. Integrity is checked and the current database is backed up again before restoration."
@@ -250,7 +226,7 @@ struct SettingsView: View {
                     Button {
                         NSWorkspace.shared.open(store.databaseURL.deletingLastPathComponent().appendingPathComponent("Backups/Database"))
                     } label: {
-                        Label(language.text("打开备份目录", "Open Backup Folder"), systemImage: "folder")
+                        Label(language.text("打开备份目录", "Open backup folder"), systemImage: "folder")
                             .settingsAction()
                     }
                     .buttonStyle(.plain)
@@ -258,7 +234,7 @@ struct SettingsView: View {
 
                 if backups.isEmpty {
                     Text(language.text("还没有自动备份；首次修改数据后会出现在这里。", "No automatic backup yet. One appears after the first data change."))
-                        .font(.system(size: 8))
+                        .font(.system(size: 12))
                         .foregroundStyle(DeckTheme.muted)
                 } else {
                     ForEach(backups.prefix(10)) { backup in
@@ -267,16 +243,16 @@ struct SettingsView: View {
                                 .foregroundStyle(backup.isValid ? DeckTheme.lime : DeckTheme.warning)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(backup.createdAt.formatted(date: .abbreviated, time: .standard))
-                                    .font(.system(size: 8, weight: .bold))
+                                    .font(.system(size: 12, weight: .medium))
                                 Text(backupDescription(backup))
-                                    .font(.system(size: 7))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(DeckTheme.muted)
                                     .lineLimit(1)
                             }
                             Spacer()
                             Button(language.text("恢复", "Restore")) { confirmRestore(backup) }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 8, weight: .black))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(DeckTheme.cyan)
                                 .disabled(!backup.isValid)
                         }
@@ -289,18 +265,16 @@ struct SettingsView: View {
 
     private var focusExperiencePanel: some View {
         settingsPanel(
-            index: "03",
-            title: language.text("专注体验", "Focus Experience"),
+            title: language.text("专注体验", "Focus settings"),
             subtitle: language.text(
-                "设置顶部悬浮窗、番茄钟、自动休息与闲置检测；这些偏好不会修改已有专注记录。",
-                "Configure the top HUD, Pomodoro rounds, automatic breaks, and idle detection without changing existing focus history."
+                "这些设置不会修改已有专注记录。",
+                "These settings leave existing focus records unchanged."
             )
         ) {
             VStack(alignment: .leading, spacing: 13) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(language.text("顶部专注悬浮窗", "TOP FOCUS HUD"))
-                        .font(.system(size: 7, weight: .black))
-                        .tracking(0.8)
+                    Text(language.text("顶部专注悬浮窗", "Focus overlay"))
+                        .font(.system(size: 11))
                         .foregroundStyle(DeckTheme.muted)
 
                     HStack(spacing: 8) {
@@ -314,16 +288,16 @@ struct SettingsView: View {
 
                 Toggle(language.text("启用番茄钟与完成提醒", "Enable Pomodoro rounds and alerts"), isOn: $experience.pomodoroEnabled)
                     .toggleStyle(.switch)
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
 
                 HStack(spacing: 18) {
                     focusDurationField(
-                        title: language.text("专注时长", "Focus Length"),
+                        title: language.text("专注时长", "Focus length"),
                         value: $experience.focusMinutes,
                         range: 1...180
                     )
                     focusDurationField(
-                        title: language.text("休息时长", "Break Length"),
+                        title: language.text("休息时长", "Break length"),
                         value: $experience.breakMinutes,
                         range: 1...60
                     )
@@ -333,14 +307,14 @@ struct SettingsView: View {
 
                 Toggle(language.text("完成一轮后自动暂停并开始休息", "Automatically pause and start a break after each round"), isOn: $experience.autoStartBreak)
                     .toggleStyle(.switch)
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                     .disabled(!experience.pomodoroEnabled)
 
                 Rectangle().fill(DeckTheme.border).frame(height: 1)
 
                 Toggle(language.text("启用闲置检测", "Enable idle detection"), isOn: $experience.idleDetectionEnabled)
                     .toggleStyle(.switch)
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
 
                 focusDurationField(
                     title: language.text("连续闲置多久后询问", "Ask after this much idle time"),
@@ -358,13 +332,13 @@ struct SettingsView: View {
                         ),
                         systemImage: "bell.slash"
                     )
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DeckTheme.warning)
                 } else if notifications.authorizationStatus == .notDetermined {
                     Button {
                         notifications.requestAuthorization()
                     } label: {
-                        Label(language.text("允许专注提醒", "Allow Focus Notifications"), systemImage: "bell.badge")
+                        Label(language.text("允许专注提醒", "Allow focus notifications"), systemImage: "bell.badge")
                             .settingsAction()
                     }
                     .buttonStyle(.plain)
@@ -381,28 +355,30 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Image(systemName: mode.symbol)
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 12, weight: .medium))
                     Text(mode.title(in: language.current))
-                        .font(.system(size: 8, weight: .black))
+                        .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                 }
                 Text(mode.detail(in: language.current))
-                    .font(.system(size: 6.5, weight: .medium))
-                    .foregroundStyle(isSelected ? DeckTheme.void.opacity(0.72) : DeckTheme.muted)
-                    .lineLimit(2)
+                    .font(.system(size: 11))
+                    .foregroundStyle(DeckTheme.muted)
+                    .lineLimit(2, reservesSpace: true)
             }
-            .foregroundStyle(isSelected ? DeckTheme.void : DeckTheme.text)
+            .foregroundStyle(isSelected ? DeckTheme.cyan : DeckTheme.text)
             .padding(9)
             .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
-            .background(isSelected ? DeckTheme.cyan : DeckTheme.panelRaised)
+            .background(isSelected ? DeckTheme.cyan.opacity(0.08) : DeckTheme.panel)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? DeckTheme.cyan : DeckTheme.border, lineWidth: 1)
+                    .stroke(isSelected ? DeckTheme.cyan.opacity(0.7) : DeckTheme.border, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(mode.title(in: language.current))
+        .accessibilityHint(mode.detail(in: language.current))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityValue(isSelected
             ? language.text("已选择", "Selected")
             : language.text("未选择", "Not selected"))
@@ -415,76 +391,61 @@ struct SettingsView: View {
     ) -> some View {
         HStack(spacing: 9) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title.uppercased())
-                    .font(.system(size: 7, weight: .black))
+                Text(title)
+                    .font(.system(size: 11))
                     .foregroundStyle(DeckTheme.muted)
                 HStack(spacing: 5) {
                     TextField("", value: value, format: .number)
                         .textFieldStyle(.plain)
+                        .accessibilityLabel(title)
                         .multilineTextAlignment(.trailing)
-                        .font(.system(size: 10, weight: .black))
+                        .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .frame(width: 44, height: 26)
                         .padding(.horizontal, 6)
                         .background(DeckTheme.panelRaised)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(DeckTheme.border))
-                    Text(language.text("分钟", "MIN"))
-                        .font(.system(size: 7, weight: .bold))
+                    Text(language.text("分钟", "min"))
+                        .font(.system(size: 11))
                         .foregroundStyle(DeckTheme.muted)
                 }
             }
             Stepper("", value: value, in: range)
                 .labelsHidden()
+                .accessibilityLabel(title)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func settingsPanel<Content: View>(
-        index: String,
         title: String,
         subtitle: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .top, spacing: 11) {
-                Text(index)
-                    .font(.system(size: 9, weight: .black))
-                    .foregroundStyle(DeckTheme.cyan)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title.uppercased())
-                        .font(.system(size: 11, weight: .black))
-                        .tracking(0.8)
-                    Text(subtitle)
-                        .font(.system(size: 9))
-                        .foregroundStyle(DeckTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            Rectangle().fill(DeckTheme.border).frame(height: 1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DeckTheme.muted)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             content()
         }
-        .padding(16)
-        .background(DeckTheme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(DeckTheme.border))
-    }
-
-    private func editBadge(_ symbol: String, _ label: String) -> some View {
-        Label(label, systemImage: symbol)
-            .font(.system(size: 8, weight: .bold))
-            .foregroundStyle(DeckTheme.cyan)
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(DeckTheme.cyan.opacity(0.08))
-            .clipShape(Capsule())
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func dataMetric(value: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.system(size: 15, weight: .black))
+                .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                .foregroundStyle(value == "0" ? DeckTheme.muted : DeckTheme.text)
             Text(label)
-                .font(.system(size: 7, weight: .bold))
-                .tracking(0.7)
+                .font(.system(size: 11))
                 .foregroundStyle(DeckTheme.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -558,7 +519,7 @@ struct SettingsView: View {
             "任务会从当前数据库移除，但操作前生成的自动备份仍可用于恢复。",
             "The task is removed from the current database, but the automatic pre-change backup remains available."
         )
-        alert.addButton(withTitle: language.text("永久删除", "Delete Forever"))
+        alert.addButton(withTitle: language.text("永久删除", "Delete forever"))
         alert.addButton(withTitle: language.text("取消", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         store.permanentlyDelete(task)
@@ -575,7 +536,7 @@ struct SettingsView: View {
             "%d tasks will be removed from the current database. TaskDeck creates an automatic backup first.",
             store.trashedTasks.count
         )
-        alert.addButton(withTitle: language.text("清空", "Empty Trash"))
+        alert.addButton(withTitle: language.text("清空", "Empty trash"))
         alert.addButton(withTitle: language.text("取消", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         store.emptyTrash()
@@ -644,11 +605,11 @@ struct SettingsView: View {
 private extension View {
     func settingsAction(accented: Bool = false) -> some View {
         self
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(accented ? DeckTheme.void : DeckTheme.text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(accented ? DeckTheme.cyan : DeckTheme.text)
             .padding(.horizontal, 11)
             .frame(height: 32)
-            .background(accented ? DeckTheme.cyan : DeckTheme.panelRaised)
+            .background(accented ? DeckTheme.cyan.opacity(0.09) : DeckTheme.panelRaised)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay {
                 if !accented {

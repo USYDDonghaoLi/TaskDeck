@@ -12,50 +12,42 @@ struct FocusConsoleView: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let elapsed = focus.elapsed(at: context.date)
                 VStack(spacing: 0) {
-                    HStack(spacing: 13) {
+                    HStack(spacing: 10) {
                         Button {
                             active.isPaused ? focus.resume() : focus.pause()
                         } label: {
                             Image(systemName: active.isPaused ? "play.fill" : "pause.fill")
-                                .font(.system(size: 10, weight: .black))
-                                .foregroundStyle(DeckTheme.void)
-                                .frame(width: 30, height: 30)
-                                .background(active.isPaused ? DeckTheme.lime : DeckTheme.cyan)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DeckTheme.cyan)
+                                .frame(width: 26, height: 26)
+                                .background(DeckTheme.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(active.isPaused
                             ? language.text("继续专注", "Resume focus")
                             : language.text("暂停专注", "Pause focus"))
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 7) {
-                                Text(active.isPaused
-                                    ? language.text("专注已暂停", "FOCUS PAUSED")
-                                    : language.text("专注频道运行中", "FOCUS CHANNEL ACTIVE"))
-                                    .font(.system(size: 7, weight: .black))
-                                    .foregroundStyle(active.isPaused ? DeckTheme.lime : DeckTheme.cyan)
-                                    .tracking(1.1)
-                                Text("// \((active.direction == "未分类" ? language.text("未分类", "Uncategorized") : active.direction).uppercased())")
-                                    .font(.system(size: 7, weight: .bold))
-                                    .foregroundStyle(DeckTheme.muted)
-                            }
-                            Text(active.taskTitle)
-                                .font(.system(size: 10, weight: .bold))
-                                .lineLimit(1)
-                        }
+                        Text(active.isPaused ? language.text("已暂停", "Paused") : language.text("专注中", "Focusing"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(active.isPaused ? DeckTheme.muted : DeckTheme.cyan)
+                            .fixedSize()
+                        Text(active.taskTitle)
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                            .help(active.taskTitle + " · " + (active.direction == "未分类"
+                                  ? language.text("未分类", "Uncategorized") : active.direction))
 
-                        Spacer()
-
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(formatDuration(Int(elapsed)))
-                                .font(.system(size: 18, weight: .black))
-                                .foregroundStyle(DeckTheme.text)
-                                .monospacedDigit()
-                            Text(language.format("目标 %d 分钟", "TARGET %d MIN", active.estimatedMinutes))
-                                .font(.system(size: 7, weight: .bold))
-                                .foregroundStyle(DeckTheme.muted)
-                        }
+                        Spacer(minLength: 2)
+                        Text(Self.formatDuration(Int(elapsed)))
+                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(width: 80, alignment: .trailing)
+                        Text("/ " + DailyPlan.duration(active.estimatedMinutes))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(DeckTheme.muted)
+                            .fixedSize()
+                            .accessibilityLabel(language.format("目标 %d 分钟", "Goal %d minutes", active.estimatedMinutes))
 
                         FocusFinishButton(variant: .console)
 
@@ -73,7 +65,7 @@ struct FocusConsoleView: View {
                         .accessibilityLabel(language.text("更多专注操作", "More focus actions"))
                     }
                     .padding(.horizontal, 20)
-                    .frame(height: 56)
+                    .frame(height: 40)
 
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
@@ -90,7 +82,7 @@ struct FocusConsoleView: View {
         }
     }
 
-    private func formatDuration(_ seconds: Int) -> String {
+    static func formatDuration(_ seconds: Int) -> String {
         let hours = seconds / 3_600
         let minutes = (seconds % 3_600) / 60
         let remaining = seconds % 60
@@ -152,8 +144,9 @@ struct FocusFinishButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(DeckTheme.border))
         case .console:
-            Text(language.text("结束专注", "Finish Focus"))
-                .font(.system(size: 8, weight: .black))
+            Text(language.text("结束专注", "Finish focus"))
+                .font(.system(size: 12, weight: .semibold))
+                .fixedSize()
                 .foregroundStyle(DeckTheme.text)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
@@ -169,25 +162,21 @@ struct FocusFinishButton: View {
     private var finishPopover: some View {
         VStack(alignment: .leading, spacing: 13) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("FOCUS // WRAP UP")
-                    .font(.system(size: 8, weight: .black))
-                    .tracking(1.1)
-                    .foregroundStyle(DeckTheme.cyan)
                 Text(language.text("结束本次专注", "Finish This Focus Session"))
-                    .font(.system(size: 14, weight: .black))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(focus.active?.taskTitle ?? "")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DeckTheme.muted)
                     .lineLimit(1)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(language.text("本次完成了什么（可选）", "What did you accomplish? (optional)"))
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DeckTheme.muted)
                 TextField(language.text("用一句话记录成果", "Capture the outcome in one sentence"), text: $note)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 12, weight: .regular))
                     .padding(.horizontal, 10)
                     .frame(height: 34)
                     .background(DeckTheme.panelRaised)
@@ -215,7 +204,7 @@ struct FocusFinishButton: View {
                     detail: nextTask.map { language.text("下一项：", "Next: ") + $0.title }
                         ?? language.text("没有其他待办任务", "No other pending task"),
                     symbol: "arrow.right.circle.fill",
-                    color: DeckTheme.warning,
+                    color: DeckTheme.muted,
                     action: .next,
                     isDisabled: nextTask == nil
                 )
@@ -225,7 +214,7 @@ struct FocusFinishButton: View {
         .frame(width: 380)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
+        .fontDesign(.default)
     }
 
     private func finishOption(
@@ -244,15 +233,15 @@ struct FocusFinishButton: View {
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 9, weight: .black))
+                        .font(.system(size: 13, weight: .semibold))
                     Text(detail)
-                        .font(.system(size: 7))
+                        .font(.system(size: 11))
                         .foregroundStyle(DeckTheme.muted)
                         .lineLimit(1)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 7, weight: .bold))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(DeckTheme.muted)
             }
             .padding(.horizontal, 10)

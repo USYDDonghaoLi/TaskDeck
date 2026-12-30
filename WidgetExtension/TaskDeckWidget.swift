@@ -1,27 +1,96 @@
 import AppIntents
+import OSLog
 import SwiftUI
 import UserNotifications
 import WidgetKit
 
 private enum WidgetPalette {
-    static let void = Color(red: 0.035, green: 0.047, blue: 0.071)
-    static let panel = Color(red: 0.063, green: 0.082, blue: 0.118)
-    static let cyan = Color(red: 0.20, green: 0.91, blue: 0.96)
-    static let lime = Color(red: 0.56, green: 0.95, blue: 0.38)
-    static let text = Color(red: 0.91, green: 0.95, blue: 0.98)
-    static let muted = Color(red: 0.48, green: 0.57, blue: 0.66)
-    static let border = Color(red: 0.15, green: 0.22, blue: 0.30)
+    static let void = Color(red: 0.020, green: 0.043, blue: 0.083)
+    static let text = Color.white
+}
+
+private struct WidgetInk: DynamicProperty {
+    @Environment(\.widgetRenderingMode) private var mode
+
+    // Vibrant rendering uses luminance to determine contrast. Preserve solid
+    // foreground shapes when macOS replaces a widget's brand colors.
+    var cyan: Color { mode == .fullColor ? Color(red: 0.28, green: 0.94, blue: 1) : .white }
+    var lime: Color { mode == .fullColor ? Color(red: 0.68, green: 1, blue: 0.46) : .white }
+    var secondary: Color { mode == .fullColor ? Color(red: 0.81, green: 0.87, blue: 0.96) : Color(white: 0.93) }
+    var rule: Color { mode == .fullColor ? Color(red: 0.26, green: 0.35, blue: 0.46) : .white.opacity(0.35) }
 }
 
 struct TaskDeckWidgetEntry: TimelineEntry {
     let date: Date
-    let plan: DailyPlan
     let language: AppLanguage
+    let pending: [TaskItem]
+    let totalCount: Int
+    let completedCount: Int
+    let unavailable: Bool
 
-    init(date: Date, tasks: [TaskItem], language: AppLanguage) {
+    var openCount: Int { totalCount - completedCount }
+    var progress: Double { totalCount == 0 ? 0 : Double(completedCount) / Double(totalCount) }
+    var completionPercent: Int { totalCount == 0 ? 0 : Int(100.0 * Double(completedCount) / Double(totalCount)) }
+
+    init(date: Date, tasks: [TaskItem], language: AppLanguage, unavailable: Bool = false) {
+        let plan = DailyPlan(tasks: tasks, on: date)
         self.date = date
-        self.plan = DailyPlan(tasks: tasks, on: date)
         self.language = language
+        self.unavailable = unavailable
+        pending = Array(plan.pending.prefix(6))
+        totalCount = plan.tasks.count
+        completedCount = plan.completedCount
+    }
+
+    #if TASKDECK_LOCAL_WIDGET
+    init(date: Date, day: LocalWidgetSnapshot.Day, language: AppLanguage) {
+        self.date = date
+        self.language = language
+        unavailable = false
+        pending = day.rows.map {
+            TaskItem(id: $0.id, direction: $0.direction, title: $0.title, estimatedMinutes: $0.estimatedMinutes)
+        }
+        totalCount = day.totalCount
+        completedCount = day.completedCount
+    }
+    #endif
+}
+
+private enum WidgetData {
+    static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "TaskDeckWidget", category: "WidgetData")
+
+    #if !TASKDECK_LOCAL_WIDGET
+    static var sharedURL: URL? {
+        guard let root = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: TaskDeckShared.appGroupIdentifier
+        ) else { return nil }
+        return TaskDeckShared.databaseURL(groupRoot: root)
+    }
+    #endif
+
+    static func entries(for dates: [Date]) -> [TaskDeckWidgetEntry] {
+        func unavailable(_ date: Date) -> TaskDeckWidgetEntry {
+            TaskDeckWidgetEntry(date: date, tasks: [], language: .english, unavailable: true)
+        }
+        do {
+            #if TASKDECK_LOCAL_WIDGET
+            let snapshot = try LocalWidgetSnapshot.read(from: LocalWidgetSnapshot.fileURL())
+            let language = AppLanguage(rawValue: snapshot.languageCode) ?? .english
+            log.info("Local widget snapshot read successfully")
+            return dates.map { date in
+                guard let day = snapshot.day(at: date) else { return unavailable(date) }
+                return TaskDeckWidgetEntry(date: date, day: day, language: language)
+            }
+            #else
+            guard let url = sharedURL else { throw CocoaError(.fileReadNoPermission) }
+            let tasks = try TaskDatabase(url: url, readOnly: true).loadTasks()
+            let language = TaskDeckShared.storedLanguage()
+            return dates.map { TaskDeckWidgetEntry(date: $0, tasks: tasks, language: language) }
+            #endif
+        } catch {
+            log.error("Widget data unavailable (code: \((error as NSError).code, privacy: .public))")
+            return dates.map(unavailable)
+        }
     }
 }
 
@@ -39,28 +108,26 @@ struct TaskDeckTimelineProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TaskDeckWidgetEntry) -> Void) {
-        completion(TaskDeckWidgetEntry(
-            date: Date(),
-            tasks: (try? TaskDeckShared.loadTasks()) ?? [],
-            language: TaskDeckShared.storedLanguage()
-        ))
+        completion(context.isPreview ? placeholder(in: context) : WidgetData.entries(for: [Date()])[0])
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TaskDeckWidgetEntry>) -> Void) {
         let now = Date()
-        let tasks = (try? TaskDeckShared.loadTasks()) ?? []
-        let language = TaskDeckShared.storedLanguage()
-        var entries = [TaskDeckWidgetEntry(date: now, tasks: tasks, language: language)]
+        var dates = [now]
         var nextRefresh = now.addingTimeInterval(900)
-        // Publish tomorrow's plan in advance in case WidgetKit delays a reload.
         if let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end {
-            entries.append(TaskDeckWidgetEntry(date: midnight, tasks: tasks, language: language))
+            dates.append(midnight)
             nextRefresh = min(nextRefresh, midnight)
+            #if TASKDECK_LOCAL_WIDGET
+            // Expire the last display day even if the host stays closed.
+            if let end = Calendar.current.dateInterval(of: .day, for: midnight)?.end { dates.append(end) }
+            #endif
         }
-        completion(Timeline(entries: entries, policy: .after(nextRefresh)))
+        completion(Timeline(entries: WidgetData.entries(for: dates), policy: .after(nextRefresh)))
     }
 }
 
+#if !TASKDECK_LOCAL_WIDGET
 struct ToggleTaskIntent: AppIntent {
     static let title: LocalizedStringResource = "Complete Task"
     static let description = IntentDescription("Mark a TaskDeck task complete.")
@@ -82,7 +149,8 @@ struct ToggleTaskIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        guard let id = UUID(uuidString: taskID), let displayedPlan else {
+        guard let id = UUID(uuidString: taskID), let displayedPlan,
+              let url = WidgetData.sharedURL, FileManager.default.fileExists(atPath: url.path) else {
             WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
             return .result()
         }
@@ -102,6 +170,7 @@ struct ToggleTaskIntent: AppIntent {
         return .result()
     }
 }
+#endif
 
 @main
 struct TaskDeckWidgetBundle: WidgetBundle {
@@ -120,76 +189,98 @@ struct TaskDeckTodayWidget: Widget {
                     WidgetPalette.void
                 }
         }
+        .containerBackgroundRemovable(false)
+        .contentMarginsDisabled()
         .configurationDisplayName("TaskDeck")
-        .description("Today progress and interactive tasks from TaskDeck.")
+        .description("Today's progress and tasks. Open a task in TaskDeck.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
 private struct TaskDeckWidgetView: View {
+    var ink = WidgetInk()
     @Environment(\.widgetFamily) private var family
     let entry: TaskDeckWidgetEntry
 
     var body: some View {
         Group {
-            switch family {
-            case .systemSmall:
-                SmallProgressView(entry: entry)
-            case .systemMedium:
-                TaskListWidgetView(entry: entry, limit: 3, showsDirection: false)
-            default:
-                TaskListWidgetView(entry: entry, limit: 6, showsDirection: true)
+            if entry.unavailable {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label("TaskDeck", systemImage: "calendar").foregroundStyle(ink.cyan)
+                    Text("Tasks unavailable").font(.headline)
+                    Text("Open TaskDeck to refresh.").font(.caption)
+                }
+                .widgetURL(URL(string: "taskdeck://today"))
+            } else {
+                switch family {
+                case .systemSmall:
+                    SmallProgressView(entry: entry)
+                case .systemMedium:
+                    TaskListWidgetView(entry: entry, limit: 3, showsDirection: false)
+                default:
+                    TaskListWidgetView(entry: entry, limit: 6, showsDirection: true)
+                }
             }
         }
-        .fontDesign(.monospaced)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .foregroundStyle(WidgetPalette.text)
     }
 }
 
 private struct SmallProgressView: View {
+    var ink = WidgetInk()
     let entry: TaskDeckWidgetEntry
 
     var body: some View {
-        let completed = entry.plan.completedCount
-        let total = entry.plan.tasks.count
-        let progress = entry.plan.progress
-        VStack(alignment: .leading, spacing: 8) {
+        let completed = entry.completedCount
+        let total = entry.totalCount
+        let progress = entry.progress
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Label("TASKDECK", systemImage: "command")
-                    .font(.system(size: 9, weight: .black))
+                    .font(.system(size: 12, weight: .black, design: .rounded))
                     .tracking(0.8)
-                    .foregroundStyle(WidgetPalette.cyan)
+                    .foregroundStyle(ink.cyan)
                 Spacer()
                 Circle()
-                    .fill(WidgetPalette.lime)
-                    .frame(width: 6, height: 6)
+                    .fill(ink.lime)
+                    .frame(width: 8, height: 8)
+                    .widgetAccentable()
             }
 
             Spacer(minLength: 0)
 
             ZStack {
                 Circle()
-                    .stroke(WidgetPalette.border, lineWidth: 8)
+                    .stroke(ink.rule, lineWidth: 8)
                 Circle()
                     .trim(from: 0, to: progress)
-                    .stroke(WidgetPalette.cyan, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                    .stroke(ink.cyan, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 1) {
-                    Text("\(entry.plan.completionPercent)%")
-                        .font(.system(size: 23, weight: .black))
+                    Text("\(entry.completionPercent)%")
+                        .font(.system(size: 24, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(width: 58)
                     Text(text("今日", "TODAY"))
-                        .font(.system(size: 7, weight: .bold))
-                        .tracking(1)
-                        .foregroundStyle(WidgetPalette.muted)
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(ink.secondary)
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: 82)
 
             Spacer(minLength: 0)
 
             Text(text("完成 \(completed) / \(total)", "\(completed) / \(total) COMPLETE"))
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(WidgetPalette.muted)
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(ink.secondary)
                 .frame(maxWidth: .infinity)
         }
         .widgetURL(URL(string: "taskdeck://today"))
@@ -201,62 +292,59 @@ private struct SmallProgressView: View {
 }
 
 private struct TaskListWidgetView: View {
+    var ink = WidgetInk()
     let entry: TaskDeckWidgetEntry
     let limit: Int
     let showsDirection: Bool
 
     var body: some View {
-        let pending = entry.plan.pending
-        let visibleTasks = Array(pending.prefix(limit))
-        VStack(alignment: .leading, spacing: showsDirection ? 8 : 7) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("TASKDECK // TODAY")
-                        .font(.system(size: 10, weight: .black))
-                        .tracking(0.8)
-                        .foregroundStyle(WidgetPalette.cyan)
-                    Text(text("精准任务队列", "PRECISE TASK QUEUE"))
-                        .font(.system(size: 7, weight: .bold))
-                        .tracking(0.7)
-                        .foregroundStyle(WidgetPalette.muted)
-                }
-                Spacer()
-                Text("\(pending.count)")
-                    .font(.system(size: 16, weight: .black))
+        let visibleTasks = Array(entry.pending.prefix(limit))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "command")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(ink.cyan)
+                    .widgetAccentable()
+                Text("TASKDECK // TODAY")
+                    .font(.system(size: 13, weight: .black, design: .rounded))
+                    .tracking(0.6)
+                    .foregroundStyle(ink.cyan)
+                Spacer(minLength: 4)
+                Text("\(entry.openCount)")
+                    .font(.system(size: 20, weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(ink.lime)
+                    .widgetAccentable()
                 Text(text("待办", "OPEN"))
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(WidgetPalette.muted)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(ink.secondary)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(height: 24)
+            .padding(.bottom, 6)
 
-            Rectangle()
-                .fill(WidgetPalette.border)
-                .frame(height: 1)
-
+            Rectangle().fill(ink.rule).frame(height: 1)
             if visibleTasks.isEmpty {
-                Spacer()
                 Label(text("今日队列已清空", "TODAY'S QUEUE IS CLEAR"), systemImage: "checkmark.seal.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(WidgetPalette.lime)
-                    .frame(maxWidth: .infinity)
-                Spacer()
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink.lime)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ForEach(visibleTasks) { task in
-                    WidgetTaskRow(task: task, language: entry.language, showsDirection: showsDirection)
+                    WidgetTaskRow(task: task, language: entry.language, showsDirection: showsDirection,
+                                  isSingle: visibleTasks.count == 1)
+                        .frame(maxHeight: visibleTasks.count == limit ? .infinity : (showsDirection ? 60 : 52))
                     if task.id != visibleTasks.last?.id {
-                        Rectangle()
-                            .fill(WidgetPalette.border.opacity(0.65))
-                            .frame(height: 1)
+                        Rectangle().fill(ink.rule).frame(height: 1)
                     }
                 }
-                Spacer(minLength: 0)
-            }
-
-            if pending.count > visibleTasks.count {
-                Text(text("还有 \(pending.count - visibleTasks.count) 项 · 点击任务打开应用", "+\(pending.count - visibleTasks.count) MORE · CLICK A TASK TO OPEN"))
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(WidgetPalette.muted)
+                if visibleTasks.count < limit {
+                    Spacer(minLength: 0)
+                }
             }
         }
+        .widgetURL(URL(string: "taskdeck://today"))
     }
 
     private func text(_ chinese: String, _ english: String) -> String {
@@ -265,42 +353,57 @@ private struct TaskListWidgetView: View {
 }
 
 private struct WidgetTaskRow: View {
+    var ink = WidgetInk()
     let task: TaskItem
     let language: AppLanguage
     let showsDirection: Bool
+    let isSingle: Bool
 
     var body: some View {
         HStack(spacing: 9) {
+            #if !TASKDECK_LOCAL_WIDGET
             Button(intent: ToggleTaskIntent(task: task)) {
                 Image(systemName: "square")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(WidgetPalette.cyan)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(ink.cyan)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(text("标记完成", "Mark complete"))
-
+            #endif
             Link(destination: URL(string: "taskdeck://task/\(task.id.uuidString)")!) {
-                VStack(alignment: .leading, spacing: showsDirection ? 3 : 1) {
-                    if showsDirection {
-                        Text("// \(task.displayDirection(in: language).uppercased())")
-                            .font(.system(size: 7, weight: .black))
-                            .tracking(0.7)
-                            .foregroundStyle(WidgetPalette.cyan)
-                            .lineLimit(1)
+                HStack(spacing: 9) {
+                    #if TASKDECK_LOCAL_WIDGET
+                    Image(systemName: "arrow.up.right.square.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(ink.cyan)
+                        .widgetAccentable()
+                        .accessibilityHidden(true)
+                    #endif
+                    VStack(alignment: .leading, spacing: showsDirection ? 3 : 1) {
+                        if showsDirection {
+                            Text("// \(task.displayDirection(in: language).uppercased())")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(0.7)
+                                .foregroundStyle(ink.cyan)
+                                .lineLimit(1)
+                        }
+                        Text(task.title)
+                            .font(.system(size: isSingle ? 16 : 15, weight: .bold))
+                            .foregroundStyle(WidgetPalette.text)
+                            .lineLimit(isSingle ? 2 : 1)
+                            .multilineTextAlignment(.leading)
                     }
-                    Text(task.title)
-                        .font(.system(size: showsDirection ? 11 : 10, weight: .semibold))
-                        .foregroundStyle(WidgetPalette.text)
-                        .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Label(durationText, systemImage: "timer")
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(ink.secondary)
+                        .fixedSize()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
-
-            Label(durationText, systemImage: "timer")
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(WidgetPalette.muted)
-                .fixedSize()
         }
         .frame(maxWidth: .infinity)
     }

@@ -12,6 +12,7 @@ struct LogicCheck {
         try checkSharedStorageMigration()
         try checkCorruptDatabaseProtection()
         try checkSchedulesAndWidgetCompletion()
+        try checkLocalWidgetSnapshot()
         try checkRepeatSchedules()
         try checkDeadlinesAndSkipping()
         try checkCustomReminders()
@@ -938,6 +939,74 @@ struct LogicCheck {
         precondition(store.report(for: .day, reference: date(13)).completedCount == 0)
         precondition(store.report(for: .day, reference: date(14)).completedCount == 1)
         precondition(store.toggle(next, now: date(14, 12)) == nil && store.tasks.count == 4)
+    }
+
+    private static func checkLocalWidgetSnapshot() throws {
+        let root = temporaryRoot("TaskDeckWidgetSnapshot")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("widget", isDirectory: true)
+        let url = folder.appendingPathComponent("plan.json")
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func date(_ value: String) -> Date { ISO8601DateFormatter().date(from: value)! }
+        for (start, midnight) in [
+            (date("2026-03-08T08:00:00Z"), date("2026-03-09T07:00:00Z")),
+            (date("2026-11-01T07:00:00Z"), date("2026-11-02T08:00:00Z"))
+        ] {
+            let last = midnight.addingTimeInterval(-1)
+            let later = midnight.addingTimeInterval(86_400)
+            let pending = (1...7).map { index in
+                TaskItem(direction: "Work", title: index == 6 ? "Private overflow" : "Plan \(index)",
+                         notes: "Private notes", estimatedMinutes: 10 + index, originalEstimatedMinutes: 5,
+                         priority: index == 7 ? .urgent : .normal, dueAt: start.addingTimeInterval(Double(index)),
+                         subtasks: [Subtask(title: "Private step")])
+            }
+            let tomorrow = TaskItem(direction: "Work", title: "Next day", estimatedMinutes: 20, dueAt: midnight)
+            let tasks = pending + [
+                tomorrow,
+                TaskItem(direction: "", title: "Private completed", estimatedMinutes: 5, dueAt: start, completedAt: start),
+                TaskItem(direction: "", title: "Private deleted", estimatedMinutes: 5, dueAt: start, deletedAt: start),
+                TaskItem(direction: "", title: "Private inbox", estimatedMinutes: 5),
+                TaskItem(direction: "", title: "Private future", estimatedMinutes: 5, dueAt: later)
+            ]
+            // Adding 24 hours to these instants would skip or repeat a local date.
+            let now = midnight.timeIntervalSince(start) < 86_400 ? last : start
+            let snapshot = LocalWidgetSnapshot(tasks: tasks, language: .english, now: now, calendar: calendar)
+            try snapshot.write(to: url)
+            let saved = try LocalWidgetSnapshot.read(from: url)
+            let data = try Data(contentsOf: url)
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            precondition(attributes[.posixPermissions] as? Int == 0o600)
+            precondition(data.range(of: Data("Private".utf8)) == nil)
+            precondition(saved.languageCode == AppLanguage.english.rawValue)
+            let today = saved.day(at: last, calendar: calendar)!
+            precondition(today.totalCount == 8 && today.completedCount == 1)
+            precondition(today.rows.map(\.id) == [6, 0, 1, 2, 3, 4].map { pending[$0].id })
+            let first = today.rows[0]
+            precondition(first.title == "Plan 7" && first.direction == "Work" && first.estimatedMinutes == 17)
+            let next = saved.day(at: midnight, calendar: calendar)!
+            precondition(next.totalCount == 1 && next.completedCount == 0 && next.rows.map(\.id) == [tomorrow.id])
+            precondition(saved.day(at: start.addingTimeInterval(-1), calendar: calendar) == nil)
+            precondition(saved.day(at: later, calendar: calendar) == nil)
+
+            try LocalWidgetSnapshot(tasks: [], language: .simplifiedChinese, now: midnight, calendar: calendar).write(to: url)
+            let cleared = try LocalWidgetSnapshot.read(from: url)
+            precondition(cleared.languageCode == AppLanguage.simplifiedChinese.rawValue)
+            precondition(cleared.day(at: last, calendar: calendar) == nil)
+            precondition(cleared.day(at: midnight, calendar: calendar)?.totalCount == 0)
+            let replacement = try Data(contentsOf: url)
+            precondition(replacement.range(of: Data("Next day".utf8)) == nil)
+        }
+        // A midnight jump starts this day at 01:00, but the next day starts at 00:00.
+        let brazil = DayStamp.gregorian(TimeZone(identifier: "America/Sao_Paulo")!)
+        let jump = date("2018-11-04T03:00:00Z")
+        let next = date("2018-11-05T02:00:00Z")
+        let snapshot = LocalWidgetSnapshot(tasks: [], language: .english, now: jump, calendar: brazil)
+        precondition(snapshot.day(at: next, calendar: brazil)?.start == next)
+        try Data("{}".utf8).write(to: url)
+        precondition((try? LocalWidgetSnapshot.read(from: url)) == nil)
+        try FileManager.default.removeItem(at: url)
+        precondition((try? LocalWidgetSnapshot.read(from: url)) == nil)
+        precondition(!FileManager.default.fileExists(atPath: url.path))
     }
 
     @MainActor

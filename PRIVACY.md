@@ -34,7 +34,9 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 
 可选的 Mac 快速录入快捷键默认关闭。启用后，仅向系统注册指定组合键，不监听其他应用中的文本。录入解析和空档推荐均在本地进行。
 
-TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数据库。提醒使用 macOS 本地通知服务，用户可以在系统设置中撤销通知权限。
+团队签名的 Xcode 版本使用 Apple App Group 在主应用与小组件之间共享数据库。本机临时签名包的主应用会自动在 `~/Library/Application Support/TaskDeck/Widget/Today.json` 生成一份仅当前用户可读写的展示文件，即使桌面尚未添加组件也会生成。文件只保留语言、今明两天的日期和进度，以及每天最多 6 条待办的标识符、标题、方向与预计时间，不含备注、子任务、提醒或专注记录。组件对这个文件只有读取权限。主应用更新时会替换旧内容，退出后文件保留，超出这两天后组件会提示重新打开应用。删除组件不会自动删除文件。任务标题和方向可能出现在桌面，请注意共享屏幕时的隐私。
+
+提醒使用 macOS 本地通知服务，用户可以在系统设置中撤销通知权限。
 
 ### 导入与导出
 
@@ -80,7 +82,9 @@ Tasks, subtasks, focus history, and active timers are stored in an App Group SQL
 
 The optional Mac capture shortcut is off by default. It registers only the specified key combination with macOS and does not monitor text in other applications. Quick entry parsing and task suggestions run locally.
 
-The app and Widget share the same database locally through Apple App Groups. Reminders use the local macOS notification service, and notification permission can be revoked in System Settings.
+The team-signed Xcode build shares the database through an Apple App Group. The ad-hoc local app automatically maintains a user-private file at `~/Library/Application Support/TaskDeck/Widget/Today.json` even when no widget is installed. It contains the language, dates and counts for today and tomorrow, plus the ID, title, direction and estimate of up to six pending tasks per day. It excludes notes, subtasks, reminders and focus records. The widget can only read the file. Updates replace the previous contents. The file survives quitting the app or removing the widget. After both days expire, the widget asks you to reopen the app. Titles and directions can be visible when sharing your screen.
+
+Reminders use the local macOS notification service. You can revoke notification permission in System Settings.
 
 ### Import and export
 

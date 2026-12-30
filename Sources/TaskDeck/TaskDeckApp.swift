@@ -3,6 +3,9 @@ import Carbon.HIToolbox
 import Combine
 import QuartzCore
 import SwiftUI
+#if TASKDECK_LOCAL_WIDGET
+import WidgetKit
+#endif
 
 @main
 @MainActor
@@ -14,12 +17,41 @@ struct TaskDeckApp: App {
     @StateObject private var focusExperience: FocusExperienceController
     @StateObject private var focusHUD: FocusHUDController
     @StateObject private var quickCapture: QuickCaptureController
+    #if TASKDECK_LOCAL_WIDGET
+    private let widgetUpdates: AnyCancellable
+    #endif
 
     init() {
         let store = TaskStore()
         let notifications = NotificationManager()
         let focus = FocusStore()
         let language = LanguageStore()
+        #if TASKDECK_LOCAL_WIDGET
+        let dates = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange),
+                   NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification))
+            .map { _ in Date() }
+            .prepend(Date())
+        widgetUpdates = store.$tasks.combineLatest(language.$current, store.$persistenceError, dates)
+            .map { tasks, language, error, _ -> LocalWidgetSnapshot? in
+                guard error == nil else { return nil }
+                return LocalWidgetSnapshot(tasks: tasks, language: language, now: Date())
+            }
+            .removeDuplicates()
+            .sink { snapshot in
+                do {
+                    let url = try LocalWidgetSnapshot.fileURL()
+                    if let snapshot {
+                        try snapshot.write(to: url)
+                    } else if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                } catch {
+                    NSLog("TaskDeck could not publish the local widget snapshot.")
+                }
+                WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+            }
+        #endif
         let focusExperience = FocusExperienceController(
             focus: focus,
             notifications: notifications,
@@ -59,7 +91,7 @@ struct TaskDeckApp: App {
         .defaultSize(width: 1_260, height: 800)
         .commands {
             CommandMenu("TaskDeck") {
-                Button(language.text("新建精准任务", "New Precise Task")) {
+                Button(language.text("添加任务", "Add Task")) {
                     NotificationCenter.default.post(name: .taskDeckNewTask, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
@@ -446,7 +478,6 @@ private struct MenuBarQuickAddView: View {
         .frame(width: 360)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
         .onAppear {
             reference = Date()
@@ -1048,10 +1079,6 @@ private struct FocusSubtaskPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("FOCUS // SUBTASKS")
-                        .font(.system(size: 8, weight: .black))
-                        .tracking(1.0)
-                        .foregroundStyle(DeckTheme.cyan)
                     Text(language.text("当前任务步骤", "Current Task Steps"))
                         .font(.system(size: 14, weight: .black))
                 }
@@ -1139,7 +1166,6 @@ private struct FocusSubtaskPopover: View {
         .frame(width: 360)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
     }
 
@@ -1161,10 +1187,6 @@ private struct FocusTaskSwitcherPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("FOCUS // TASK SWITCHER")
-                        .font(.system(size: 8, weight: .black))
-                        .tracking(1.1)
-                        .foregroundStyle(DeckTheme.cyan)
                     Text(language.text("切换专注任务", "Switch Focus Task"))
                         .font(.system(size: 14, weight: .black))
                 }
@@ -1237,7 +1259,6 @@ private struct FocusTaskSwitcherPopover: View {
         .frame(width: 430)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
         .onAppear { searchIsFocused = true }
     }

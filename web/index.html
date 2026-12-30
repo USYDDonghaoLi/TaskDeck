@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#10151c">
 <meta name="referrer" content="no-referrer">
 <title>TaskDeck · Daily planner</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2359e5c3' d='M16 1 31 9 16 17 1 9ZM1 16l4-2 11 6 11-6 4 2-15 8ZM1 23l4-2 11 6 11-6 4 2-15 8Z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230c1016'/%3E%3Cpath d='M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3Z' fill='none' stroke='%234de5cf' stroke-width='2'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -16,15 +16,14 @@
 <div class="shell">
   <div id="shade" hidden></div>
   <aside id="sidebar" aria-label="Workspace">
-    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#59e5c3" d="M16 1 31 9 16 17 1 9Z"/><path fill="#32bbab" d="M1 16l4-2 11 6 11-6 4 2-15 8Z"/><path fill="#288286" d="M1 23l4-2 11 6 11-6 4 2-15 8Z"/></svg>TaskDeck <span class="version" title="Build {{BUILD}}">v{{VERSION}}</span><button class="icon mobile" data-action="menu" aria-label="Close menu" data-icon="close"></button></div>
-    <button data-action="new" class="primary create"><span data-icon="plus"></span>New task<kbd>N</kbd></button>
+    <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3Z"/></svg>TaskDeck <span class="version" title="Build {{BUILD}}">v{{VERSION}}</span><button class="icon mobile" data-action="menu" aria-label="Close menu" data-icon="close"></button></div>
     <nav id="views" aria-label="Task lists"></nav>
     <div id="directions"></div>
     <div class="base">
       <div id="example"></div>
       <button class="navitem" data-action="report"><span data-icon="bars"></span>Reports</button>
-      <button class="navitem" data-action="data"><span data-icon="data"></span>Import &amp; export</button>
       <div id="trash"></div>
+      <button class="navitem preferences" data-action="data" title="Workspace settings"><span data-icon="settings"></span><span>Settings<small>Import &amp; export</small></span></button>
     </div>
   </aside>
   <div class="workspace">
@@ -32,9 +31,8 @@
       <button data-action="menu" data-icon="menu" class="icon mobile" aria-label="Open menu"></button>
       <div class="heading"><h1 id="title"></h1><span id="date"></span></div>
       <button id="trial" class="mobile" data-action="clear" aria-label="Remove sample data" hidden>Sample data <span data-icon="close"></span></button>
-      <label class="search"><span data-icon="search"></span><input id="query" type="search" placeholder="Search tasks" aria-label="Search tasks"><kbd>/</kbd></label>
-      <button class="icon" data-action="data" data-icon="settings" aria-label="Workspace settings" title="Workspace settings"></button>
-      <button class="icon mobile primary" data-action="new" data-icon="plus" aria-label="New task"></button>
+      <label class="search"><span data-icon="search"></span><input id="query" type="search" placeholder="Search tasks" aria-label="Search tasks" aria-keyshortcuts="/"><kbd>/</kbd></label>
+      <button class="primary create" data-action="new" aria-label="Add task" aria-keyshortcuts="N"><span data-icon="plus"></span><span class="addText">Add task</span><kbd>N</kbd></button>
     </header>
     <div id="warning" role="alert" hidden></div>
     <section id="reminderBanner" aria-label="Task reminders" hidden>
@@ -46,54 +44,36 @@
     </section>
     <main>
       <section class="tasks" aria-label="Tasks">
-        <div id="plan" class="panel">
-          <svg class="landscape" viewBox="0 0 640 202" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
-            <defs>
-              <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#143449"/><stop offset=".54" stop-color="#207776"/><stop offset="1" stop-color="#83dbbe"/></linearGradient>
-              <radialGradient id="glow"><stop stop-color="#b3ffe1" stop-opacity=".66"/><stop offset="1" stop-color="#4bdec2" stop-opacity="0"/></radialGradient>
-              <linearGradient id="aurora" x1=".4" y1=".85" x2=".35" y2=".1"><stop stop-color="#5ef3bd" stop-opacity=".64"/><stop offset="1" stop-color="#4aeabe" stop-opacity="0"/></linearGradient>
-              <linearGradient id="rock" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#1e5362"/><stop offset="1" stop-color="#0c2538"/></linearGradient>
-              <linearGradient id="mist"><stop stop-color="#15272f"/><stop offset=".38" stop-color="#142830" stop-opacity=".98"/><stop offset=".78" stop-color="#112132" stop-opacity=".08"/></linearGradient>
-              <path id="fir" d="M0 0l-3 11h1l-3 7h2l-4 8h3l-5 8h18l-5-8h3l-4-8h2l-3-7h1z"/>
-            </defs>
-            <path fill="url(#sky)" d="M0 0h640v202H0z"/>
-            <ellipse cx="480" cy="97" rx="180" ry="140" fill="url(#glow)"/>
-            <path d="M275 116Q361 76 393 74T525 29T648 12V-55H263Z" fill="url(#aurora)"/>
-            <path d="M360 76Q412 53 455 52T640 -3V-50H400Z" fill="url(#aurora)" opacity=".62"/>
-            <g id="stars" fill="#eefff4"></g>
-            <circle cx="508" cy="57" r="42" fill="url(#glow)"/>
-            <circle cx="508" cy="57" r="13" fill="#e1fff2"/>
-            <path fill="#499592" d="M230 105l76-48 58 39 45-19 49 30 11-10 9 2 16-15 19 11 34-26 48 39 56-3v100H230z"/>
-            <path fill="#286977" d="M245 120l110-52 40 36 21 4 16 13 36-16 38 10 32-23 30 7 68-56 22 160H234Z"/>
-            <path fill="url(#rock)" d="M380 162l52-36 24-3 35-19 16 2 39-25 10 1 30-31 18 18 12 3 35 37v101H380z"/>
-            <path fill="#87c8c1" d="M586 51l-30 31-10-1-39 25 19-5 17-10 10 4 14-9-2 8 12-13 3-9 7-5 10 7z"/>
-            <path fill="#438b91" d="M586 51l6 21 12 12 9 1 12 10-9-23-12-3zM556 82l-22 26-41 16 33-23z"/>
-            <path fill="#194655" d="M180 100l85-42 94 55 33-13 35 21 57 19 48 62H180z"/>
-            <path fill="#123443" d="M420 190l60-43 39-6 29-17 52-11 40-27v119H395Z"/>
-            <path fill="#102837" d="M192 108l146 10 66 25 29 5 71 55H192Z"/>
-            <g id="forest"></g>
-            <path fill="#0c1d29" d="M315 146l66 9 61 35 49-13 39-13 23 3 87-41v80H312Z"/>
-            <path fill="url(#mist)" d="M0 0h640v202H0z"/>
-          </svg>
-          <div id="planBody"></div>
-        </div>
+        <section id="plan" aria-label="Today's plan">
+          <div id="planBody">
+            <button id="planToggle" type="button" aria-expanded="false" aria-controls="planDetails" title="Daily plan details"></button>
+            <button type="button" class="icon" data-action="budget" data-icon="edit" aria-label="Edit daily budget" title="Edit daily budget"></button>
+          </div>
+          <div id="planDetails" hidden></div>
+        </section>
         <div id="listHead">
-          <h2 id="listHeading"></h2>
-          <button class="small" id="plannerButton" type="button" data-action="planner" aria-haspopup="dialog"><span data-icon="week"></span>Planner</button>
-          <button class="small" id="filters" type="button" data-action="filters" aria-haspopup="dialog">Filters</button>
-          <label class="selectLabel"><span data-icon="sort"></span><select aria-label="Sort tasks" id="sort">
+          <div id="listSummary">
+            <h2 id="listHeading"><span id="listName"></span><span class="badge"></span></h2>
+            <button id="clearFilters" type="button" class="icon" data-action="clearFilters" aria-label="Clear filters" title="Clear filters" data-icon="close" hidden></button>
+          </div>
+          <button class="small" id="plannerButton" type="button" data-action="planner" aria-haspopup="dialog" aria-label="Planner" title="Planner"><span data-icon="week"></span><span class="toolText">Planner</span></button>
+          <div id="slotPicker" hidden>
+            <button type="button" id="slotToggle" class="small" aria-expanded="false" aria-controls="slotOptions" title="Available time">
+              <span data-icon="clock"></span><span class="slotLabel">Available time</span><span data-icon="down"></span>
+            </button>
+            <div id="slotOptions" role="group" aria-label="Available time" hidden>
+              <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="15">15 minutes</button>
+              <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="30">30 minutes</button>
+              <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="60">60 minutes</button>
+            </div>
+          </div>
+          <button class="small" id="filters" type="button" data-action="filters" aria-label="Filters" title="Filters" aria-haspopup="dialog"><span data-icon="filter"></span><span class="toolText">Filters</span></button>
+          <label class="selectLabel" title="Sort tasks"><span data-icon="sort"></span><select aria-label="Sort tasks" id="sort">
             <option value="default">Default order</option>
             <option value="due">Plan date</option>
             <option value="estimate">Longest first</option>
             <option value="newest">Newest first</option>
           </select><span data-icon="down"></span></label>
-          <div id="activeFilters" hidden><span></span><button type="button" class="small" data-action="clearFilters">Clear filters</button></div>
-          <div id="slotPicker" role="group" aria-label="Available time" hidden>
-            <span class="slotLabel"><span data-icon="clock"></span>Time available</span>
-            <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="15" aria-label="15 minutes">15m</button>
-            <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="30" aria-label="30 minutes">30m</button>
-            <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="60" aria-label="60 minutes">60m</button>
-          </div>
         </div>
         <div id="slotResults" role="region" aria-label="Suggested tasks" aria-live="polite" hidden></div>
         <div id="list"></div>
@@ -111,8 +91,8 @@
         </form>
       </section>
       <aside class="insights" aria-label="Focus and activity">
-        <section id="focus" class="panel"></section>
-        <section id="activity" class="panel">
+        <section id="focus" aria-label="Focus timer"></section>
+        <section id="activity" aria-label="Activity">
           <div class="sectionTitle">
             <h2><span data-icon="bars"></span> Activity</h2>
             <button class="small" data-action="history" aria-label="Focus history">History</button>
@@ -122,8 +102,10 @@
         </section>
       </aside>
     </main>
-    <button id="jump" hidden data-action="jump"></button>
   </div>
+  <button id="jump" hidden type="button" data-action="jump" aria-controls="focus">
+    <span data-icon="timer"></span><strong></strong><span class="jumpTask"></span><span data-icon="arrow"></span>
+  </button>
 </div>
 <dialog id="modal" aria-labelledby="modalTitle"></dialog>
 <div id="toast" role="status" hidden></div>

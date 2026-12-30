@@ -23,7 +23,9 @@ final class LanguageStore: ObservableObject {
             defaults.set(current.rawValue, forKey: Self.defaultsKey)
             if syncsSharedDefaults {
                 TaskDeckShared.storeLanguage(current)
+                #if !TASKDECK_LOCAL_WIDGET
                 WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+                #endif
             }
         }
     }

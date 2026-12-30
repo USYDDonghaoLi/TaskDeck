@@ -14,20 +14,18 @@ struct DesktopWidgetView: View {
         let pending = plan.pending
         ZStack {
             DeckTheme.void.ignoresSafeArea()
-            GridBackground().ignoresSafeArea()
 
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(DeckTheme.cyan)
-                        .frame(width: 8, height: 8)
-                        .shadow(color: DeckTheme.cyan, radius: 5)
+                    Image(systemName: "command")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(DeckTheme.cyan)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("TASKDECK // DESKTOP")
-                            .font(.system(size: 10, weight: .black))
-                            .tracking(1.0)
+                        Text("TaskDeck")
+                            .font(.system(size: 15, weight: .bold))
+                            .tracking(-0.3)
                         Text(Date.now.formatted(.dateTime.weekday(.wide).month().day().locale(language.current.locale)))
-                            .font(.system(size: 8, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(DeckTheme.muted)
                     }
                     Spacer()
@@ -43,7 +41,7 @@ struct DesktopWidgetView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(language.text("新建精准任务", "New precise task"))
+                    .accessibilityLabel(language.text("添加任务", "Add task"))
                 }
                 .padding(17)
 
@@ -56,10 +54,10 @@ struct DesktopWidgetView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(language.text("今日推进", "Today's Progress"))
+                        Text(language.text("今日进度", "Today's progress"))
                             .font(.system(size: 11, weight: .black))
-                        Text("\(plan.completedCount) DONE / \(pending.count) PENDING")
-                            .font(.system(size: 7, weight: .bold))
+                        Text(language.format("已完成 %d · 待办 %d", "%d done · %d open", plan.completedCount, pending.count))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(DeckTheme.muted)
                             .tracking(0.6)
                     }
@@ -81,16 +79,16 @@ struct DesktopWidgetView: View {
                 .padding(.horizontal, 17)
 
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 0) {
                         if pending.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: "checkmark.seal.fill")
                                     .font(.system(size: 27, weight: .light))
                                     .foregroundStyle(DeckTheme.lime)
                                 Text(language.text("队列已清空", "Queue Cleared"))
-                                    .font(.system(size: 10, weight: .bold))
-                                Text(language.text("享受片刻安静，或者注入新的任务。", "Enjoy the quiet, or inject a new task."))
-                                    .font(.system(size: 8))
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(language.text("点击右上角的加号添加任务", "Use the plus button to add a task."))
+                                    .font(.system(size: 12))
                                     .foregroundStyle(DeckTheme.muted)
                             }
                             .padding(.top, 55)
@@ -109,7 +107,6 @@ struct DesktopWidgetView: View {
             }
         }
         .foregroundStyle(DeckTheme.text)
-        .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
         .sheet(isPresented: $showingComposer, onDismiss: { editingTask = nil }) {
             TaskComposerView(editingTask: editingTask)
@@ -160,22 +157,22 @@ private struct DesktopTaskRow: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(task.title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 TaskMetadataLayout {
                     if task.priority != .normal {
                         Label(task.priority.title(in: language.current), systemImage: task.priority.symbol)
                             .foregroundStyle(task.priority == .urgent ? DeckTheme.warning : DeckTheme.violet)
                     }
-                    Text(task.displayDirection(in: language.current).uppercased())
+                    Text(task.displayDirection(in: language.current))
                         .lineLimit(1)
-                    Label("\(task.estimatedMinutes)M", systemImage: "timer")
+                    Label(DailyPlan.duration(task.estimatedMinutes), systemImage: "timer")
                     if let dueAt = task.dueAt {
                         Label(dueAt.formatted(.dateTime.hour().minute().locale(language.current.locale)),
                               systemImage: task.reminderEnabled && task.reminderAt == nil ? "bell.fill" : "clock")
                     }
                 }
-                .font(.system(size: 7, weight: .bold))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(DeckTheme.muted)
                 TaskReminderLabel(task: task)
                 TaskDeadlineLabel(task: task)
@@ -183,7 +180,7 @@ private struct DesktopTaskRow: View {
             Spacer(minLength: 2)
             Button { _ = focus.beginOrToggle(task) } label: {
                 Image(systemName: focus.active?.taskID == task.id && focus.active?.isPaused == false ? "pause.fill" : "play.fill")
-                    .font(.system(size: 8, weight: .black))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(focus.active?.taskID == task.id ? DeckTheme.void : DeckTheme.cyan)
                     .frame(width: 22, height: 22)
                     .background(focus.active?.taskID == task.id ? DeckTheme.cyan : DeckTheme.cyan.opacity(0.08))
@@ -203,10 +200,12 @@ private struct DesktopTaskRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(language.text("编辑任务", "Edit task") + " " + task.title)
         }
-        .padding(12)
-        .background(DeckTheme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DeckTheme.border))
+        .padding(.vertical, 12)
+        .padding(.horizontal, 6)
+        .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.border).frame(height: 1) }
+        .overlay(alignment: .leading) {
+            if focus.active?.taskID == task.id { Rectangle().fill(DeckTheme.cyan).frame(width: 2) }
+        }
     }
 }
 
@@ -220,7 +219,7 @@ private struct DesktopFocusStrip: View {
                 HStack(spacing: 10) {
                     Button { active.isPaused ? focus.resume() : focus.pause() } label: {
                         Image(systemName: active.isPaused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 8, weight: .black))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(DeckTheme.void)
                             .frame(width: 24, height: 24)
                             .background(DeckTheme.cyan)
@@ -232,7 +231,7 @@ private struct DesktopFocusStrip: View {
                         : language.text("暂停专注", "Pause focus"))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(active.taskTitle)
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                         Text(active.isPaused
                             ? language.text("已暂停", "PAUSED")

@@ -29,59 +29,35 @@ struct ReportPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        MetricCard(value: "\(report.completedCount)", label: language.text("已完成", "DONE"), color: DeckTheme.lime)
-                        MetricCard(value: durationText(seconds: focusSeconds), label: language.text("本期专注", "PERIOD FOCUS"), color: DeckTheme.cyan)
-                        MetricCard(
-                            value: language.format("%d 天", streak == 1 ? "%d DAY" : "%d DAYS", streak),
-                            label: language.text("连续完成", "STREAK"),
-                            color: DeckTheme.warning
-                        )
-                        MetricCard(value: durationText(minutes: report.estimatedMinutes), label: language.text("已完成任务最新估时", "LATEST EST. · DONE"), color: DeckTheme.violet)
-                    }
-
-                    Text(language.text(
-                        "本期专注包含未完成任务。已完成任务的累计专注包含此前投入。",
-                        "Period focus includes unfinished work. Completed task totals include time from earlier periods."
-                    ))
-                    .font(.system(size: 9))
-                    .foregroundStyle(DeckTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-
+                    metrics(report: report, focusSeconds: focusSeconds, streak: streak)
                     if !report.completed.isEmpty {
-                        EstimateReviewCard(review: EstimateReview(completed: report.completed, activity: activity))
+                        divider
+                        EstimateReviewSection(review: EstimateReview(completed: report.completed, activity: activity))
                     }
-
+                    divider
                     ActivityHeatmap(activity: activity, reference: reference)
-                    DirectionDistribution(tasks: report.completed)
-
+                    if !report.completed.isEmpty {
+                        divider
+                        DirectionDistribution(tasks: report.completed)
+                    }
                     if !focusSessions.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader(title: language.text("专注记录", "Focus Sessions"), count: focusSessions.count, suffix: language.text("次", focusSessions.count == 1 ? "SESSION" : "SESSIONS"))
+                        divider
+                        VStack(alignment: .leading, spacing: 12) {
+                            sectionHeader(title: language.text("专注记录", "Focus sessions"), count: focusSessions.count)
                             ForEach(focusSessions.prefix(6)) { session in
                                 FocusLogRow(session: session)
                             }
                         }
                     }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        sectionHeader(title: language.text("已完成记录", "Completed Tasks"), count: report.completedCount, suffix: language.text("项", report.completedCount == 1 ? "ITEM" : "ITEMS"))
-
+                    divider
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionHeader(title: language.text("已完成记录", "Completed tasks"), count: report.completedCount)
                         if report.completed.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "waveform.path.ecg")
-                                    .font(.system(size: 18, weight: .light))
-                                    .foregroundStyle(DeckTheme.cyan.opacity(0.7))
-                                Text(language.text("此周期暂无完成记录", "No completed tasks in this period"))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(DeckTheme.muted)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                            .background(DeckTheme.panel.opacity(0.55))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            Text(language.text("此周期暂无完成记录", "No completed tasks in this period"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(DeckTheme.muted)
                         } else {
-                            LazyVStack(spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 14) {
                                 ForEach(report.completed) { task in
                                     CompletedLogRow(task: task, comparison: activity.comparison(for: task))
                                 }
@@ -89,15 +65,17 @@ struct ReportPanel: View {
                         }
                     }
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
             }
-            .scrollIndicators(.never)
         }
-        .background(DeckTheme.panel.opacity(0.42))
+        .fontDesign(.default)
+        .background(DeckTheme.panel)
         .sheet(isPresented: $showingHistory) {
             FocusHistoryView()
                 .environmentObject(store)
                 .environmentObject(focus)
+                .environmentObject(language)
         }
         .alert(language.text("PDF 导出失败", "PDF Export Failed"), isPresented: Binding(
             get: { exportError != nil },
@@ -109,84 +87,126 @@ struct ReportPanel: View {
         }
     }
 
+    private var divider: some View {
+        Rectangle().fill(DeckTheme.border).frame(height: 1)
+    }
+
+    private func metrics(report: ReportSnapshot, focusSeconds: Int, streak: Int) -> some View {
+        let note = language.text(
+            "本期专注包含未完成任务。已完成任务的累计专注包含此前投入。",
+            "Period focus includes unfinished work. Completed task totals include time from earlier periods."
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())],
+                      alignment: .leading, spacing: 16) {
+                ReportMetric(
+                    value: "\(report.completedCount)", label: language.text("已完成", "Completed"),
+                    color: report.completedCount > 0 ? DeckTheme.lime : DeckTheme.muted
+                )
+                ReportMetric(
+                    value: durationText(seconds: focusSeconds).lowercased(), label: language.text("本期专注", "Period focus"),
+                    color: focusSeconds > 0 ? DeckTheme.cyan : DeckTheme.muted
+                )
+                ReportMetric(
+                    value: language.format("%d 天", streak == 1 ? "%d day" : "%d days", streak),
+                    label: language.text("连续完成", "Streak"),
+                    color: streak > 0 ? DeckTheme.text : DeckTheme.muted
+                )
+                ReportMetric(
+                    value: durationText(minutes: report.estimatedMinutes).lowercased(),
+                    label: language.text("已完成任务最新估时", "Latest est. · done"),
+                    color: report.estimatedMinutes > 0 ? DeckTheme.text : DeckTheme.muted
+                )
+            }
+            if focusSeconds > 0 || report.completedCount > 0 {
+                Text(note)
+                    .font(.system(size: 11))
+                    .lineSpacing(2)
+                    .foregroundStyle(DeckTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .help(note)
+    }
+
     private func header(report: ReportSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("ACTIVITY LOG")
-                        .font(.system(size: 8, weight: .black))
-                        .foregroundStyle(DeckTheme.cyan)
-                        .tracking(1.4)
-                    Text(language.text("战绩报告", "Activity Report"))
-                        .font(.system(size: 16, weight: .black))
-                }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                Text(language.text("活动报告", "Activity report"))
+                    .font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Button(action: exportPDF) {
                     Image(systemName: pdfExported ? "checkmark" : "arrow.down.doc")
-                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(pdfExported ? DeckTheme.lime : DeckTheme.muted)
-                        .frame(width: 30, height: 30)
-                        .background(DeckTheme.panelRaised)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(language.text("导出 PDF 报告", "Export PDF report"))
                 .help(language.text("导出排版 PDF 报告", "Export a formatted PDF report"))
 
                 Button(action: copyReport) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(copied ? DeckTheme.lime : DeckTheme.muted)
-                        .frame(width: 30, height: 30)
-                        .background(DeckTheme.panelRaised)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(language.text("复制 Markdown 报告", "Copy Markdown report"))
                 .help(language.text("复制 Markdown 报告", "Copy Markdown report"))
             }
+            .font(.system(size: 13, weight: .medium))
 
-            HStack(spacing: 3) {
+            HStack(spacing: 0) {
                 ForEach(ReportPeriod.allCases) { item in
-                    Button(item.title(in: language.current)) { period = item }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 9, weight: .black))
-                        .foregroundStyle(period == item ? DeckTheme.void : DeckTheme.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 29)
-                        .background(period == item ? DeckTheme.cyan : DeckTheme.panelRaised)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    Button { period = item } label: {
+                        Text(item.title(in: language.current))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(period == item ? DeckTheme.cyan : DeckTheme.muted)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .contentShape(Rectangle())
+                            .overlay(alignment: .bottom) {
+                                Rectangle()
+                                    .fill(period == item ? DeckTheme.cyan : DeckTheme.border)
+                                    .frame(height: period == item ? 2 : 1)
+                            }
+                    }
+                    .accessibilityAddTraits(period == item ? .isSelected : [])
                 }
             }
 
-            HStack {
+            HStack(spacing: 6) {
                 Text(intervalText(for: report))
-                    .font(.system(size: 8, weight: .medium))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(DeckTheme.muted)
-                Spacer()
-                Button {
-                    showingHistory = true
-                } label: {
-                    Label("Focus history", systemImage: "clock.arrow.circlepath")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(DeckTheme.cyan)
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 8)
-                        .background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 6))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+                Button { showingHistory = true } label: {
+                    let title = language.text("专注记录", "Focus history")
+                    ViewThatFits(in: .horizontal) {
+                        Label(title, systemImage: "clock.arrow.circlepath").fixedSize()
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(DeckTheme.text)
+                    .frame(minWidth: 26, minHeight: 26)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("View or correct focus records")
+                .accessibilityLabel(language.text("专注记录", "Focus history"))
+                .help(language.text("查看或更正专注记录", "View or correct focus records"))
             }
         }
-        .padding(20)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 
-    private func sectionHeader(title: String, count: Int, suffix: String) -> some View {
+    private func sectionHeader(title: String, count: Int) -> some View {
         HStack {
-            Text(title).font(.system(size: 10, weight: .black))
+            Text(title).font(.system(size: 13, weight: .semibold))
             Spacer()
-            Text("\(count) \(suffix)")
-                .font(.system(size: 7, weight: .bold))
+            Text("\(count)")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(DeckTheme.muted)
         }
     }
@@ -276,60 +296,54 @@ struct ReportPanel: View {
     }
 }
 
-private struct MetricCard: View {
+private struct ReportMetric: View {
     let value: String
     let label: String
     let color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(DeckTheme.muted)
             Text(value)
-                .font(.system(size: 16, weight: .black))
+                .font(.system(size: 19, weight: .semibold, design: .monospaced))
                 .foregroundStyle(color)
                 .lineLimit(1)
-                .minimumScaleFactor(0.65)
-            Text(label)
-                .font(.system(size: 7, weight: .black))
-                .foregroundStyle(DeckTheme.muted)
-                .tracking(0.7)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(DeckTheme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(color.opacity(0.13)))
+        .accessibilityElement(children: .combine)
     }
 }
 
-private struct EstimateReviewCard: View {
+private struct EstimateReviewSection: View {
     @EnvironmentObject private var language: LanguageStore
     let review: EstimateReview
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(language.text("估时复盘", "Estimate Review"))
-                    .font(.system(size: 10, weight: .black))
+                Text(language.text("估时复盘", "Estimate review"))
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text(review.coverage(in: language.current))
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(DeckTheme.muted)
             }
             if let totals = review.totals, let difference = totals.difference {
                 Text(difference)
-                    .font(.system(size: 15, weight: .bold).monospacedDigit())
-                    .foregroundStyle(DeckTheme.cyan)
+                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 Text(totals.times(in: language.current))
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 11).monospacedDigit())
             }
             if review.trackedCount < review.completedCount {
                 Text(language.text("未计时的任务不参与比较。", "Tasks without focus records are excluded."))
-                    .font(.system(size: 9))
+                    .font(.system(size: 11))
                     .foregroundStyle(DeckTheme.muted)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .deckPanel(radius: 11, padding: 13)
     }
 }
 
@@ -341,37 +355,42 @@ private struct ActivityHeatmap: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(language.text("近 12 周活跃度", "Activity · 12 Weeks"))
-                    .font(.system(size: 10, weight: .black))
-                Spacer()
+            HStack(spacing: 4) {
+                Text(language.text("近 12 周活跃度", "Activity · 12 weeks"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DeckTheme.text)
+                Spacer(minLength: 2)
                 Text(language.text("少", "Less"))
-                    .foregroundStyle(DeckTheme.muted)
-                ForEach(0..<4, id: \.self) { level in
-                    RoundedRectangle(cornerRadius: 2)
+                ForEach(0...4, id: \.self) { level in
+                    RoundedRectangle(cornerRadius: 1.5)
                         .fill(color(level: level))
                         .frame(width: 8, height: 8)
                 }
                 Text(language.text("多", "More"))
-                    .foregroundStyle(DeckTheme.muted)
             }
-            .font(.system(size: 7, weight: .bold))
+            .font(.system(size: 11))
+            .foregroundStyle(DeckTheme.muted)
 
             HStack(alignment: .top, spacing: 4) {
                 ForEach(0..<ReportActivity.weeks, id: \.self) { week in
                     VStack(spacing: 4) {
                         ForEach(0..<7, id: \.self) { day in
                             let item = activity.days[week * 7 + day]
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .fill(item.date > reference ? DeckTheme.panelRaised.opacity(0.35) : color(level: item.level))
+                            let tile = RoundedRectangle(cornerRadius: 3)
+                            tile.fill(item.date > reference ? DeckTheme.panelRaised.opacity(0.35) : color(level: item.level))
                                 .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    if Calendar.current.isDate(item.date, inSameDayAs: reference) {
+                                        tile.strokeBorder(DeckTheme.text, lineWidth: 1)
+                                    }
+                                }
                                 .help(helpText(for: item))
+                                .accessibilityLabel(helpText(for: item))
                         }
                     }
                 }
             }
         }
-        .deckPanel(radius: 11, padding: 13)
     }
 
     private func color(level: Int) -> Color {
@@ -398,48 +417,42 @@ private struct DirectionDistribution: View {
     let tasks: [TaskItem]
 
     private var rows: [(String, Int)] {
-        Dictionary(grouping: tasks, by: \.normalizedDirection)
-            .map { ($0.key, $0.value.count) }
-            .sorted { $0.1 > $1.1 }
-            .prefix(4)
-            .map { $0 }
+        let groups = Dictionary(grouping: tasks, by: \.normalizedDirection)
+        var counts: [(String, Int)] = groups.map { ($0.key, $0.value.count) }
+        counts.sort { left, right in
+            if left.1 != right.1 { return left.1 > right.1 }
+            return left.0 < right.0
+        }
+        return Array(counts.prefix(4))
     }
 
     var body: some View {
+        let ranked = rows
+        let maximum = max(1, ranked.first?.1 ?? 1)
         VStack(alignment: .leading, spacing: 10) {
-            Text(language.text("方向完成分布", "Completion by Direction"))
-                .font(.system(size: 10, weight: .black))
-
-            if rows.isEmpty {
-                Text(language.text("完成任务后自动生成", "Generated after you complete tasks"))
-                    .font(.system(size: 8))
-                    .foregroundStyle(DeckTheme.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ForEach(rows, id: \.0) { row in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(row.0 == "未分类" ? language.text("未分类", "Uncategorized") : row.0).lineLimit(1)
-                            Spacer()
-                            Text("\(row.1)")
-                        }
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(DeckTheme.muted)
-
-                        GeometryReader { geometry in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(DeckTheme.panelRaised)
+            Text(language.text("方向完成分布", "Completed by direction"))
+                .font(.system(size: 13, weight: .semibold))
+            ForEach(ranked, id: \.0) { row in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(row.0 == TaskItem.uncategorizedDirection ? language.text("未分类", "Uncategorized") : row.0)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(row.1)").monospacedDigit()
+                    }
+                    .font(.system(size: 12))
+                    GeometryReader { geometry in
+                        Capsule().fill(DeckTheme.panelRaised)
+                            .overlay(alignment: .leading) {
                                 Capsule()
                                     .fill(DeckTheme.cyan)
-                                    .frame(width: geometry.size.width * CGFloat(row.1) / CGFloat(max(1, rows.first?.1 ?? 1)))
+                                    .frame(width: geometry.size.width * CGFloat(row.1) / CGFloat(maximum))
                             }
-                        }
-                        .frame(height: 4)
                     }
+                    .frame(height: 3)
                 }
             }
         }
-        .deckPanel(radius: 11, padding: 13)
     }
 }
 
@@ -447,32 +460,34 @@ private struct FocusLogRow: View {
     let session: FocusSession
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(alignment: .top, spacing: 8) {
             Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(DeckTheme.cyan)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.taskTitle)
-                    .font(.system(size: 8, weight: .semibold))
-                    .lineLimit(1)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DeckTheme.muted)
+                .frame(width: 14, height: 16)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(session.taskTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .help(session.taskTitle)
+                    Spacer(minLength: 0)
+                    Text(ReportActivity.duration(session.durationSeconds).lowercased())
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .fixedSize()
+                }
                 Text(session.endedAt.formatted(date: .omitted, time: .shortened))
-                    .font(.system(size: 7))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(DeckTheme.muted)
                 if let note = session.note {
                     Text(note)
-                        .font(.system(size: 7, weight: .medium))
-                        .foregroundStyle(DeckTheme.text.opacity(0.82))
+                        .font(.system(size: 11))
+                        .foregroundStyle(DeckTheme.muted)
                         .lineLimit(2)
+                        .help(note)
                 }
             }
-            Spacer()
-            Text(ReportActivity.duration(session.durationSeconds))
-                .font(.system(size: 9, weight: .black))
-                .foregroundStyle(DeckTheme.cyan)
         }
-        .padding(9)
-        .background(DeckTheme.panel.opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -482,35 +497,45 @@ private struct CompletedLogRow: View {
     let comparison: EstimateComparison
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11))
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(DeckTheme.lime)
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 4) {
+                .frame(width: 14, height: 16)
+            VStack(alignment: .leading, spacing: 5) {
                 Text(task.title)
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(2)
-                Text(comparison.description(in: language.current))
-                    .font(.system(size: 9, weight: .medium).monospacedDigit())
-                    .fixedSize(horizontal: false, vertical: true)
+                    .help(task.title)
                 HStack {
-                    Text(task.displayDirection(in: language.current).uppercased()).lineLimit(1)
+                    Text(task.displayDirection(in: language.current)).lineLimit(1)
                     Spacer()
                     Text(task.completedAt?.formatted(date: .omitted, time: .shortened) ?? "")
+                        .fontDesign(.monospaced)
+                        .fixedSize()
                 }
-                .font(.system(size: 7, weight: .bold))
-                .foregroundStyle(DeckTheme.muted)
+                Text(comparison.description(in: language.current))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(DeckTheme.muted)
             }
+            .font(.system(size: 11))
         }
-        .padding(10)
-        .background(DeckTheme.panel.opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
 private enum HistoryScope: String, CaseIterable {
     case all = "All", today = "Today", week = "Week", month = "Month"
+
+    func title(in language: AppLanguage) -> String {
+        guard language == .simplifiedChinese else { return rawValue }
+        switch self {
+        case .all: return "全部"
+        case .today: return "今日"
+        case .week: return "本周"
+        case .month: return "本月"
+        }
+    }
 
     func records(
         _ sessions: [FocusSession], matching query: String, now: Date = Date(), timeZone: TimeZone = .current
@@ -534,7 +559,8 @@ private enum HistoryScope: String, CaseIterable {
             }
             return search.isEmpty || record.taskTitle.localizedCaseInsensitiveContains(search)
                 || record.direction.localizedCaseInsensitiveContains(search)
-                || record.historyDirection.localizedCaseInsensitiveContains(search)
+                || record.historyDirection(in: .english).localizedCaseInsensitiveContains(search)
+                || record.historyDirection(in: .simplifiedChinese).localizedCaseInsensitiveContains(search)
                 || record.note?.localizedCaseInsensitiveContains(search) == true
         }.sorted {
             if $0.startedAt != $1.startedAt { return $0.startedAt > $1.startedAt }
@@ -545,8 +571,11 @@ private enum HistoryScope: String, CaseIterable {
 }
 
 private extension FocusSession {
-    var historyDirection: String {
-        direction.isEmpty || direction == TaskItem.uncategorizedDirection ? "Uncategorized" : direction
+    func historyDirection(in language: AppLanguage) -> String {
+        if direction.isEmpty || direction == TaskItem.uncategorizedDirection {
+            return language == .simplifiedChinese ? TaskItem.uncategorizedDirection : "Uncategorized"
+        }
+        return direction
     }
     var historyDuration: String {
         durationSeconds == 0 ? "0s" : ReportActivity.duration(durationSeconds, precise: true).lowercased()
@@ -557,11 +586,12 @@ private extension FocusSession {
         func stamp(_ date: Date) -> String {
             "\(DayStamp.string(date, calendar: calendar)) \(LocalTimeInput.clock(date, in: calendar))"
         }
-        return "Start \(stamp(startedAt))    End \(stamp(endedAt))"
+        return "\(stamp(startedAt)) → \(stamp(endedAt))"
     }
 }
 
 private struct FocusHistoryView: View {
+    @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var focus: FocusStore
     @Environment(\.dismiss) private var dismiss
@@ -590,15 +620,15 @@ private struct FocusHistoryView: View {
         .background(DeckTheme.void)
         .environment(\.colorScheme, .dark)
         .interactiveDismissDisabled(editor != nil)
-        .alert("Delete focus record?", isPresented: Binding(
+        .alert(language.text("删除这条专注记录？", "Delete focus record?"), isPresented: Binding(
             get: { deletion != nil }, set: { if !$0 { deletion = nil } }
         ), presenting: deletion) { record in
-            Button("Delete record", role: .destructive) {
-                perform("Record deleted.") { try focus.deleteRecord(expected: record) }
+            Button(language.text("删除记录", "Delete record"), role: .destructive) {
+                perform(language.text("已删除记录。", "Record deleted.")) { try focus.deleteRecord(expected: record) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(language.text("取消", "Cancel"), role: .cancel) {}
         } message: { record in
-            Text("\(record.taskTitle.prefix(160))\n\(record.historyInterval)\nRecorded \(record.historyDuration)")
+            Text("\(record.taskTitle.prefix(160))\n\(record.historyInterval)\n\(record.historyDuration)")
         }
     }
 
@@ -607,38 +637,41 @@ private struct FocusHistoryView: View {
         let records = scope.records(focus.sessions, matching: query)
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Focus history").font(.title2.bold())
+                Text(language.text("专注记录", "Focus history")).font(.title2.bold())
                 Spacer()
                 Button {
                     editor = FocusRecordDraft(active: focus.active)
                 } label: {
-                    Label("Add record", systemImage: "plus")
+                    Label(language.text("添加记录", "Add record"), systemImage: "plus")
                 }
                 .disabled(taskIDs.isEmpty)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(language.text("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HStack {
-                Picker("Period", selection: $scope) {
-                    ForEach(HistoryScope.allCases, id: \.self) { Text($0.rawValue) }
+                Picker(language.text("时间范围", "Period"), selection: $scope) {
+                    ForEach(HistoryScope.allCases, id: \.self) { Text($0.title(in: language.current)) }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 248)
-                TextField("Search task, direction, or note", text: $query)
+                TextField(language.text("搜索任务、方向或备注", "Search task, direction, or note"), text: $query)
                     .textFieldStyle(.roundedBorder)
             }
             HStack {
-                Text("\(records.count) of \(focus.sessions.count) records").bold()
+                Text(language.format("%d / %d 条记录", "%d of %d records", records.count, focus.sessions.count))
+                    .monospacedDigit().bold()
                 Spacer()
-                Text("Full records in local time · Week starts Monday")
+                Text(language.text("完整记录按本地时间显示 · 每周从周一开始", "Full records in local time · Week starts Monday"))
                     .foregroundStyle(DeckTheme.muted)
             }
             .font(.caption)
             if taskIDs.isEmpty {
-                Text("Create a task before adding a record.").foregroundStyle(DeckTheme.warning)
+                Text(language.text("请先创建任务，再添加专注记录。", "Create a task before adding a record.")).foregroundStyle(DeckTheme.muted)
             }
             if records.isEmpty {
-                Text(focus.sessions.isEmpty ? "No focus records yet." : "No matching records.")
+                Text(focus.sessions.isEmpty
+                    ? language.text("还没有专注记录。", "No focus records yet.")
+                    : language.text("没有匹配的记录。", "No matching records."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .foregroundStyle(DeckTheme.muted)
             } else {
@@ -658,9 +691,9 @@ private struct FocusHistoryView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button {
-                    perform("Last change undone.") { try focus.undoLastRecordChange() }
+                    perform(language.text("已撤销上一次修改。", "Last change undone.")) { try focus.undoLastRecordChange() }
                 } label: {
-                    Label("Undo last change", systemImage: "arrow.uturn.backward")
+                    Label(language.text("撤销上一次修改", "Undo last change"), systemImage: "arrow.uturn.backward")
                 }
                 .disabled(!focus.canUndoRecordChange)
             }
@@ -671,31 +704,32 @@ private struct FocusHistoryView: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text(record.taskTitle).bold().lineLimit(1).help(record.taskTitle)
-                if removed { Text("Task removed").foregroundStyle(DeckTheme.warning).font(.caption) }
+                if removed { Text(language.text("任务已移除", "Task removed")).foregroundStyle(DeckTheme.warning).font(.caption) }
                 Spacer()
                 if record.isProtected(by: focus.active) {
-                    Label("Timer locked", systemImage: "lock")
+                    Label(language.text("计时中", "Timer locked"), systemImage: "lock")
                         .foregroundStyle(DeckTheme.warning)
                         .help(FocusRecordError.protected.localizedDescription)
                 } else {
-                    Button("Edit") { editor = FocusRecordDraft(existing: record) }
+                    Button(language.text("编辑", "Edit")) { editor = FocusRecordDraft(existing: record) }
                     Button { deletion = record } label: {
                         Image(systemName: "trash")
                     }
-                    .accessibilityLabel("Delete record")
-                    .help("Delete record")
+                    .accessibilityLabel(language.text("删除记录", "Delete record"))
+                    .help(language.text("删除记录", "Delete record"))
                 }
             }
             HStack {
-                Text(record.historyDirection).lineLimit(1).help(record.historyDirection)
+                Text(record.historyDirection(in: language.current)).lineLimit(1).help(record.historyDirection(in: language.current))
                 Spacer()
-                Text("Recorded \(record.historyDuration)").bold().foregroundStyle(DeckTheme.cyan)
+                Text(record.historyDuration).fontDesign(.monospaced).bold().foregroundStyle(DeckTheme.cyan)
             }
             Text(record.historyInterval).foregroundStyle(DeckTheme.muted).monospacedDigit()
             if let note = record.note { Text(note).lineLimit(2).help(note) }
         }
         .font(.callout)
-        .deckPanel(radius: 10, padding: 12)
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.border).frame(height: 1) }
     }
 
     private func perform(_ success: String, operation: () throws -> Void) {
@@ -805,6 +839,7 @@ private struct FocusRecordDraft {
 }
 
 private struct FocusRecordEditor: View {
+    @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var focus: FocusStore
     @State var draft: FocusRecordDraft
@@ -814,37 +849,40 @@ private struct FocusRecordEditor: View {
     var body: some View {
         let locked = draft.existing?.isProtected(by: focus.active) == true
         VStack(alignment: .leading, spacing: 16) {
-            Text(draft.existing == nil ? "Add focus record" : "Edit focus record").font(.title2.bold())
+            Text(draft.existing == nil
+                ? language.text("添加专注记录", "Add focus record")
+                : language.text("编辑专注记录", "Edit focus record"))
+                .font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let record = draft.existing {
                         Text(record.taskTitle).bold().lineLimit(2).help(record.taskTitle)
                         Text(record.historyInterval).monospacedDigit()
-                        Text("Recorded \(record.historyDuration) · \(record.historyDirection)")
+                        Text("\(record.historyDuration) · \(record.historyDirection(in: language.current))")
                             .foregroundStyle(DeckTheme.cyan)
                             .lineLimit(2)
-                            .help(record.historyDirection)
-                        Toggle("Change start or end", isOn: $draft.changeTime)
+                            .help(record.historyDirection(in: language.current))
+                        Toggle(language.text("修改开始或结束时间", "Change start or end"), isOn: $draft.changeTime)
                     } else {
                         HistoryTaskPicker(tasks: store.activeTasks, selection: $draft.taskID)
                     }
                     if draft.existing == nil || draft.changeTime {
-                        Text("Local time · \(draft.calendar.timeZone.identifier) · 24-hour HH:mm:ss")
+                        Text("\(draft.calendar.timeZone.identifier) · HH:mm:ss")
                             .foregroundStyle(DeckTheme.muted)
-                        timeRow("Start", value: $draft.start)
-                        timeRow("End", value: $draft.end)
+                        timeRow(language.text("开始", "Start"), value: $draft.start)
+                        timeRow(language.text("结束", "End"), value: $draft.end)
                         if let duration = draft.durationPreview {
-                            Text("Duration on save · \(duration)").bold().foregroundStyle(DeckTheme.cyan)
+                            Text(language.text("保存后时长", "Duration on save") + " · " + duration).bold().foregroundStyle(DeckTheme.cyan)
                         }
-                        Text("New times recalculate duration. Avoid overlaps and future times.")
+                        Text(language.text("修改时间后会重新计算时长。时间不能重叠或晚于当前时间。", "New times recalculate duration. Avoid overlaps and future times."))
                             .font(.callout).foregroundStyle(DeckTheme.muted)
                     } else {
-                        Text("Editing only the note keeps the original times and recorded duration.")
+                        Text(language.text("仅修改备注会保留原始起止时间和时长。", "Editing only the note keeps the original times and recorded duration."))
                             .font(.callout).foregroundStyle(DeckTheme.muted)
                     }
-                    Text("Note").bold()
+                    Text(language.text("备注", "Note")).bold()
                     TextEditor(text: $draft.note)
-                        .accessibilityLabel("Note")
+                        .accessibilityLabel(language.text("备注", "Note"))
                         .frame(height: 90)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(DeckTheme.border))
                 }
@@ -858,8 +896,8 @@ private struct FocusRecordEditor: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { close("") }.keyboardShortcut(.cancelAction)
-                Button("Save record", action: save)
+                Button(language.text("取消", "Cancel")) { close("") }.keyboardShortcut(.cancelAction)
+                Button(language.text("保存记录", "Save record"), action: save)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(locked || !draft.hasChanges)
             }
@@ -869,7 +907,7 @@ private struct FocusRecordEditor: View {
     private func save() {
         do {
             try draft.save(to: focus)
-            close(draft.existing == nil ? "Record added." : "Record saved.")
+            close(draft.existing == nil ? language.text("已添加记录。", "Record added.") : language.text("已保存记录。", "Record saved."))
         } catch {
             issue = error.localizedDescription
         }
@@ -878,13 +916,13 @@ private struct FocusRecordEditor: View {
     private func timeRow(_ label: String, value: Binding<LocalTimeInput>) -> some View {
         HStack(spacing: 12) {
             Text(label).frame(width: 42, alignment: .leading)
-            DatePicker("\(label) date", selection: value.day, displayedComponents: .date)
+            DatePicker(language.text("\(label)日期", "\(label) date"), selection: value.day, displayedComponents: .date)
                 .datePickerStyle(.field)
                 .labelsHidden()
                 .environment(\.calendar, draft.calendar)
                 .environment(\.timeZone, draft.calendar.timeZone)
             TextField("HH:mm:ss", text: value.time)
-                .accessibilityLabel("\(label) time")
+                .accessibilityLabel(language.text("\(label)时间", "\(label) time"))
                 .textFieldStyle(.roundedBorder)
                 .monospacedDigit()
                 .frame(width: 105)
@@ -896,14 +934,15 @@ private struct FocusRecordEditor: View {
 }
 
 private struct HistoryTaskPicker: View {
+    @EnvironmentObject private var language: LanguageStore
     let tasks: [TaskItem]
     @Binding var selection: UUID?
 
     var body: some View {
-        let labels = tasks.map(Self.label)
+        let labels = tasks.map { label($0) }
         let counts = Dictionary(grouping: labels, by: { $0 }).mapValues(\.count)
-        return Picker("Task", selection: $selection) {
-            Text("Choose a task").tag(UUID?.none)
+        return Picker(language.text("任务", "Task"), selection: $selection) {
+            Text(language.text("请选择任务", "Choose a task")).tag(UUID?.none)
             ForEach(Array(zip(tasks, labels)), id: \.0.id) { task, label in
                 let suffix = counts[label] == 1 ? "" : " · \(task.id.uuidString.suffix(8))"
                 Text(label + suffix).tag(Optional(task.id))
@@ -911,11 +950,13 @@ private struct HistoryTaskPicker: View {
         }
     }
 
-    private static func label(_ task: TaskItem) -> String {
+    private func label(_ task: TaskItem) -> String {
         let date = task.dueAt ?? task.completedAt ?? task.createdAt
-        let kind = task.dueAt != nil ? "Plan" : task.isCompleted ? "Done" : "Created"
-        let completed = task.isCompleted && task.dueAt != nil ? " · Done" : ""
+        let kind = task.dueAt != nil
+            ? language.text("计划", "Plan")
+            : task.isCompleted ? language.text("完成", "Done") : language.text("创建", "Created")
+        let completed = task.isCompleted && task.dueAt != nil ? language.text(" · 已完成", " · Done") : ""
         let clock = LocalTimeInput.clock(date, in: DayStamp.gregorian(.current)).prefix(5)
-        return "\(task.title) · \(kind) \(DayStamp.string(date)) \(clock)\(completed) · \(task.displayDirection(in: .english))"
+        return "\(task.title) · \(kind) \(DayStamp.string(date)) \(clock)\(completed) · \(task.displayDirection(in: language.current))"
     }
 }
