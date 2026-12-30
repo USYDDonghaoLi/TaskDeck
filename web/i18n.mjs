@@ -281,6 +281,8 @@ const zh = {
   "Past plan time": "已过计划时间",
   "Upcoming": "即将到来",
   "Unscheduled": "未排期",
+  "Waiting to start": "等待开始",
+  "Choose a valid earliest start between 1583 and 9999 UTC.": "请输入 1583 至 9999 年之间的有效最早开始时间（UTC）。",
   "Has deadline": "有截止日期",
   "Deadline today": "今天截止",
   "Past deadline": "已过截止日期",

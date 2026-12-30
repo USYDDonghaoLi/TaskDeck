@@ -50,6 +50,7 @@ struct TaskComposerView: View {
     @State private var priority: TaskPriority
     @State private var hasDueDate: Bool
     @State private var dueAt: Date
+    @State private var earliestStart: LocalTimeInput?
     @State private var deadlineEnabled: Bool
     @State private var deadlineDay: String?
     @State private var reminderMode: ReminderMode
@@ -79,6 +80,7 @@ struct TaskComposerView: View {
         _deadlineDay = State(initialValue: editingTask?.deadlineDay)
         let calendar = DayStamp.gregorian(.current)
         _reminderCalendar = State(initialValue: calendar)
+        _earliestStart = State(initialValue: editingTask?.availableAt.map { LocalTimeInput($0, calendar: calendar) })
         _customReminder = State(initialValue: editingTask?.reminderAt.map { LocalTimeInput($0, calendar: calendar) })
         let enabled = editingTask?.reminderEnabled == true
         _reminderMode = State(initialValue: !enabled ? .off : (editingTask?.reminderAt != nil ? .custom : .planned))
@@ -305,6 +307,50 @@ struct TaskComposerView: View {
         }
     }
 
+    private var availableAt: Date? { earliestStart?.resolved(in: reminderCalendar) }
+
+    private var validAvailability: Bool {
+        earliestStart == nil || (availableAt != nil && DayStamp.supportsReminder(availableAt))
+    }
+
+    @ViewBuilder
+    private var earliestStartOptions: some View {
+        Toggle(language.text("最早可开始", "Earliest start"), isOn: Binding(
+            get: { earliestStart != nil },
+            set: { enabled in
+                earliestStart = enabled ? LocalTimeInput(hasDueDate ? dueAt : Date(), calendar: reminderCalendar) : nil
+            }
+        ))
+        if let input = Binding($earliestStart) {
+            HStack {
+                DatePicker(language.text("开始日期", "Start date"), selection: input.day, displayedComponents: .date)
+                    .datePickerStyle(.field)
+                    .environment(\.calendar, reminderCalendar)
+                    .environment(\.timeZone, reminderCalendar.timeZone)
+                TextField("HH:mm:ss", text: input.time)
+                    .textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 90)
+                    .accessibilityLabel(language.text("最早可开始时间", "Earliest start time"))
+            }
+            Text(language.text("在此之前不推荐空档或自动排期。手动计划和提醒保持不变。",
+                               "Suggestions and automatic plans start here. Manual plans and reminders stay unchanged."))
+                .font(.caption).foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if !validAvailability {
+                Text(language.text("请填写有效日期和 24 小时时间（HH:mm:ss）。", "Enter a valid date and 24-hour time (HH:mm:ss)."))
+                    .foregroundStyle(DeckTheme.warning)
+            } else if let availableAt {
+                if deadlineEnabled, let deadlineDay, deadlineDay < DayStamp.string(availableAt, calendar: reminderCalendar) {
+                    Label(language.text("截止日早于最早可开始时间。", "Deadline is before the earliest start."),
+                          systemImage: "exclamationmark.triangle").foregroundStyle(DeckTheme.warning)
+                }
+                if hasDueDate, dueAt < availableAt {
+                    Text(language.text("手动计划早于最早可开始时间。", "Manual plan is before the earliest start."))
+                        .foregroundStyle(DeckTheme.warning)
+                }
+            }
+        }
+    }
+
     private var deadlineToggle: Binding<Bool> {
         Binding(
             get: { deadlineEnabled },
@@ -390,6 +436,7 @@ struct TaskComposerView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
 
+            earliestStartOptions
             if hasDueDate { repeatOptions }
             reminderOptions
         }
@@ -616,7 +663,7 @@ struct TaskComposerView: View {
     }
 
     private var canSave: Bool {
-        TaskItem.hasTitle(title) && validReminder && (!deadlineEnabled || deadlineDay.map(DayStamp.isValid) == true)
+        TaskItem.hasTitle(title) && validReminder && validAvailability && (!deadlineEnabled || deadlineDay.map(DayStamp.isValid) == true)
     }
 
     private func priorityColor(_ item: TaskPriority) -> Color {
@@ -646,6 +693,7 @@ struct TaskComposerView: View {
             task.reminderEnabled = reminder != nil
             task.reminderAt = customTime
             task.deadlineDay = deadline
+            task.availableAt = availableAt
             task.recurrence = rule
             task.recurrenceInterval = interval
             task.recurrenceFromCompletion = fromCompletion
@@ -665,7 +713,8 @@ struct TaskComposerView: View {
             deadlineDay: deadline,
             recurrenceInterval: interval,
             recurrenceFromCompletion: fromCompletion,
-            reminderAt: customTime
+            reminderAt: customTime,
+            availableAt: availableAt
         )
     }
 

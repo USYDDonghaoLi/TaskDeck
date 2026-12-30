@@ -346,6 +346,17 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var recurrenceFromCompletion: Bool
     var recurrenceAnchorDay: Int?
     var recurrenceOriginAt: Date?
+    var availableAt: Date?
+
+    func isWaiting(at now: Date) -> Bool {
+        !isCompleted && !isDeleted && availableAt.map { $0 > now } == true
+    }
+
+    func deadlineBeforeAvailability(calendar: Calendar = .current) -> Bool {
+        guard let availableAt, let deadlineDay else { return false }
+        return deadlineDay < DayStamp.string(availableAt, calendar: calendar)
+    }
+
 
     // A temporary move changes the booked slot, never the clock or phase of the series.
     mutating func moveOccurrence(to date: Date?, onlyThis: Bool = true, calendar: Calendar = .current) {
@@ -396,6 +407,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         reminderAt: Date? = nil,
         recurrenceAnchorDay: Int? = nil,
         recurrenceOriginAt: Date? = nil,
+        availableAt: Date? = nil,
         plannedBlocks: [ScheduledPart] = [],
         scheduleLocked: Bool = false
     ) {
@@ -414,6 +426,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.recurrence = dueAt == nil ? .none : recurrence
         self.recurrenceAnchorDay = recurrenceAnchorDay
         self.recurrenceOriginAt = recurrenceOriginAt
+        self.availableAt = availableAt
         self.deadlineDay = deadlineDay
         self.recurrenceInterval = self.recurrence.supportsInterval ? recurrenceInterval : 1
         self.recurrenceFromCompletion = self.recurrence != .none && recurrenceFromCompletion
@@ -432,7 +445,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var planToken: String {
         let stamp = dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled"
         let origin = recurrenceOriginAt.map { "#origin=\($0.timeIntervalSince1970)" } ?? ""
-        return stamp + origin + (scheduleLocked ? "#locked" : "")
+        let start = availableAt.map { "#available=\($0.timeIntervalSince1970)" } ?? ""
+        return stamp + origin + start + (scheduleLocked ? "#locked" : "")
             + plannedBlocks.map { "#\($0.startAt.timeIntervalSince1970):\($0.minutes)" }.joined()
     }
 
@@ -497,7 +511,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     // SQLite can retain legacy plan instants outside the shared JSON range.
     var hasValidScheduleFields: Bool {
-        hasValidBlocks && hasValidOrigin && (deadlineDay.map(DayStamp.isValid) ?? true)
+        hasValidBlocks && hasValidOrigin && DayStamp.supportsReminder(availableAt) && (deadlineDay.map(DayStamp.isValid) ?? true)
             && (recurrenceAnchorDay.map { (1...31).contains($0) && recurrence == .monthly && !recurrenceFromCompletion } ?? true)
             && (1...99).contains(recurrenceInterval)
             && (recurrence.supportsInterval || recurrenceInterval == 1)
@@ -513,7 +527,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     func nextOccurrence(
         after now: Date, calendar: Calendar, skipping: Bool = false
-    ) -> (dueAt: Date, deadlineDay: String?, reminderAt: Date?)? {
+    ) -> (dueAt: Date, deadlineDay: String?, reminderAt: Date?, availableAt: Date?)? {
         guard let dueAt else { return nil }
         let origin = recurrenceOriginAt ?? dueAt
         let reference = recurrenceOriginAt != nil && (!recurrenceFromCompletion || skipping) ? max(now, dueAt) : now
@@ -524,8 +538,10 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         ) else { return nil }
         let deadline = deadlineDay.flatMap { DayStamp.shifted($0, from: origin, to: next, calendar: calendar) }
         let reminder = reminderAt.flatMap { DayStamp.shiftedReminder($0, from: origin, to: next, calendar: calendar) }
-        guard deadlineDay == nil || deadline != nil, reminderAt == nil || reminder != nil else { return nil }
-        return (next, deadline, reminder)
+        let available = availableAt.flatMap { DayStamp.shiftedReminder($0, from: origin, to: next, calendar: calendar) }
+        guard deadlineDay == nil || deadline != nil, reminderAt == nil || reminder != nil,
+              availableAt == nil || available != nil else { return nil }
+        return (next, deadline, reminder, available)
     }
 
     /// A day's plan counts only work scheduled for that day. Completing a
@@ -574,6 +590,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case recurrenceFromCompletion
         case recurrenceAnchorDay
         case recurrenceOriginAt
+        case availableAt
         case createdAt
         case completedAt
         case generatedNextTaskID
@@ -631,13 +648,14 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrenceFromCompletion = recurrence != .none && fromCompletion
         recurrenceAnchorDay = try container.decodeIfPresent(Int.self, forKey: .recurrenceAnchorDay)
         recurrenceOriginAt = try container.decodeIfPresent(Date.self, forKey: .recurrenceOriginAt)
+        availableAt = try container.decodeIfPresent(Date.self, forKey: .availableAt)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
         generatedNextTaskID = try container.decodeIfPresent(UUID.self, forKey: .generatedNextTaskID)
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         subtasks = (try container.decodeIfPresent([Subtask].self, forKey: .subtasks) ?? [])
             .sorted { $0.position < $1.position }
-        guard hasValidBlocks && hasValidOrigin else {
+        guard hasValidBlocks && hasValidOrigin && DayStamp.supportsReminder(availableAt) else {
             throw DecodingError.dataCorruptedError(forKey: .plannedBlocks, in: container,
                                                    debugDescription: "Invalid task schedule")
         }
@@ -690,6 +708,7 @@ enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable, Codable {
     case today
     case upcoming
     case unscheduled
+    case waiting
     case hasDeadline
     case deadlineToday
     case pastDeadline
@@ -703,6 +722,7 @@ enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable, Codable {
         case .today: return language == .simplifiedChinese ? "今天" : "Today"
         case .upcoming: return language == .simplifiedChinese ? "未来计划" : "Upcoming"
         case .unscheduled: return language == .simplifiedChinese ? "未安排" : "Unscheduled"
+        case .waiting: return language == .simplifiedChinese ? "等待开始" : "Waiting to start"
         case .hasDeadline: return language == .simplifiedChinese ? "有截止日期" : "Has deadline"
         case .deadlineToday: return language == .simplifiedChinese ? "今天截止" : "Deadline today"
         case .pastDeadline: return language == .simplifiedChinese ? "超过截止日期" : "Past deadline"

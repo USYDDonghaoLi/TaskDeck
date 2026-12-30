@@ -174,7 +174,8 @@ enum TaskDeckShared {
                 recurrenceInterval: completed.recurrenceInterval,
                 recurrenceFromCompletion: completed.recurrenceFromCompletion,
                 reminderAt: schedule.reminderAt,
-                recurrenceAnchorDay: completed.monthlyAnchor(calendar)
+                recurrenceAnchorDay: completed.monthlyAnchor(calendar),
+                availableAt: schedule.availableAt
             )
             tasks[index].generatedNextTaskID = next.id
             tasks.append(next)

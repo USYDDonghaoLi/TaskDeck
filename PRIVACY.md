@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+最早可开始时间随任务写入本地备份与手动交接文件。
+
 按周导出的 Markdown 包含所选周的任务与投入明细，请自行保管。
 
 仅调整本次的任务会在备份中保留原始排期锚点。
@@ -101,6 +103,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Optional earliest starts are included in local backups and manual transfers.
 
 Weekly Markdown exports include task and time details. Keep them private.
 

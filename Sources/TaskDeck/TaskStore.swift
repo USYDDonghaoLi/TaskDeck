@@ -155,7 +155,7 @@ struct SlotSuggestion: Equatable, Sendable {
             recorded[session.taskID, default: 0] += session.durationSeconds
         }
         return tasks.compactMap { task -> SlotSuggestion? in
-            guard !task.isCompleted, !task.isDeleted, task.id != activeID,
+            guard !task.isCompleted, !task.isDeleted, task.id != activeID, !task.isWaiting(at: now),
                   task.visibleStart(on: now, calendar: calendar).map({ $0 < tomorrow }) ?? true else { return nil }
             let remaining = task.estimatedMinutes * 60 - recorded[task.id, default: 0]
             guard remaining > 0, remaining <= limit else { return nil }
@@ -431,10 +431,11 @@ final class TaskStore: ObservableObject {
         deadlineDay: String? = nil,
         recurrenceInterval: Int = 1,
         recurrenceFromCompletion: Bool = false,
-        reminderAt: Date? = nil
+        reminderAt: Date? = nil,
+        availableAt: Date? = nil
     ) -> TaskItem? {
         guard TaskItem.hasTitle(title), DayStamp.supportsPlan(dueAt), (1...99).contains(recurrenceInterval),
-              DayStamp.supportsReminder(reminderAt), deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
+              DayStamp.supportsReminder(availableAt), DayStamp.supportsReminder(reminderAt), deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         let task = TaskItem(
             direction: direction,
             title: title,
@@ -448,7 +449,8 @@ final class TaskStore: ObservableObject {
             deadlineDay: deadlineDay,
             recurrenceInterval: recurrenceInterval,
             recurrenceFromCompletion: recurrenceFromCompletion,
-            reminderAt: reminderAt
+            reminderAt: reminderAt,
+            availableAt: availableAt
         )
         let saved = mutateTasks(reason: "task-add") { persistedTasks in
             persistedTasks.append(task)
@@ -460,7 +462,7 @@ final class TaskStore: ObservableObject {
     @discardableResult
     func update(_ task: TaskItem, expectedPlan: String? = nil) -> TaskItem? {
         guard TaskItem.hasTitle(task.title), DayStamp.supportsPlan(task.dueAt), (1...99).contains(task.recurrenceInterval),
-              DayStamp.supportsReminder(task.reminderAt), task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
+              DayStamp.supportsReminder(task.availableAt), DayStamp.supportsReminder(task.reminderAt), task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: {
@@ -489,6 +491,7 @@ final class TaskStore: ObservableObject {
             if task.recurrence != .monthly || task.recurrenceFromCompletion { current.recurrenceAnchorDay = nil }
             current.recurrence = task.dueAt == nil ? .none : task.recurrence
             current.deadlineDay = task.deadlineDay
+            current.availableAt = task.availableAt
             current.recurrenceInterval = current.recurrence.supportsInterval ? task.recurrenceInterval : 1
             current.recurrenceFromCompletion = current.recurrence != .none && task.recurrenceFromCompletion
             current.subtasks = normalizedSubtasks(task.subtasks)
@@ -647,7 +650,12 @@ final class TaskStore: ObservableObject {
         guard !moved.isEmpty else { throw SmartScheduleError.noMoves }
         try changeSchedule(reason: "smart-schedule") { current in
             guard current == preview.original, calendar.timeZone.identifier == preview.timeZoneID,
-                  preview.moves.allSatisfy({ !$0.affectedParts.isEmpty || ($0.start ?? .distantPast) >= now }) else {
+                  preview.moves.allSatisfy({ row in
+                      guard !row.affectedParts.isEmpty || (row.start ?? .distantPast) >= now else { return false }
+                      // Keep past blocks intact. Only newly placed parts need to satisfy the earliest start.
+                      let added = Set(row.projected.scheduleParts).subtracting(row.task.scheduleParts)
+                      return added.allSatisfy { $0.startAt >= now && !row.task.isWaiting(at: $0.startAt) }
+                  }) else {
                 throw SmartScheduleError.stale
             }
             return moved
@@ -728,7 +736,7 @@ final class TaskStore: ObservableObject {
               current.estimatedMinutes == expected.estimatedMinutes,
               current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
               current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
-              same(current.recurrenceOriginAt, expected.recurrenceOriginAt),
+              same(current.recurrenceOriginAt, expected.recurrenceOriginAt), same(current.availableAt, expected.availableAt),
               current.plannedBlocks == expected.plannedBlocks, current.scheduleLocked == expected.scheduleLocked,
               current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
               current.recurrenceFromCompletion == expected.recurrenceFromCompletion,
@@ -761,6 +769,7 @@ final class TaskStore: ObservableObject {
                   current.estimatedMinutes == task.estimatedMinutes,
                   current.recurrenceAnchorDay == task.recurrenceAnchorDay,
                   current.recurrenceOriginAt?.timeIntervalSince1970 == task.recurrenceOriginAt?.timeIntervalSince1970,
+                  current.availableAt?.timeIntervalSince1970 == task.availableAt?.timeIntervalSince1970,
                   current.plannedBlocks == task.plannedBlocks, current.scheduleLocked == task.scheduleLocked,
                   current.recurrence == task.recurrence, current.recurrenceInterval == task.recurrenceInterval,
                   current.recurrenceFromCompletion == task.recurrenceFromCompletion,
@@ -773,6 +782,7 @@ final class TaskStore: ObservableObject {
             tasks[index].scheduleLocked = false
             tasks[index].deadlineDay = next.deadlineDay
             tasks[index].reminderAt = next.reminderAt
+            tasks[index].availableAt = next.availableAt
             updated = tasks[index]
             return true
         }
@@ -1043,6 +1053,8 @@ final class TaskStore: ObservableObject {
             return !task.isCompleted && task.scheduleParts.contains { $0.startAt >= tomorrow }
         case .unscheduled:
             return task.dueAt == nil
+        case .waiting:
+            return task.isWaiting(at: reference)
         case .hasDeadline:
             return task.deadlineDay != nil
         case .deadlineToday:
@@ -1312,6 +1324,7 @@ struct CapturePreview {
               lhs.recurrence == rhs.recurrence, lhs.recurrenceInterval == rhs.recurrenceInterval,
               lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
               lhs.recurrenceOriginAt == rhs.recurrenceOriginAt,
+              lhs.availableAt == rhs.availableAt,
               lhs.recurrenceFromCompletion == rhs.recurrenceFromCompletion else { return false }
         return lhs.subtasks.elementsEqual(rhs.subtasks) {
             $0.title == $1.title && $0.isCompleted == $1.isCompleted

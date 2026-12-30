@@ -100,3 +100,25 @@ test('a timer hold and multiple future conflicts are handled as one reversible e
   undoSmartPlan(deck,undo,now,[],+at(590));
   assert.deepEqual(task.plannedBlocks,blocks);
 });
+
+test('a wait keeps history and the unaffected tail while moving the early block past material arrival', () => {
+  for (const protectDeadlines of [true,false]) {
+    const tail = part(720,30);
+    const beforeArrival = part(570,60);
+    const {deck,task,affected,propose} = fixture([history,beforeArrival,tail],{busy:[],protectDeadlines});
+    saveTask(deck,{id:task.id,availableAt:at(607)},now);
+    const before = structuredClone(deck);
+    assert.deepEqual(affected(),[task.id]);
+    assert.equal(scheduleMoves(propose(660).rows[0]),false);
+    const proposal = propose(750);
+    const [row] = proposal.rows;
+    assert.deepEqual(row.affectedParts,[beforeArrival]);
+    assert.deepEqual(row.plannedBlocks,[history,part(615,60),tail]);
+    const undo = applySmartPlan(deck,proposal,now);
+    assert.deepEqual(task.plannedBlocks,row.plannedBlocks);
+    assert.equal(task.availableAt,iso(607));
+    assert.deepEqual(affected(),[]);
+    undoSmartPlan(deck,undo,now);
+    assert.deepEqual(deck,before);
+  }
+});

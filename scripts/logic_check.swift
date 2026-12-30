@@ -6,6 +6,8 @@ import UserNotifications
 struct LogicCheck {
     @MainActor
     static func main() throws {
+        try checkAvailabilityMigration()
+        try checkAvailability()
         try checkOccurrenceMoves()
         try checkLegacyTaskMigration()
         try checkLegacyFocusMigration()
@@ -853,6 +855,32 @@ struct LogicCheck {
         } catch SmartScheduleError.cannotUndo {}
         try repairs.undoSchedule(now: now, currentBusy: optionsForRepair.busy)
         precondition(repairs.tasks.first == review)
+
+        // A wait inside a future block may invalidate its start. Preserve past work
+        // and later unaffected bookings, including during apply and undo.
+        let tail = ScheduledPart(startAt: at(720), minutes: 30)
+        var waiting = review
+        waiting.availableAt = at(607)
+        waiting.estimatedMinutes = 120
+        let beforeArrival = ScheduledPart(startAt: at(570), minutes: 60)
+        waiting.plannedBlocks = [history, beforeArrival, tail]
+        try db.replaceTasks([waiting], reason: "availability-blocks")
+        let limited = ScheduleOptions(protectDeadlines: true)
+        let waitingIDs = SmartSchedule.affected(tasks: [waiting], activeID: nil, day: day, now: now,
+                                              calendar: calendar, options: limited)
+        precondition(waitingIDs == [waiting.id])
+        let narrowed = try repairs.previewSchedule(ids: waitingIDs, day: day, startMinute: 540, endMinute: 660,
+                                                  budgetMinutes: 180, now: now, options: limited)
+        precondition(narrowed.moves.isEmpty)
+        let enough = try repairs.previewSchedule(ids: waitingIDs, day: day, startMinute: 540, endMinute: 750,
+                                                budgetMinutes: 180, now: now, options: limited)
+        let relocated = ScheduledPart(startAt: at(615), minutes: 60)
+        precondition(enough.moves.first?.affectedParts == [beforeArrival])
+        precondition(enough.moves.first?.plannedBlocks == [history, relocated, tail])
+        try repairs.applySchedule(enough, now: now)
+        precondition(repairs.tasks.first?.plannedBlocks == [history, relocated, tail])
+        try repairs.undoSchedule(now: now)
+        precondition(repairs.tasks.first == waiting)
     }
 
     private static func checkSmartScheduleSlots() {
@@ -1878,7 +1906,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 9)
+        precondition(schemaVersion == 10)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -1914,7 +1942,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v9") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v10") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -1980,8 +2008,8 @@ struct LogicCheck {
         let database = try TaskDatabase(url: url)
         let upgraded = try database.loadTasks()
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(upgraded == [task] && version == 9)
-        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v9") }!
+        precondition(upgraded == [task] && version == 10)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v10") }!
         let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         precondition(backupVersion == 4)
         var edited = task
@@ -2040,10 +2068,10 @@ struct LogicCheck {
         precondition(legacy == [task] && legacy[0].effectiveReminderAt == date && before == unchanged)
         let db = try TaskDatabase(url: url)
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v9") }!
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v10") }!
         let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         let afterUpgrade = try db.loadTasks()
-        precondition(version == 9 && oldVersion == 5 && afterUpgrade == [task])
+        precondition(version == 10 && oldVersion == 5 && afterUpgrade == [task])
         var custom = task
         custom.reminderAt = date.addingTimeInterval(-123)
         let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 5, reminderEnabled: true,
@@ -2081,7 +2109,7 @@ struct LogicCheck {
         let restored = try db.loadTasks()
         let runtime = try db.loadActiveFocus()
         let restoredVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(restoredVersion == 9 && restored == [task] && runtime == active)
+        precondition(restoredVersion == 10 && restored == [task] && runtime == active)
     }
 
     private static func checkEstimateAndTimingArchive() throws {
@@ -3072,6 +3100,14 @@ extension LogicCheck {
         let busy = [DateInterval(start:next.addingTimeInterval(3600),duration:1800)]
         let later = Planner.repeatReview(for:task,at:next,tasks:[series,task],busy:busy,now:now,calendar:cal)
         precondition(later.alternative == next.addingTimeInterval(5400))
+        var waiting = task
+        waiting.availableAt = next.addingTimeInterval(5_700)
+        let available = Planner.repeatReview(for: waiting, at: next, tasks: [series, waiting], busy: busy,
+                                             now: now, calendar: cal)
+        precondition(available.alternative == next.addingTimeInterval(6_300))
+        waiting.availableAt = next.addingTimeInterval(86_400)
+        let unavailable = Planner.repeatReview(for: waiting, at: next, tasks: [series, waiting], now: now, calendar: cal)
+        precondition(unavailable.alternative == nil && unavailable.hits == clash.hits)
         let state = TaskDatabase.ScheduleState(tasks:[series,task],sessions:[],active:nil,workspace:nil)
         let batch = try BatchEdit(state:state, ids:[task.id], action:.reschedule(next), calendar:cal, now:now)
         precondition(batch.repeatHits[task.id] == clash.hits && batch.overlaps.isEmpty)
@@ -3079,6 +3115,97 @@ extension LogicCheck {
         series.recurrenceFromCompletion = true
         let estimate = Planner.repeatReview(for:task,at:next,tasks:[series],now:now,calendar:cal)
         precondition(estimate.hits.count == 1 && estimate.firm.isEmpty && estimate.alternative == nil)
+    }
+
+    private static func checkAvailabilityMigration() throws {
+        let root = temporaryRoot("TaskDeckAvailabilityMigration")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = Date(timeIntervalSince1970: 1_800_000_000)
+        for version in [8, 9] {
+            let url = root.appendingPathComponent("v\(version)/taskdeck.sqlite3")
+            let task = TaskItem(direction: "Test", title: "Recurring", estimatedMinutes: 25,
+                                dueAt: original.addingTimeInterval(3600), reminderEnabled: true, recurrence: .daily,
+                                createdAt: original, reminderAt: original.addingTimeInterval(-900),
+                                recurrenceOriginAt: version == 9 ? original : nil)
+            try TaskDatabase(url: url).replaceTasks([task])
+            let dropOrigin = version == 8 ? "ALTER TABLE tasks DROP COLUMN recurrence_origin_at;" : ""
+            try executeRawSQLite(at: url, sql: "ALTER TABLE tasks DROP COLUMN available_at; \(dropOrigin) PRAGMA user_version = \(version);")
+            let before = try Data(contentsOf: url)
+            let legacy = try TaskDatabase(url: url, readOnly: true).loadTasks()
+            let unchanged = try Data(contentsOf: url)
+            precondition(legacy == [task] && before == unchanged)
+            let db = try TaskDatabase(url: url)
+            let migrated = try db.loadTasks()
+            let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v10") }!
+            let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
+            precondition(oldVersion == version && migrated == [task])
+
+            var incoming = task
+            incoming.availableAt = original
+            incoming.notes = "Revised"
+            let bytes = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [incoming], focusSessions: [], activeFocus: nil))
+            let preview = try TaskDeckFileMerge(data: bytes, preview: db.previewImport(bytes))
+            let row = preview.conflicts[0]
+            precondition(row.parts == [.notes, .plan])
+            let mixed = try preview.resolve([row.choiceID(.notes): .local, row.choiceID(.plan): .file])
+            try db.applyImport(mixed)
+            let result = try db.loadTasks()
+            incoming.notes = task.notes
+            precondition(result == [incoming])
+        }
+    }
+
+    @MainActor
+    private static func checkAvailability() throws {
+        let root = temporaryRoot("TaskDeckAvailability")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute))!
+        }
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let now = at(7, 7), earliest = at(7, 10, 7)
+        let task = store.add(direction: "Design", title: "Waiting for materials", estimatedMinutes: 30,
+                             dueAt: nil, reminderEnabled: true, deadlineDay: "2026-03-06",
+                             reminderAt: at(7, 8), availableAt: earliest)!
+        precondition(task.deadlineBeforeAvailability(calendar: calendar))
+        precondition(store.tasks(for: .allTasks, dateFilter: .waiting, reference: now).map(\.id) == [task.id])
+        precondition(store.tasks(for: .today, searchText: "materials", dateFilter: .pastDeadline, reference: now).count == 1)
+        precondition(store.tasks(for: .allTasks, dateFilter: .waiting, reference: earliest).isEmpty)
+        func matches(_ stamp: Date) -> [SlotSuggestion] {
+            SlotSuggestion.matches(tasks: [task], sessions: [], activeID: nil, minutes: 30, now: stamp, calendar: calendar)
+        }
+        precondition(matches(earliest.addingTimeInterval(-1)).isEmpty && matches(earliest).count == 1)
+        let empty = try store.previewSchedule(ids: [task.id], day: now, startMinute: 540, endMinute: 600,
+                                              budgetMinutes: 90, now: now)
+        precondition(empty.moves.isEmpty)
+        let plan = try store.previewSchedule(ids: [task.id], day: now, startMinute: 540, endMinute: 660,
+                                             budgetMinutes: 90, now: now)
+        precondition(plan.moves.first?.start == at(7, 10, 15))
+        var later = task
+        later.availableAt = at(7, 12)
+        let changed = store.update(later)!
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        precondition(!focus.switchTo(matches(earliest)[0], now: earliest))
+        do {
+            try store.applySchedule(plan, now: now)
+            preconditionFailure("Stale schedule ignored a later start")
+        } catch SmartScheduleError.stale {}
+        precondition(store.reschedule(task, to: at(7, 11)) == nil)
+        let reloaded = TaskStore(databaseURL: url, calendar: calendar).tasks.first!
+        precondition(reloaded.availableAt == later.availableAt && reloaded.reminderAt == task.reminderAt)
+        var clear = changed
+        clear.availableAt = nil
+        precondition(store.update(clear) != nil && !store.tasks[0].isWaiting(at: now))
+        let repeating = store.add(direction: "", title: "Daily", estimatedMinutes: 30, dueAt: at(7, 11),
+                                  reminderEnabled: true, recurrence: .daily, availableAt: earliest)!
+        let moved = store.moveBlock(repeating, to: at(7, 12))!
+        precondition(moved.availableAt == earliest)
+        let next = store.skipOccurrence(moved, now: at(7, 13))!
+        precondition(next.availableAt == at(8, 10, 7) && next.dueAt == at(8, 11))
+        let successor = store.toggle(next, now: at(8, 12))!
+        precondition(successor.availableAt == at(9, 10, 7))
     }
 
     @MainActor

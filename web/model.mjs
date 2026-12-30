@@ -150,6 +150,19 @@ function readReminder(value) {
   return stamp;
 }
 
+function readAvailability(value) {
+  try { return readReminder(value); }
+  catch { throw new Error('Choose a valid earliest start between 1583 and 9999 UTC.'); }
+}
+
+export function isWaiting(task, now = new Date()) {
+  return !task.completedAt && !task.deletedAt && !!task.availableAt && Date.parse(task.availableAt) > +now;
+}
+
+export function deadlineBeforeAvailability(task) {
+  return !!task.availableAt && !!task.deadlineDay && task.deadlineDay < dayKey(task.availableAt);
+}
+
 export function effectiveReminderAt(task) {
   return task.reminderEnabled ? task.reminderAt ?? task.dueAt ?? null : null;
 }
@@ -235,6 +248,7 @@ function readTask(fields, now, previous) {
   check(!dueAt || /^\d{4}-/.test(dueAt), 'Choose a plan date within the supported range.');
   const deadlineDay = readDeadline(input.deadlineDay);
   const reminderAt = readReminder(input.reminderAt);
+  const availableAt = readAvailability(input.availableAt);
   const estimatedMinutes = input.estimatedMinutes ?? 25;
   const priority = input.priority ?? 'normal';
   const recurrence = dueAt ? input.recurrence ?? 'none' : 'none';
@@ -281,6 +295,7 @@ function readTask(fields, now, previous) {
     createdAt: iso(input.createdAt ?? now), completedAt: optionalDate(input.completedAt),
     deletedAt: optionalDate(input.deletedAt), subtasks: unique(subtasks),
     generatedNextTaskID: input.generatedNextTaskID == null ? null : uuid(input.generatedNextTaskID),
+    ...(availableAt ? {availableAt} : {}),
     ...(origin ? {recurrenceOriginAt:origin} : {})
   };
 }
@@ -311,7 +326,7 @@ export function parseDeck(source) {
   const legacy = Array.isArray(input);
   const deck = newDeck();
   if (!legacy) {
-    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 6,
+    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 7,
       'Unsupported TaskDeck archive.');
     deck.budgetMinutes = input.budgetMinutes ?? deck.budgetMinutes;
     check(Number.isInteger(deck.budgetMinutes) && deck.budgetMinutes >= 15 && deck.budgetMinutes <= 1440,
@@ -353,14 +368,15 @@ export function keepSample(workspace, id) {
 export function serializeDeck(deck, slotGoal) {
   const focusGoalSeconds = matchingSlotGoal(deck, slotGoal)?.seconds;
   // The native reader ignores the extra budget preference.
-  const schemaVersion = deck.tasks.some(t => t.recurrenceOriginAt) ? 6 : 5;
+  const schemaVersion = deck.tasks.some(t => t.availableAt) ? 7 :
+    deck.tasks.some(t => t.recurrenceOriginAt) ? 6 : 5;
   return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, exportedAt: iso(new Date())}, (key, value) =>
     value && (key.endsWith('At') || key === 'runningSince') ? iso(value) : value);
 }
 
 export const priorityFilters = {all:'All priorities',normal:'Normal',important:'Important',urgent:'Urgent'};
 export const dateFilters = {all:'All dates',overdue:'Past plan time',today:'Planned today',upcoming:'Upcoming',
-  unscheduled:'Unscheduled',hasDeadline:'Has deadline',deadlineToday:'Deadline today',pastDeadline:'Past deadline'};
+  unscheduled:'Unscheduled',waiting:'Waiting to start',hasDeadline:'Has deadline',deadlineToday:'Deadline today',pastDeadline:'Past deadline'};
 
 export function matchesTaskFilters(task, priority, filter, now = new Date()) {
   if (priority !== 'all' && task.priority !== priority) return false;
@@ -370,6 +386,7 @@ export function matchesTaskFilters(task, priority, filter, now = new Date()) {
     case 'today': return scheduleParts(task).some(p => dayKey(p.startAt) === dayKey(now));
     case 'upcoming': return !task.completedAt && scheduleParts(task).some(p => dayKey(p.startAt) > dayKey(now));
     case 'unscheduled': return !task.dueAt;
+    case 'waiting': return isWaiting(task, now);
     case 'hasDeadline': return !!task.deadlineDay;
     case 'deadlineToday': return task.deadlineDay === dayKey(now);
     case 'pastDeadline': return !task.completedAt && !!task.deadlineDay && task.deadlineDay < dayKey(now);
@@ -459,7 +476,7 @@ export function slotSuggestions(deck, minutes, now = new Date()) {
   const matches = [];
   for (const task of deck.tasks) {
     if (task.deletedAt || task.completedAt || task.id === deck.activeFocus?.taskID) continue;
-    if (task.dueAt && dayKey(visibleStart(task,today)) > today) continue;
+    if (isWaiting(task,now) || (task.dueAt && dayKey(visibleStart(task,today)) > today)) continue;
     const remainingSeconds = task.estimatedMinutes * 60 - (seconds.get(task.id) ?? 0);
     if (remainingSeconds > 0 && remainingSeconds <= minutes * 60) matches.push({task, remainingSeconds});
   }
@@ -623,7 +640,7 @@ export function repeatMoveReview(deck, task, start, busy = [], now = new Date())
     const obstacles = others.flatMap(t => scheduleParts(t).map(spanOf)).concat(holds.filter(h=>!h.tentative));
     for (let i=0;i<1440;i+=15) {
       const slot = plannerSlot(day,i), begin = Date.parse(slot);
-      if (!slot || begin <= from || begin < +now) continue;
+      if (!slot || begin <= from || begin < +now || isWaiting(task,begin)) continue;
       const finish = begin + task.estimatedMinutes*60000;
       if (finish > dayEnd) break;
       if (!obstacles.some(h=>h.from < finish && begin < h.to) && !calendarOverlap(busy,slot,task.estimatedMinutes)) {
@@ -736,7 +753,9 @@ export function saveTask(deck, fields, now = new Date()) {
   if (deck.activeFocus?.taskID === task.id && (task.completedAt || task.deletedAt)) focusStop(deck, now);
   if (previous) {
     if (!task.recurrenceAnchorDay) delete previous.recurrenceAnchorDay;
-    if (!task.recurrenceOriginAt) delete previous.recurrenceOriginAt;
+    // Keep optional fields in the same order as a freshly loaded task.
+    delete previous.availableAt;
+    delete previous.recurrenceOriginAt;
     Object.assign(previous, task);
   }
   else deck.tasks.push(task);
@@ -800,7 +819,13 @@ function nextOccurrence(task, now, skipping = false) {
       moved.setDate(moved.getDate() + shift / 86400000);
       reminderAt = readReminder(moved);
     }
-    return {dueAt: iso(candidate), deadlineDay, reminderAt, recurrenceOriginAt:null,
+    let availableAt = task.availableAt ?? null;
+    if (availableAt && shift) {
+      const moved = new Date(availableAt);
+      moved.setDate(moved.getDate() + shift / 86400000);
+      availableAt = readAvailability(moved);
+    }
+    return {dueAt: iso(candidate), deadlineDay, reminderAt, availableAt, recurrenceOriginAt:null,
       ...(monthly && !task.recurrenceFromCompletion ? {recurrenceAnchorDay: task.recurrenceAnchorDay ?? origin.getDate()} : {})};
   }
 }
@@ -1540,7 +1565,8 @@ export function affectedBookings(deck, day, now = new Date(), options = {}) {
     if (!future.length || task.id === deck.activeFocus?.taskID || task.scheduleLocked ||
         (!repairable && heldBooking(task, now, true))) continue;
     eligible.add(task.id);
-    if ((future.at(-1).from === Date.parse(lastPlanStart(task)) && lateBooking(task)) || future.some(p => busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
+    if ((future.at(-1).from === Date.parse(lastPlanStart(task)) && lateBooking(task))
+        || future.some(p => isWaiting(task,p.from) || busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
       affected.add(task.id);
     }
   }
@@ -1610,6 +1636,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     const affected = task.plannedBlocks.filter(part => {
       const span = spanOf(part);
       if (span.from <= +now || span.from >= rangeEnd || span.to <= rangeStart) return false;
+      if (isWaiting(task,span.from)) return true;
       if (options.protectDeadlines && task.deadlineDay && dayKey(new Date(span.to - 1000)) > task.deadlineDay) return true;
       const from = Math.max(rangeStart,span.from), to = Math.min(rangeEnd,span.to);
       const hits = b => b.from < to && b.to > from;
@@ -1671,7 +1698,8 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
         if (minutes <= 0) { row.fullyTracked = true; continue; }
         const busy = blocked.slice();
         for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
-        let candidates = slots;
+        const earliest = task.availableAt ? Date.parse(task.availableAt) : -Infinity;
+        let candidates = task.availableAt ? slots.filter(slot => slot.from >= earliest) : slots;
         if (row.affectedParts) {
           const repaired = repair(row,candidates,busy);
           if (repaired) {
@@ -1682,7 +1710,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
           }
           continue;
         }
-        if (keep && fitsOriginal(scheduleParts(task),minutes,busy)) {
+        if (keep && task.dueAt && !isWaiting(task,date(task.dueAt)) && fitsOriginal(scheduleParts(task),minutes,busy)) {
           row.start = task.dueAt;
           row.plannedBlocks = task.plannedBlocks;
           continue;
@@ -1748,7 +1776,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       if (row.affectedParts || !scheduleMoves(row) || !task.dueAt || (lateBooking(task) && !lateBooking(project(row)))) continue;
       const busy = blocked.slice();
       for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
-      if (fitsOriginal(scheduleParts(task),remaining(task),busy)) {
+      if (!isWaiting(task,date(task.dueAt)) && fitsOriginal(scheduleParts(task),remaining(task),busy)) {
         occupied.set(task.id,bookings.get(task.id));
         row.start = task.dueAt;
         row.plannedBlocks = task.plannedBlocks;
@@ -2374,7 +2402,7 @@ const mergeTaskGroups = {
   title:['title'], notes:['notes'], priority:['priority'], direction:['direction'], subtasks:['subtasks'],
   plan:['estimatedMinutes','originalEstimatedMinutes','dueAt','plannedBlocks','scheduleLocked','deadlineDay',
     'reminderEnabled','reminderAt','recurrence','recurrenceInterval','recurrenceFromCompletion',
-    'recurrenceAnchorDay','recurrenceOriginAt','completedAt','generatedNextTaskID']
+    'recurrenceAnchorDay','recurrenceOriginAt','availableAt','completedAt','generatedNextTaskID']
 };
 
 function mergeGroups(key, field, here, incoming, differences) {
@@ -2607,7 +2635,7 @@ export function previewCapture(deck, raw, {templateID, direction = '', now = new
     task.direction.normalize('NFC'), task.notes.normalize('NFC'), task.estimatedMinutes, task.priority,
     task.dueAt, task.deadlineDay, task.scheduleLocked, task.plannedBlocks.map(p=>[p.startAt,p.minutes]),
     task.reminderEnabled, task.reminderAt, task.recurrence, task.recurrenceInterval, task.recurrenceAnchorDay,
-    task.recurrenceOriginAt, task.recurrenceFromCompletion, task.subtasks.map(s=>[s.title.normalize('NFC'),!!s.completedAt])
+    task.recurrenceOriginAt, task.availableAt, task.recurrenceFromCompletion, task.subtasks.map(s=>[s.title.normalize('NFC'),!!s.completedAt])
   ]);
   const indexed = new Map();
   const inspect = task => {

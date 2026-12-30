@@ -40,6 +40,13 @@ struct TaskBoardView: View {
     }
 
     var body: some View {
+        let starts = store.pendingTasks.compactMap(\.availableAt).sorted()
+        TimelineView(.explicit([Date.distantPast] + starts)) { context in
+            board(reference: context.date)
+        }
+    }
+
+    private func board(reference: Date) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 let groups = groupedTasks
@@ -55,7 +62,7 @@ struct TaskBoardView: View {
                     if slotMinutes != nil && (filter == .today || (filter == .allTasks && direction != nil))
                         && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         TimeSlotSuggestions(minutes: $slotMinutes, direction: direction,
-                                            priorityFilter: priorityFilter, dateFilter: dateFilter)
+                                            priorityFilter: priorityFilter, dateFilter: dateFilter, reference: reference)
                     }
 
                     if groups.isEmpty {
@@ -276,6 +283,7 @@ private struct BatchEditor: View {
                           item.title == shown.title, item.notes == shown.notes, item.priority == shown.priority,
                           item.subtasks.map(\.title) == shown.subtasks.map(\.title),
                           item.deadlineDay == shown.deadlineDay, item.dueAt == shown.dueAt,
+                          item.availableAt == shown.availableAt, item.recurrenceOriginAt == shown.recurrenceOriginAt,
                           item.plannedBlocks == shown.plannedBlocks else { return nil }
                     return item
                 }
@@ -362,6 +370,10 @@ private struct BatchEditor: View {
                     if calendarConflicts.contains(updated.id) {
                         Text(language.text("与日历忙时重叠", "Overlaps calendar busy time")).foregroundStyle(DeckTheme.warning)
                     }
+                    if field == 0, let date = updated.dueAt, updated.isWaiting(at: date) {
+                        Text(language.text("计划早于最早可开始时间", "Plan is before the earliest start"))
+                            .foregroundStyle(DeckTheme.warning)
+                    }
                     if edit.afterDeadline.contains(updated.id) {
                         Text(language.text("计划晚于截止日期", "Planned after deadline")).foregroundStyle(DeckTheme.warning)
                     }
@@ -404,6 +416,7 @@ private struct TimeSlotSuggestions: View {
     let direction: String?
     let priorityFilter: TaskPriorityFilter
     let dateFilter: TaskDateFilter
+    let reference: Date
 
     private var focusBlocked: Bool {
         experience.pendingIdleReview != nil || experience.pomodoroBreak != nil
@@ -439,7 +452,7 @@ private struct TimeSlotSuggestions: View {
                          : language.text("请先确认离开时长。", "Review your idle time before switching tasks."))
                         .foregroundStyle(DeckTheme.warning)
                 } else {
-                    let suggestions = matches(for: minutes, now: Date())
+                    let suggestions = matches(for: minutes, now: max(reference, Date()))
                     Text(suggestions.isEmpty
                          ? language.text("没有合适的任务，请调整时长或筛选条件。", "Nothing fits. Try a different duration or filter.")
                          : language.text("剩余时间按最新估时和已记录的专注时长计算。", "Time left is based on your latest estimate and recorded focus."))
@@ -598,6 +611,7 @@ private struct TodayPulse: View {
                   item.repeats.hits.map { $0.summary(language) }.joined(separator: "\n"),
                   item.repeats.alternative.map { language.text("下个空档 · ", "Next open time · ") + $0.formatted(date: .omitted, time: .shortened) } ?? "",
                   item.busy.isEmpty ? "" : language.text("与日历忙时重叠", "Overlaps calendar busy time"),
+                  item.task.isWaiting(at: item.start) ? language.text("计划早于最早可开始时间", "Plan is before the earliest start") : "",
                   item.late ? language.text("计划晚于截止日", "Planned after deadline") : ""]
                 .filter { !$0.isEmpty }.joined(separator: "\n"))
         }
@@ -619,7 +633,7 @@ private struct TodayPulse: View {
         let spans = bounds.flatMap { CalendarAvailability.shared.intervals(in: $0) } ?? [DateInterval(start:start,duration:172800)]
         let repeats = Planner.repeatReview(for: task, at: start, tasks: store.tasks, busy: spans)
         let item = BudgetMove(task: task, start: start, conflicts: conflicts, repeats: repeats, busy: busy, late: late)
-        if conflicts.isEmpty && busy.isEmpty && repeats.hits.isEmpty && !late { apply(item) } else { proposal = item }
+        if conflicts.isEmpty && busy.isEmpty && repeats.hits.isEmpty && !late && !task.isWaiting(at: start) { apply(item) } else { proposal = item }
     }
 
     private func apply(_ item: BudgetMove) {
@@ -806,6 +820,21 @@ struct TaskDeadlineLabel: View {
     let task: TaskItem
 
     var body: some View {
+        if let available = task.availableAt, !task.isCompleted, !task.isDeleted {
+            ReminderStatus(trigger: available) { ready in
+                let risk = task.deadlineBeforeAvailability()
+                let early = task.dueAt.map { $0 < available } == true
+                TaskMetadataLayout {
+                    Label((ready ? language.text("最早可开始 ", "Earliest start ") : language.text("等待至 ", "Waiting until "))
+                          + TaskReminderLabel.timestamp(available), systemImage: ready ? "clock" : "hourglass")
+                    if risk { Text(language.text("截止日早于最早可开始时间", "Deadline is before the earliest start")) }
+                    if early { Text(language.text("计划早于最早可开始时间", "Plan is before the earliest start")) }
+                }
+                .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                .foregroundStyle(risk || early ? DeckTheme.warning : ready ? DeckTheme.muted : DeckTheme.cyan)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
         if let day = task.deadlineDay {
             let warning = DeadlineWarning.check(day, planned: task.deadlineReference, completed: task.isCompleted)
             let label = language.text("截止 \(day)", "Deadline \(day)")

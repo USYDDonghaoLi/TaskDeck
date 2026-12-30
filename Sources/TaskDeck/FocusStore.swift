@@ -313,7 +313,10 @@ final class FocusStore: ObservableObject {
     @discardableResult
     func switchTo(_ suggestion: SlotSuggestion, now: Date = Date()) -> Bool {
         let task = suggestion.task
-        guard task.id != active?.taskID, suggestion.remainingSeconds > 0,
+        guard !task.isWaiting(at: now), task.id != active?.taskID, suggestion.remainingSeconds > 0,
+              let current = try? database?.loadTasks().first(where: { $0.id == task.id }),
+              !current.isWaiting(at: now), !current.isDeleted, !current.isCompleted,
+              current.planToken == task.planToken,
               suggestion.remainingSeconds == task.estimatedMinutes * 60 - seconds(for: task.id),
               switchTo(task, now: now), let active, active.taskID == task.id else { return false }
         let goal = SlotGoal(workspace: workspace, taskID: task.id, initiatedAt: active.initiatedAt,

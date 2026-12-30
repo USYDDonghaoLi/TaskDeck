@@ -417,7 +417,8 @@ struct PlannerView: View {
         let now = Date()
         let minute = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
         let suggested = calendar.isDate(now, inSameDayAs: anchor) ? min(1_425, (minute / 15 + 1) * 15) : 540
-        let target = start ?? task.dueAt ?? Planner.slot(on: anchor, minute: suggested, calendar: calendar) ?? anchor
+        let suggestedSlot = Planner.slot(on: anchor, minute: suggested, calendar: calendar) ?? anchor
+        let target = start ?? task.dueAt ?? max(suggestedSlot, task.availableAt ?? .distantPast)
         onlyThis = true
         draft = PlannerDraft(task, start: target, calendar: calendar)
         feedback = ""
@@ -658,6 +659,10 @@ struct PlannerView: View {
                         }
                         if start == task.dueAt {
                             Text(language.text("请选择其他时间。", "Choose a different time.")).foregroundStyle(DeckTheme.muted)
+                        }
+                        if let available = task.availableAt, start < available {
+                            let stamp = PlannerText.stamp(available, calendar: calendar)
+                            notice(language.text("手动计划早于最早可开始时间 \(stamp)。", "Manual plan is before the earliest start \(stamp)."))
                         }
                         if task.recurrence != .none && start != task.dueAt { repeatMove(task, to: start) }
                         if let deadline = task.deadlineDay {
@@ -1452,6 +1457,14 @@ struct SmartScheduleView: View {
                      : split ? language.text("分段时长或空档不足，保留原计划。", "No room for all parts within block limits. Unchanged.")
                      : language.text("工作时间内缺少连续空档，保留原计划。", "No continuous slot in work hours. Unchanged."))
                     .foregroundStyle(DeckTheme.muted)
+            }
+            if let available = task.availableAt {
+                Text(language.text("最早可开始 ", "Earliest start ") + PlannerText.stamp(available, calendar: calendar))
+                    .foregroundStyle(DeckTheme.muted)
+                if task.deadlineBeforeAvailability(calendar: calendar) {
+                    Text(language.text("截止日早于最早可开始时间。", "Deadline is before the earliest start."))
+                        .foregroundStyle(DeckTheme.warning)
+                }
             }
             if let deadline = task.deadlineDay {
                 let last = proposed.deadlineReference

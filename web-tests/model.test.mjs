@@ -898,7 +898,7 @@ test('invalid or ambiguous imports and edits do not replace valid data', () => {
   const task = saveTask(deck, {title: 'Keep', subtasks: ['One']});
   const encoded = serializeDeck(deck);
   for (const invalid of [
-    {...deck, schemaVersion: 7}, {...deck, tasks: [task, task]},
+    {...deck, schemaVersion: 8}, {...deck, tasks: [task, task]},
     {...deck, activeFocus: {taskID: task.id, accumulatedSeconds: -1}},
     [{title: ' '}], [{title: 'Bad date', dueAt: '2026-02-30'}],
     [{title: 'Bad ID', id: 'invalid'}], [{title: 'Bad priority', priority: 'later'}],

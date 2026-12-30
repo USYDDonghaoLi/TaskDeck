@@ -1,4 +1,4 @@
-import {newDeck, repeatReservations, repeatMask, repeatPreview, occurrenceMove, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repeatMask, repeatPreview, occurrenceMove, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
   decodeWorkspace, snapshotTiming, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
@@ -107,6 +107,7 @@ const storageKey = 'taskdeck.web.v1';
 const reminderKey = 'taskdeck.reminders.v1';
 let reminderCheckpoint = [], lastCheckpoint = '', shownReminders = [], remindersSuspended = false;
 let reminderLabels = [];
+let nextAvailabilityAt = Infinity;
 let saved = null, state, locked = false, pendingRefresh = false;
 function decode(raw) {
   const data = decodeWorkspace(raw);
@@ -301,11 +302,14 @@ $('#planToggle').onclick = () => {
   $('#planToggle').setAttribute('aria-expanded', String(!details.hidden));
 };
 
-function deadlineWarning(deadline, plan) {
+function deadlineWarning(deadline, plan, availableAt) {
   if (!deadline) return '';
   const warnings = [];
   if (deadline < today) warnings.push(ui('Overdue'));
   if (plan && plan > deadline) warnings.push(ui('Planned after deadline'));
+  if (deadlineBeforeAvailability({availableAt,deadlineDay:deadline})) {
+    warnings.push(tr('Deadline is before the earliest start','截止日早于最早可开始时间'));
+  }
   return warnings.join(' · ');
 }
 
@@ -316,7 +320,10 @@ function row(t) {
   const planDay = shown && dayKey(shown);
   const overdue = !done && !t.deletedAt && planDay && planDay < today;
   const plan = t.dueAt ? ui('Plan ') + (planDay===today ? time(shown) : fmt(shown,{month:'short',day:'numeric'})) : ui('Inbox');
-  const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, deadlineReference(t));
+  const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, deadlineReference(t), t.availableAt);
+  const early = t.dueAt && t.availableAt && t.dueAt < t.availableAt;
+  const availability = !t.availableAt || done || t.deletedAt ? '' :
+    `<span class="deadline${early?' late':''}">${isWaiting(t) ? tr('Waiting until ','等待至 ') : tr('Earliest start ','最早可开始 ')}${esc(reminderLabel(t.availableAt))}${early ? ' · '+tr('Plan is before the earliest start','计划早于最早可开始时间') : ''}</span>`;
   const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
   const past = !done && t.reminderAt && Date.parse(t.reminderAt) <= Date.now();
   const reminder = t.reminderAt ? `<span class="customReminder${past ? ' past' : ''}" data-reminder-at="${esc(t.reminderAt)}">
@@ -333,7 +340,7 @@ function row(t) {
       <strong>${priority}<span>${esc(t.title)}</span></strong>
       <span class="meta"><span class="group">${esc(group)}</span>
       <span class="${overdue?'late':''}">${overdue ? ui('Overdue') + ' · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} ${ui('est.')}</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
-      ${deadline}${reminder}
+      ${availability}${deadline}${reminder}
     </button>
     ${t.deletedAt?`<button data-action="restore" class="small">${ui('Restore')}</button>`:`
     ${!done&&!t.dueAt?`<button data-action="schedule" class="small">${ui('Today')}</button>`:skip}
@@ -361,6 +368,8 @@ function renderList() {
   $('#date').textContent = fmt(new Date(),{weekday:'long',month:'long',day:'numeric'});
   $('#plan').hidden = !!q || !!direction || view!=='today';
   const now = new Date();
+  nextAvailabilityAt = state.deck.tasks.reduce((earliest, task) =>
+    isWaiting(task,now) ? Math.min(earliest,Date.parse(task.availableAt)) : earliest, Infinity);
   const matches = searchTasks(state.deck,{query:q, view, direction, limitToList},now);
   $('#searchScope').hidden = !q;
   $('#globalScope').textContent = tr('Everywhere','全局');
@@ -887,7 +896,8 @@ function dataDialog() {
     <div class="shortcuts"><button type="button" class="secondary" data-action="budget">${ui('Daily budget')}</button>
     <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
     ${state.samples.length?`<p>${state.samples.length} · ${ui('Sample tasks and their focus history are excluded from backups.')}</p><button class="small" type="button" data-action="clear">${ui('Remove sample data')}</button>`:''}
-    ${state.deck.tasks.some(t => t.recurrenceOriginAt) ? `<p>${tr('Backups with one-off moves require TaskDeck 3.19 or later.', '含单次改期的备份需要 TaskDeck 3.19 或更高版本。')}</p>` : ''}
+    ${state.deck.tasks.some(t => t.availableAt) ? `<p>${tr('Backups with earliest starts require TaskDeck 3.21 or later.', '含最早开始时间的备份需要 TaskDeck 3.21 或更高版本。')}</p>` :
+      state.deck.tasks.some(t => t.recurrenceOriginAt) ? `<p>${tr('Backups with one-off moves require TaskDeck 3.19 or later.', '含单次改期的备份需要 TaskDeck 3.19 或更高版本。')}</p>` : ''}
     <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
     <div class="sectionTitle">${tr('Merge across devices', '跨设备合并')}</div>
     <p>${tr('Export JSON on the other device. Select it here to compare tasks, Trash and focus history without replacing this workspace. No account or upload.', '在另一端导出 JSON，选取文件即可对比任务、回收站和专注记录，保留本机独有数据。无需账号，文件不会上传。')}</p>
@@ -1265,6 +1275,7 @@ function refresh() {
     tick();
     if(Math.floor(lastCheck/15000)!==Math.floor(now/15000)) renderActivity();
   }
+  if (now >= nextAvailabilityAt || now < lastCheck) renderList();
   // Update the affected label in place without disturbing a focused row or draft.
   for (const {label, at} of reminderLabels) {
     const past = at <= now;
@@ -1300,6 +1311,11 @@ function editor(t) {
     const local = value?.length === 16 ? value + ':00' : value;
     return reminderSeed && local === recordLocal(reminderSeed) ? reminderSeed : inputInstant(local);
   }
+  function availableTime(value) {
+    if (!value) return null;
+    const local = value.length === 16 ? value + ':00' : value;
+    return t?.availableAt && recordLocal(t.availableAt) === local ? t.availableAt : inputInstant(local);
+  }
   const localTime = date => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   const choices = (values, current) => values.map(value =>
     option(value, ui(value[0].toUpperCase() + value.slice(1)), current)).join('');
@@ -1324,6 +1340,14 @@ function editor(t) {
       <label>${ui('Plan time')}<input type="time" name="time" required></label>
       <label>${ui('Deadline')}<input type="date" name="deadlineDay" min="1583-01-01" max="9999-12-31" value="${esc(t?.deadlineDay)}"></label>
     </div>
+    <details ${t?.availableAt ? 'open' : ''}>
+      <summary>${tr('Earliest start','最早可开始')}</summary>
+      <label>${tr('Date and time','日期和时间')}
+        <input type="datetime-local" step="1" name="availableAt" min="1583-01-01T00:00" max="9999-12-31T23:59:59" value="${t?.availableAt ? esc(recordLocal(t.availableAt)) : ''}">
+      </label>
+      <button type="button" class="small" data-clear-availability>${tr('Clear earliest start','清除最早开始时间')}</button>
+      <p>${tr('Suggestions and automatic plans start here. Manual plans and reminders stay unchanged.', '在此之前不推荐空档或自动排期。手动计划和提醒保持不变。')}</p>
+    </details>
     <p class="deadline late" data-deadline-warning role="status"></p>
     <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${ui(name)}</button>`).join('')}</div>
     <div class="pair">
@@ -1377,6 +1401,7 @@ function editor(t) {
     saveTask(deck, {
       id: t?.id, title: data.get('title'), direction: data.get('direction'), notes: data.get('notes'),
       estimatedMinutes: Number(data.get('estimatedMinutes')), priority: data.get('priority'), dueAt,
+      availableAt:availableTime(data.get('availableAt')),
       deadlineDay: data.get('deadlineDay') || null, reminderEnabled: data.get('reminderMode') !== 'off',
       reminderAt: data.get('reminderMode') === 'custom' ? customReminder(data.get('reminderAt')) : null,
       recurrence: data.get('recurrence') === 'selectedDays' ? 'days-' + selectedMask() : data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
@@ -1449,8 +1474,13 @@ function editor(t) {
     const start = unchanged ? t.dueAt : plannerInstant(day,clock);
     const reference = unchanged && estimate === t.estimatedMinutes ? deadlineReference(t)
       : start && fields.estimatedMinutes.validity.valid ? lastOccupiedDay(start,estimate) : null;
-    form.querySelector('[data-deadline-warning]').textContent = t?.completedAt ? ''
-      : deadlineWarning(fields.deadlineDay.value, reference);
+    const warning = form.querySelector('[data-deadline-warning]');
+    try {
+      const availableAt = availableTime(fields.availableAt.value);
+      const early = start && availableAt && Date.parse(start) < +new Date(availableAt);
+      warning.textContent = t?.completedAt ? '' : [deadlineWarning(fields.deadlineDay.value,reference,availableAt),
+        early && tr('Manual plan is before the earliest start','手动计划早于最早可开始时间')].filter(Boolean).join(' · ');
+    } catch (e) { warning.textContent = ui(e.message); }
   }
   function schedule(date) {
     fields.day.value = date ? dayKey(date) : '';
@@ -1464,6 +1494,8 @@ function editor(t) {
   fields.reminderMode.addEventListener('change', syncReminder);
   fields.reminderAt.addEventListener('input', syncReminder);
   fields.deadlineDay.addEventListener('input', syncSchedule);
+  fields.availableAt.addEventListener('input', syncSchedule);
+  form.querySelector('[data-clear-availability]').onclick = () => { fields.availableAt.value = ''; syncSchedule(); };
   for (const control of [fields.recurrence,fields.recurrenceFromCompletion,fields.recurrenceInterval,fields.time,dayBox,fields.moveScope]) {
     control.addEventListener('change', syncSchedule);
   }
@@ -1544,6 +1576,7 @@ function budgetEditor() {
       for (const {task, conflicts, repeats, late, calendarOverlap} of proposal) {
         if (repeats.hits.length) warnings.push(task.title + ' · ' + repeatWarnings(repeats));
         if (repeats.alternative) warnings.push(nextOpenLabel(repeats.alternative));
+        if (isWaiting(task,target)) warnings.push(tr('Plan is before the earliest start','计划早于最早可开始时间') + ' · ' + task.title);
         if (late) warnings.push(ui('Planned after deadline') + ' · ' + task.title);
         if (calendarOverlap) warnings.push(tr('Overlaps calendar busy time','与日历忙时重叠') + ' · ' + task.title);
         if (conflicts.length) warnings.push(ui('{0} conflicts with {1}', task.title, conflicts.map(t => t.title).join(', ')));
@@ -2078,7 +2111,8 @@ function placementEditor(context, task, dropped, stamp) {
     form.querySelector('[data-open-smart]').onclick = () => openSmartPlan(task.scheduleLocked ? [] : [task.id]);
     return;
   }
-  const initial = dropped || task.dueAt || plannerSuggestion(context.day);
+  const suggested = plannerSuggestion(context.day);
+  const initial = dropped || task.dueAt || (task.availableAt && (!suggested || task.availableAt > suggested) ? task.availableAt : suggested);
   const clock = initial ? plannerTime(initial) : '09:00';
   const day = initial ? dayKey(initial) : context.day;
   let approved;
@@ -2136,8 +2170,9 @@ function placementEditor(context, task, dropped, stamp) {
     const conflicts = plannerConflicts(state.deck, task, start);
     const repeats = repeatMoveReview(state.deck,task,start,calendarIntervals);
     const busy = calendarBusy(calendarIntervals,{start:Date.parse(start),end:Date.parse(start)+task.estimatedMinutes*60000}).length;
-    const warning = deadlineWarning(task.deadlineDay, lastOccupiedDay(start, task.estimatedMinutes));
+    const warning = deadlineWarning(task.deadlineDay, lastOccupiedDay(start, task.estimatedMinutes), task.availableAt);
     preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
+      ${isWaiting(task,new Date(start)) ? `<p class="deadline late">${tr('Manual plan is before the earliest start','手动计划早于最早可开始时间')} · ${esc(reminderLabel(task.availableAt))}</p>` : ''}
       ${busy ? `<p class="deadline late">${tr('Overlaps calendar busy time','与日历忙时重叠')}</p>` : ''}
       ${repeatedDay(start) ? `<p>${ui('New times use the first occurrence of a repeated hour.')}</p>` : ''}
       ${Date.parse(start) < Date.now() ? `<p class="deadline late">${ui('This start is in the past.')}</p>` : ''}
@@ -2640,6 +2675,8 @@ function openSmartPlan(preselected = []) {
           const parts = scheduleParts(changed.get(task.id) ?? task);
           const last = parts.at(-1);
           const late = last && task.deadlineDay && lastOccupiedDay(last.startAt,last.minutes) > task.deadlineDay;
+          const available = task.availableAt ? '<br>' + tr('Earliest start ','最早可开始 ') + esc(reminderLabel(task.availableAt)) : '';
+          const risk = deadlineBeforeAvailability(task) ? '<br>'+tr('Deadline is before the earliest start','截止日早于最早可开始时间') : '';
           const span = list => list.map(p => {
             const end = new Date(Date.parse(p.startAt)+p.minutes*60000);
             return dayKey(p.startAt)+' '+time(p.startAt)+' – '+(dayKey(end) === dayKey(p.startAt) ? '' : dayKey(end)+' ')+time(end);
@@ -2653,7 +2690,7 @@ function openSmartPlan(preselected = []) {
             : !start ? (options.split ? tr('No room for all parts within block limits · unchanged','分段时长或空档不足 · 保留原计划')
               : tr('No continuous slot in work hours · unchanged','工作时间内缺少连续空档 · 保留原计划'))
             : (changed.has(task.id) ? before+' →<br>' : tr('Unchanged','无需调整')+'<br>') + span(parts);
-          return `<div class="smartRow"><span>${esc(task.title)}</span><strong class="${late || !start?'late':''}">${result}${late?' · '+tr('Past deadline','超出截止日'):''}</strong></div>`;
+          return `<div class="smartRow"><span>${esc(task.title)}</span><strong class="${late || risk || !start?'late':''}">${result}${available}${risk}${late?' · '+tr('Past deadline','超出截止日'):''}</strong></div>`;
         }).join('');
       proposal = {day,startMinute,endMinute,rows,options,context:scheduleContext(state.deck)};
       submit.disabled = !moves.length;
@@ -2965,6 +3002,7 @@ function openBatchEditor() {
             <span>${esc(display(before))} → ${esc(display(task[field]))}</span>
             ${repeats?.hits.length ? `<span class="isLate">${esc(repeatWarnings(repeats))}</span>` : ''}
             ${repeats?.alternative ? `<span>${esc(nextOpenLabel(repeats.alternative))}</span>` : ''}
+            ${field === 'dueAt' && isWaiting(task,new Date(task.dueAt)) ? `<span class="isLate">${tr('Plan is before the earliest start','计划早于最早可开始时间')}</span>` : ''}
             ${overlap ? `<span class="isLate">${tr('Overlapping plans','计划重叠')}</span>` : ''}
             ${calendarOverlap ? `<span class="isLate">${tr('Overlaps calendar busy time','与日历忙时重叠')}</span>` : ''}
             ${late ? `<span class="isLate">${ui('Planned after deadline')}</span>` : ''}
@@ -3534,6 +3572,7 @@ function fileMergeDialog(preview, file, handle) {
     recurrenceFromCompletion: tr('Repeat after completion', '按完成日重复'),
     recurrenceAnchorDay: tr('Monthly anchor day', '每月基准日'),
     recurrenceOriginAt: tr('Original repeat time', '原重复时间'),
+    availableAt: tr('Earliest start','最早可开始'),
     completedAt: tr('Completed', '完成时间'),
     generatedNextTaskID: tr('Next task ID', '下一项任务 ID'),
     deletedAt: tr('Moved to Trash', '移至回收站时间'),

@@ -51,3 +51,15 @@ test('completion estimates are informational and exact ending boundaries remain 
   assert.equal(review.alternative,undefined);
   movePlan(deck,task,at(2),[],[],now);
 });
+
+test('repeat alternatives wait for materials without hiding the original conflict', () => {
+  const {deck,task,series} = sample();
+  saveTask(deck,{id:task.id,availableAt:at(2,10,35)},now);
+  const review = repeatMoveReview(deck,task,at(2),[],now);
+  assert.equal(Date.parse(review.alternative),+at(2,10,45));
+  assert.equal(review.firm[0].id,series.id);
+  saveTask(deck,{id:task.id,availableAt:at(3)},now);
+  const later = repeatMoveReview(deck,task,at(2),[],now);
+  assert.equal(later.alternative,undefined);
+  assert.deepEqual(later.firm,review.firm);
+});

@@ -140,7 +140,12 @@ struct SettingsView: View {
                         .lineLimit(2)
                 }
 
-                if store.tasks.contains(where: { $0.recurrenceOriginAt != nil }) {
+                if store.tasks.contains(where: { $0.availableAt != nil }) {
+                    Text(language.text("含最早开始时间的备份需要 TaskDeck 3.21 或更高版本。",
+                                       "Backups with earliest starts require TaskDeck 3.21 or later."))
+                        .font(.caption)
+                        .foregroundStyle(DeckTheme.muted)
+                } else if store.tasks.contains(where: { $0.recurrenceOriginAt != nil }) {
                     Text(language.text("含单次改期的备份需要 TaskDeck 3.19 或更高版本。",
                                        "Backups with one-off moves require TaskDeck 3.19 or later."))
                         .font(.caption)
@@ -964,6 +969,7 @@ private struct SharedFileReview: View {
         case "recurrence": return language.text("重复规则", "Repeat rule")
         case "recurrenceInterval": return language.text("重复间隔", "Repeat interval")
         case "recurrenceFromCompletion": return language.text("按完成日重复", "Repeat after completion")
+        case "availableAt": return language.text("最早可开始", "Earliest start")
         case "recurrenceOriginAt": return language.text("原重复时间", "Original repeat time")
         case "recurrenceAnchorDay": return language.text("每月基准日", "Monthly anchor day")
         case "completedAt": return language.text("完成时间", "Completed")

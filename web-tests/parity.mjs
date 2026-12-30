@@ -22,6 +22,8 @@ function cycle(fields, schemaVersion) {
 }
 cycle({dueAt:'2027-05-01T11:00:00Z',recurrence:'daily',recurrenceOriginAt:'2027-05-01T09:00:00Z',
   reminderEnabled:true, reminderAt:'2027-05-01T08:30:00Z'}, 6);
+cycle({dueAt:'2027-05-01T11:00:00Z',recurrence:'daily',recurrenceOriginAt:'2027-05-01T09:00:00Z',
+  reminderEnabled:true, reminderAt:'2027-05-01T08:30:00Z',availableAt:'2027-05-01T08:15:00Z'}, 7);
 
 assert.equal(deck.schemaVersion, 5);
 assert.equal(scheduled.originalEstimatedMinutes, 60);

@@ -84,7 +84,7 @@ enum Planner {
         }
         for minute in stride(from: 0, to: 1440, by: 15) {
             guard let candidate = slot(on: start, minute: minute, calendar: calendar),
-                  candidate > start, candidate >= now else { continue }
+                  candidate > start, candidate >= now, !task.isWaiting(at: candidate) else { continue }
             let finish = candidate.addingTimeInterval(Double(task.estimatedMinutes) * 60)
             guard finish <= dayEnd else { break }
             if !obstacles.contains(where: { $0.start < finish && $0.end > candidate }) {
@@ -420,7 +420,7 @@ enum SmartSchedule {
                   repairable || !held(task, now: now, options: safe) else { continue }
             eligible.insert(task.id)
             if (future.last == task.scheduleParts.last && late(task, calendar: local)) || future.contains(where: { part in
-                busy.contains { $0.start < min(end, part.end) && $0.end > max(start, part.startAt) }
+                task.isWaiting(at: part.startAt) || busy.contains { $0.start < min(end, part.end) && $0.end > max(start, part.startAt) }
             }) { affected.insert(task.id) }
         }
         var longest: (id: UUID, part: ScheduledPart)?
@@ -487,6 +487,7 @@ enum SmartSchedule {
             guard task.plannedBlocks.count > 1, task.recurrence == .none else { continue }
             let affected = task.plannedBlocks.filter { part in
                 guard part.startAt > now, part.startAt < rangeEnd, part.end > rangeStart else { return false }
+                if task.isWaiting(at: part.startAt) { return true }
                 if options.protectDeadlines, let deadline = task.deadlineDay,
                    DayStamp.string(part.lastOccupiedSecond, calendar: local) > deadline { return true }
                 let from = max(rangeStart, part.startAt), to = min(rangeEnd, part.end)
@@ -554,7 +555,7 @@ enum SmartSchedule {
                     for (id, parts) in occupied where id != task.id {
                         busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
                     }
-                    var candidates = slots
+                    var candidates = task.availableAt.map { date in slots.filter { $0.start >= date } } ?? slots
                     if !result[index].affectedParts.isEmpty {
                         if let repaired = repair(result[index], slots: candidates, busy: busy) {
                             released = released || repaired != task.plannedBlocks
@@ -564,7 +565,8 @@ enum SmartSchedule {
                         }
                         continue
                     }
-                    if keep && fitsOriginal(task.scheduleParts, minutes: minutes, busy: busy) {
+                    if keep, let original = task.dueAt, !task.isWaiting(at: original),
+                       fitsOriginal(task.scheduleParts, minutes: minutes, busy: busy) {
                         result[index].start = task.dueAt
                         result[index].plannedBlocks = task.plannedBlocks
                         continue
@@ -642,7 +644,8 @@ enum SmartSchedule {
                 for (id, parts) in occupied where id != task.id {
                     busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
                 }
-                if fitsOriginal(task.scheduleParts, minutes: remaining(task), busy: busy) {
+                if let original = task.dueAt, !task.isWaiting(at: original),
+                   fitsOriginal(task.scheduleParts, minutes: remaining(task), busy: busy) {
                     occupied[task.id] = task.scheduleParts
                     best[index].start = task.dueAt
                     best[index].plannedBlocks = task.plannedBlocks
