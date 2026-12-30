@@ -10,14 +10,14 @@ struct TaskDeckArchive: Codable {
     let focusGoalSeconds: Int?
 
     init(
-        schemaVersion: Int = 5,
+        schemaVersion: Int? = nil,
         exportedAt: Date = Date(),
         tasks: [TaskItem],
         focusSessions: [FocusSession],
         activeFocus: ActiveFocus?,
         focusGoalSeconds: Int? = nil
     ) {
-        self.schemaVersion = schemaVersion
+        self.schemaVersion = schemaVersion ?? (tasks.contains { $0.recurrenceOriginAt != nil } ? 6 : 5)
         self.exportedAt = exportedAt
         self.tasks = tasks
         self.focusSessions = focusSessions
@@ -162,7 +162,7 @@ extension ActiveFocus {
 }
 
 enum TaskDeckArchiveCodec {
-    static let supportedSchemas = 1...5
+    static let supportedSchemas = 1...6
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
         guard archive.tasks.allSatisfy(\.hasValidSchedule) else {
             throw TaskDatabaseError(operation: "Export JSON", message: "Invalid plan, reminder, deadline or repetition")
@@ -304,7 +304,7 @@ struct TaskDeckFileMerge {
             case "subtasks": return .subtasks
             case "estimatedMinutes", "originalEstimatedMinutes", "dueAt", "plannedBlocks", "scheduleLocked",
                  "deadlineDay", "reminderEnabled", "reminderAt", "recurrence", "recurrenceInterval",
-                 "recurrenceFromCompletion", "recurrenceAnchorDay", "completedAt", "generatedNextTaskID":
+                 "recurrenceFromCompletion", "recurrenceAnchorDay", "recurrenceOriginAt", "completedAt", "generatedNextTaskID":
                 return .plan
             default: return .record
             }

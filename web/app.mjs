@@ -1,4 +1,4 @@
-import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+import {newDeck, repeatReservations, repeatMask, repeatPreview, occurrenceMove, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
   decodeWorkspace, snapshotTiming, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
@@ -887,6 +887,7 @@ function dataDialog() {
     <div class="shortcuts"><button type="button" class="secondary" data-action="budget">${ui('Daily budget')}</button>
     <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
     ${state.samples.length?`<p>${state.samples.length} · ${ui('Sample tasks and their focus history are excluded from backups.')}</p><button class="small" type="button" data-action="clear">${ui('Remove sample data')}</button>`:''}
+    ${state.deck.tasks.some(t => t.recurrenceOriginAt) ? `<p>${tr('Backups with one-off moves require TaskDeck 3.19 or later.', '含单次改期的备份需要 TaskDeck 3.19 或更高版本。')}</p>` : ''}
     <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
     <div class="sectionTitle">${tr('Merge across devices', '跨设备合并')}</div>
     <p>${tr('Export JSON on the other device. Select it here to compare tasks, Trash and focus history without replacing this workspace. No account or upload.', '在另一端导出 JSON，选取文件即可对比任务、回收站和专注记录，保留本机独有数据。无需账号，文件不会上传。')}</p>
@@ -1278,6 +1279,19 @@ render();
 setInterval(refresh,1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 
+function moveScope() {
+  return `<label data-move-scope hidden>${tr('Move','改期范围')}
+    <select name="moveScope">
+      <option value="once">${tr('Only this occurrence','仅这一次')}</option>
+      <option value="series">${tr('This and future occurrences','本次及以后')}</option>
+    </select></label>`;
+}
+
+function repeatSummary(fields) {
+  const dates = repeatPreview(fields, true).map(reminderLabel);
+  return tr('Next three if completed on plan', '后续三次（假定按时完成）') + ' · ' + dates.join('  ·  ');
+}
+
 function editor(t) {
   const initial = t ? t.dueAt && new Date(t.dueAt) : targetDay();
   const reminderMode = t?.reminderEnabled ? t.reminderAt ? 'custom' : 'plan' : 'off';
@@ -1326,6 +1340,7 @@ function editor(t) {
       </select></label>
     </div>
     <div data-repeat-days hidden>${tr('Mo Tu We Th Fr Sa Su','一 二 三 四 五 六 日').split(' ').map((name,i) => `<label class="inline"><input type="checkbox" name="weekday" value="${1<<i}" ${(repeatMask(t?.recurrence)||31)&(1<<i)?'checked':''}>${name}</label>`).join('')}</div>
+    ${moveScope()}
     <p data-repeat-preview aria-live="polite" hidden></p>
     <div class="reminderFields">
       <label>${ui('Reminder')}<select name="reminderMode">
@@ -1365,7 +1380,8 @@ function editor(t) {
       deadlineDay: data.get('deadlineDay') || null, reminderEnabled: data.get('reminderMode') !== 'off',
       reminderAt: data.get('reminderMode') === 'custom' ? customReminder(data.get('reminderAt')) : null,
       recurrence: data.get('recurrence') === 'selectedDays' ? 'days-' + selectedMask() : data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
-      recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks
+      recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks,
+      onlyThis: unchanged || data.get('moveScope') !== 'series'
     }, now);
     if (data.has('keepSample')) keepSample(copy, t.id);
   }), trash);
@@ -1409,17 +1425,21 @@ function editor(t) {
     fields.recurrenceInterval.disabled = !unit;
     dayBox.hidden = repeat !== 'selectedDays';
     nextLabel.hidden = repeat === 'none';
+    const scope = form.querySelector('[data-move-scope]');
+    scope.hidden = true;
     fields.recurrence.setCustomValidity(repeat === 'selectedDays' && !selectedMask()
       ? tr('Choose at least one day.', '至少选择一天。') : '');
     if (!nextLabel.hidden) {
       try {
-        const days = repeatPreview({dueAt:new Date(fields.day.value+'T'+fields.time.value),
-          recurrence:repeat === 'selectedDays' ? 'days-'+selectedMask() : repeat,
+        const rule = {recurrence:repeat === 'selectedDays' ? 'days-'+selectedMask() : repeat,
           recurrenceInterval:unit ? Number(fields.recurrenceInterval.value) : 1,
-          recurrenceFromCompletion:fields.recurrenceFromCompletion.value === 'completion',
-          recurrenceAnchorDay:repeat === 'monthly' && fields.recurrenceFromCompletion.value !== 'completion'
-            && initial && dayKey(initial) === fields.day.value ? t?.recurrenceAnchorDay : undefined});
-        nextLabel.textContent = tr('Next three if completed on plan', '后续三次（假定按时完成）') + ' · ' + days.join('  ·  ');
+          recurrenceFromCompletion:fields.recurrenceFromCompletion.value === 'completion'};
+        const sameRule = t && Object.keys(rule).every(key => t[key] === rule[key]);
+        const unchanged = t && initial && dayKey(initial) === fields.day.value && localTime(initial) === fields.time.value;
+        const dueAt = unchanged ? t.dueAt : new Date(fields.day.value+'T'+fields.time.value);
+        scope.hidden = !sameRule || unchanged;
+        const move = sameRule ? occurrenceMove(t,dueAt,unchanged || fields.moveScope.value !== 'series') : {dueAt};
+        nextLabel.textContent = repeatSummary({...move,...rule});
       } catch { nextLabel.textContent = fields.recurrence.validationMessage || tr('Check the repeat settings.', '请检查重复设置。'); }
     }
     fields.recurrenceInterval.closest('label').hidden = !unit;
@@ -1444,7 +1464,7 @@ function editor(t) {
   fields.reminderMode.addEventListener('change', syncReminder);
   fields.reminderAt.addEventListener('input', syncReminder);
   fields.deadlineDay.addEventListener('input', syncSchedule);
-  for (const control of [fields.recurrence,fields.recurrenceFromCompletion,fields.recurrenceInterval,fields.time,dayBox]) {
+  for (const control of [fields.recurrence,fields.recurrenceFromCompletion,fields.recurrenceInterval,fields.time,dayBox,fields.moveScope]) {
     control.addEventListener('change', syncSchedule);
   }
   form.addEventListener('click', event => {
@@ -2071,17 +2091,19 @@ function placementEditor(context, task, dropped, stamp) {
       <label>${ui('Plan date')}<input type="date" name="planDay" required value="${day}" min="1583-01-01" max="9999-12-31" autofocus></label>
       <label>${ui('Start time')}<input type="time" name="planTime" step="1" required value="${clock}"></label>
     </div>
+    ${moveScope()}
+    <p data-next-dates hidden></p>
     <div id="placementPreview" role="status"></div>
     ${task.reminderAt ? `<p>${ui('Custom reminder stays at {0}.', esc(reminderLabel(task.reminderAt)))}</p>` :
       task.reminderEnabled ? `<p>${ui('Reminder follows the new plan.')}</p>` : ''}
     ${state.deck.activeFocus?.taskID === task.id ? `<p>${ui('Your current timer will continue unchanged.')}</p>` : ''}`,
     ui('Move task'), async () => {
-      if (!approved || selectedStart() !== approved.start) {
+      if (!approved || selectedStart() !== approved.start || approved.onlyThis !== (form.elements.moveScope.value !== 'series')) {
         update();
         error(ui('Review the selected time before saving.'));
         return;
       }
-      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts, approved.repeats))) return;
+      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts, approved.repeats, new Date(), approved.onlyThis))) return;
       planner({day: dayKey(approved.start), week: context.week, landing: task.id,
         message: ui('Plan saved') + ' · ' + planRange(task, approved.start)});
     });
@@ -2096,6 +2118,14 @@ function placementEditor(context, task, dropped, stamp) {
   }
   function update() {
     const start = selectedStart();
+    const onlyThis = form.elements.moveScope.value !== 'series';
+    const next = form.querySelector('[data-next-dates]');
+    next.hidden = form.querySelector('[data-move-scope]').hidden =
+      task.recurrence === 'none' || !start || start === task.dueAt;
+    if (!next.hidden) {
+      try { next.textContent = repeatSummary({...task,...occurrenceMove(task,start,onlyThis)}); }
+      catch (e) { next.textContent = ui(e.message); }
+    }
     approved = null;
     save.disabled = true;
     save.textContent = task.dueAt ? ui('Move task') : ui('Schedule task');
@@ -2123,7 +2153,7 @@ function placementEditor(context, task, dropped, stamp) {
       planTime.value = plannerTime(repeats.alternative);
       update();
     };
-    approved = {start, conflicts, repeats:repeats.firm};
+    approved = {start, conflicts, repeats:repeats.firm, onlyThis};
     save.textContent = busy || repeats.firm.length || conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
     save.disabled = false;
   }
@@ -3461,6 +3491,7 @@ function fileMergeDialog(preview, file, handle) {
     recurrenceInterval: tr('Repeat interval', '重复间隔'),
     recurrenceFromCompletion: tr('Repeat after completion', '按完成日重复'),
     recurrenceAnchorDay: tr('Monthly anchor day', '每月基准日'),
+    recurrenceOriginAt: tr('Original repeat time', '原重复时间'),
     completedAt: tr('Completed', '完成时间'),
     generatedNextTaskID: tr('Next task ID', '下一项任务 ID'),
     deletedAt: tr('Moved to Trash', '移至回收站时间'),

@@ -179,7 +179,7 @@ test('a move preserves recurrence, deadline and exact focus state and never alte
   focusStart(deck, current.id, clock('08:00'));
   const before = structuredClone(deck);
   movePlan(deck, before.tasks[0], clock('09:00'));
-  assert.deepEqual(current, {...before.tasks[0], dueAt: stamp(clock('09:00'))});
+  assert.deepEqual(current, {...before.tasks[0], recurrenceOriginAt:before.tasks[0].dueAt, dueAt: stamp(clock('09:00'))});
   assert.deepEqual(deck.activeFocus, before.activeFocus);
   assert.equal(effectiveReminderAt(current), current.dueAt);
   assert.deepEqual(plannerConflicts(deck, current, clock('09:05')), []);

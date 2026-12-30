@@ -10,6 +10,19 @@ const deck = parseDeck(source);
 const now = new Date(JSON.parse(source).exportedAt);
 const [scheduled, inbox] = deck.tasks;
 
+// Exercise both JSON readers, both writers and a real SQLite round trip.
+function cycle(fields, schemaVersion) {
+  const sample = parseDeck('[]');
+  const task = saveTask(sample, {title:'Round trip',...fields}, now);
+  const input = serializeDeck(sample);
+  assert.equal(JSON.parse(input).schemaVersion, schemaVersion);
+  const native = execFileSync(join(directory,'archive-check'), ['cycle',join(directory,'cycle.sqlite3')], {input,encoding:'utf8'});
+  assert.equal(JSON.parse(native).schemaVersion, schemaVersion);
+  assert.deepEqual(parseDeck(native).tasks,[task]);
+}
+cycle({dueAt:'2027-05-01T11:00:00Z',recurrence:'daily',recurrenceOriginAt:'2027-05-01T09:00:00Z',
+  reminderEnabled:true, reminderAt:'2027-05-01T08:30:00Z'}, 6);
+
 assert.equal(deck.schemaVersion, 5);
 assert.equal(scheduled.originalEstimatedMinutes, 60);
 assert.equal(scheduled.estimatedMinutes, 25);

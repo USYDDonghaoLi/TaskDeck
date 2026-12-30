@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.19.0 (Build 56) - Change one occurrence without shifting future repeats
+
+Change only this occurrence by default, or shift the series. Preview the next three dates. One-off edits preserve the usual reminder and deadline pattern.
+
 ## 3.18.0 (Build 55) - Repair future conflicts without moving past blocks
 
 Repair future conflicts within a split task. Keep started and unaffected blocks in place and retain actual focus history. Locked and active tasks stay protected. If the repair cannot fit, the whole task stays put.

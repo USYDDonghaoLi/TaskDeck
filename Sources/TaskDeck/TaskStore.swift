@@ -227,7 +227,7 @@ struct BatchEdit {
                                       calendar: calendar) else { throw SmartScheduleError.invalidSelection }
         let date = slot.addingTimeInterval(Double(clock?.second ?? 0))
         guard Planner.canPlace(item, at: date, calendar: calendar) else { throw SmartScheduleError.invalidSelection }
-        item.dueAt = date
+        item.moveOccurrence(to: date)
     }
 
     init(state: TaskDatabase.ScheduleState, ids: Set<UUID>, action: Action, calendar: Calendar = .current, now: Date = Date(), busy: [DateInterval] = []) throws {
@@ -482,6 +482,8 @@ final class TaskStore: ObservableObject {
             current.estimatedMinutes = TaskItem.normalizedEstimatedMinutes(task.estimatedMinutes)
             current.priority = task.priority
             current.dueAt = task.dueAt
+            current.recurrenceOriginAt = task.recurrenceOriginAt
+            current.recurrenceAnchorDay = task.recurrenceAnchorDay
             current.reminderEnabled = task.effectiveReminderAt != nil
             current.reminderAt = task.reminderEnabled ? task.reminderAt : nil
             if task.recurrence != .monthly || task.recurrenceFromCompletion { current.recurrenceAnchorDay = nil }
@@ -530,7 +532,7 @@ final class TaskStore: ObservableObject {
             }
             guard !persistedTasks[index].isCompleted, persistedTasks[index].planToken == task.planToken else { return false }
             guard !persistedTasks[index].scheduleLocked, persistedTasks[index].plannedBlocks.isEmpty else { return false }
-            persistedTasks[index].dueAt = date
+            persistedTasks[index].moveOccurrence(to: date)
             if date == nil {
                 if persistedTasks[index].reminderAt == nil { persistedTasks[index].reminderEnabled = false }
                 persistedTasks[index].recurrence = .none
@@ -545,7 +547,7 @@ final class TaskStore: ObservableObject {
 
     @discardableResult
     func moveBlock(_ task: TaskItem, to start: Date, accepting conflicts: [TaskItem] = [],
-                   repeats: [RepeatReservation] = [], now: Date = Date()) -> TaskItem? {
+                   repeats: [RepeatReservation] = [], now: Date = Date(), onlyThis: Bool = true) -> TaskItem? {
         guard Planner.canPlace(task, at: start, calendar: calendar) else { return nil }
         var approved: [UUID: TaskItem] = [:]
         for conflict in conflicts {
@@ -562,7 +564,7 @@ final class TaskStore: ObservableObject {
             for other in actual {
                 guard let expected = approved[other.id], Self.matchesBlock(other, expected) else { return false }
             }
-            tasks[index].dueAt = start
+            tasks[index].moveOccurrence(to: start, onlyThis: onlyThis, calendar: calendar)
             moved = tasks[index]
             return true
         }
@@ -726,6 +728,7 @@ final class TaskStore: ObservableObject {
               current.estimatedMinutes == expected.estimatedMinutes,
               current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
               current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
+              same(current.recurrenceOriginAt, expected.recurrenceOriginAt),
               current.plannedBlocks == expected.plannedBlocks, current.scheduleLocked == expected.scheduleLocked,
               current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
               current.recurrenceFromCompletion == expected.recurrenceFromCompletion,
@@ -757,12 +760,14 @@ final class TaskStore: ObservableObject {
                   current.priority == task.priority,
                   current.estimatedMinutes == task.estimatedMinutes,
                   current.recurrenceAnchorDay == task.recurrenceAnchorDay,
+                  current.recurrenceOriginAt?.timeIntervalSince1970 == task.recurrenceOriginAt?.timeIntervalSince1970,
                   current.plannedBlocks == task.plannedBlocks, current.scheduleLocked == task.scheduleLocked,
                   current.recurrence == task.recurrence, current.recurrenceInterval == task.recurrenceInterval,
                   current.recurrenceFromCompletion == task.recurrenceFromCompletion,
                   current.deadlineDay == task.deadlineDay,
                   let next = current.nextOccurrence(after: now, calendar: calendar, skipping: true) else { return false }
             tasks[index].dueAt = next.dueAt
+            tasks[index].recurrenceOriginAt = nil
             tasks[index].recurrenceAnchorDay = current.monthlyAnchor(calendar)
             tasks[index].plannedBlocks = []
             tasks[index].scheduleLocked = false
@@ -1306,6 +1311,7 @@ struct CapturePreview {
               lhs.reminderEnabled == rhs.reminderEnabled, lhs.reminderAt == rhs.reminderAt,
               lhs.recurrence == rhs.recurrence, lhs.recurrenceInterval == rhs.recurrenceInterval,
               lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
+              lhs.recurrenceOriginAt == rhs.recurrenceOriginAt,
               lhs.recurrenceFromCompletion == rhs.recurrenceFromCompletion else { return false }
         return lhs.subtasks.elementsEqual(rhs.subtasks) {
             $0.title == $1.title && $0.isCompleted == $1.isCompleted

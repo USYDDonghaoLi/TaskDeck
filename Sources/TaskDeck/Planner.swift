@@ -242,7 +242,7 @@ struct SmartPlacement: Identifiable, Equatable, Sendable {
     var projected: TaskItem {
         guard let start else { return task }
         var result = task
-        result.dueAt = start
+        result.moveOccurrence(to: start)
         result.plannedBlocks = plannedBlocks
         return result
     }
@@ -575,7 +575,7 @@ enum SmartSchedule {
                         guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
                               let last = parts.last, DayStamp.supportsPlan(last.end.addingTimeInterval(-1)) else { break }
                         var candidate = task
-                        candidate.dueAt = first.startAt
+                        candidate.moveOccurrence(to: first.startAt)
                         let projected = reservations(candidate)
                         if projected.contains(where: { hold in
                             parts.contains { $0.startAt < hold.end && hold.startAt < $0.end } ||

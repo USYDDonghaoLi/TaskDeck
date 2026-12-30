@@ -291,6 +291,7 @@ struct PlannerView: View {
     @State private var inbox = false
     @State private var query = ""
     @State private var draft: PlannerDraft?
+    @State private var onlyThis = true
     @State private var feedback = ""
     @State private var failed = false
 
@@ -417,6 +418,7 @@ struct PlannerView: View {
         let minute = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
         let suggested = calendar.isDate(now, inSameDayAs: anchor) ? min(1_425, (minute / 15 + 1) * 15) : 540
         let target = start ?? task.dueAt ?? Planner.slot(on: anchor, minute: suggested, calendar: calendar) ?? anchor
+        onlyThis = true
         draft = PlannerDraft(task, start: target, calendar: calendar)
         feedback = ""
         failed = false
@@ -572,6 +574,26 @@ struct PlannerView: View {
         return Planner.repeatReview(for: task, at: start, tasks: tasks, busy: busy, calendar: calendar)
     }
 
+    private func repeatMove(_ task: TaskItem, to start: Date) -> some View {
+        var proposed = task
+        proposed.moveOccurrence(to: start, onlyThis: onlyThis, calendar: calendar)
+        let dates = task.recurrence.previewDates(
+            start: start, interval: task.recurrenceInterval, fromCompletion: task.recurrenceFromCompletion,
+            anchor: proposed.recurrenceAnchorDay, origin: proposed.recurrenceOriginAt, calendar: calendar
+        )
+        return VStack(alignment: .leading, spacing: 5) {
+            Picker(language.text("改期范围", "Move"), selection: $onlyThis) {
+                Text(language.text("仅这一次", "Only this occurrence")).tag(true)
+                Text(language.text("本次及以后", "This and future occurrences")).tag(false)
+            }
+            Text(language.text("后续三次（假定按时完成）", "Next three if completed on plan"))
+            Text(dates.map { PlannerText.stamp($0, calendar: calendar) }.joined(separator: "  ·  "))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(DeckTheme.cyan)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func editor(_ binding: Binding<PlannerDraft>, tasks: [TaskItem]) -> some View {
         let task = binding.wrappedValue.task
         let start = binding.wrappedValue.resolved(in: calendar)
@@ -637,6 +659,7 @@ struct PlannerView: View {
                         if start == task.dueAt {
                             Text(language.text("请选择其他时间。", "Choose a different time.")).foregroundStyle(DeckTheme.muted)
                         }
+                        if task.recurrence != .none && start != task.dueAt { repeatMove(task, to: start) }
                         if let deadline = task.deadlineDay {
                             if task.runsPastDeadline(startingAt: start, calendar: calendar) {
                                 notice(language.text("晚于截止日期 \(deadline)。", "Extends beyond deadline \(deadline)."))
@@ -711,7 +734,7 @@ struct PlannerView: View {
     }
 
     private func apply(_ task: TaskItem, start: Date, conflicts: [TaskItem], repeats: [RepeatReservation]) {
-        guard let updated = store.moveBlock(task, to: start, accepting: conflicts, repeats: repeats) else {
+        guard let updated = store.moveBlock(task, to: start, accepting: conflicts, repeats: repeats, onlyThis: onlyThis) else {
             store.refreshFromDisk()
             failed = true
             feedback = language.text("计划已变更，请重新核对任务和冲突后再试。", "The plan changed. Review current tasks and overlaps, then try again.")

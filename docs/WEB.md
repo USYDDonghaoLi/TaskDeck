@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.18.0 (Build 55) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.19.0 (Build 56) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.19.0 · Change one occurrence without shifting future repeats
+
+Change only this occurrence by default, or shift the series. Preview the next three dates. One-off edits preserve the usual reminder and deadline pattern.
 
 ### 3.18.0 · Repair future conflicts without moving past blocks
 

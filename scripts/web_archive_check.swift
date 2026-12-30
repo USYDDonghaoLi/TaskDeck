@@ -10,6 +10,18 @@ struct WebArchiveCheck {
         case "export":
             let archive = fixture(paused: arguments[2] == "paused")
             FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(archive))
+        case "cycle":
+            let source = FileHandle.standardInput.readDataToEndOfFile()
+            guard case .archive(let file) = try TaskDeckArchiveCodec.decode(source) else {
+                preconditionFailure("Expected a full archive")
+            }
+            let db = try TaskDatabase(url: URL(fileURLWithPath: arguments[2]))
+            try db.replaceTasks(file.tasks)
+            let tasks = try db.loadTasks()
+            precondition(tasks == file.tasks)
+            let output = TaskDeckArchive(tasks: tasks, focusSessions: [], activeFocus: nil)
+            precondition(output.schemaVersion == file.schemaVersion)
+            FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(output))
         case "merge":
             try verifyMerge(URL(fileURLWithPath: arguments[2], isDirectory: true))
         case "planning":
@@ -442,15 +454,15 @@ private extension WebArchiveCheck {
     }
 
     static func verifyMergeGuards(_ db: TaskDatabase, original: TaskDeckArchive) throws {
-        for version in [0, 1, 2, 3, 4, 5, 6] {
+        for version in 0...(TaskDeckArchiveCodec.supportedSchemas.upperBound + 1) {
             let bytes = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
                 schemaVersion: version, tasks: original.tasks, focusSessions: [], activeFocus: nil
             ))
             do {
                 _ = try db.previewImport(bytes)
-                precondition((1...5).contains(version), "Unknown archive schema accepted")
+                precondition(TaskDeckArchiveCodec.supportedSchemas.contains(version), "Unknown archive schema accepted")
             } catch TaskDeckImportError.unsupportedSchema {
-                precondition(!(1...5).contains(version), "Supported archive rejected")
+                precondition(!TaskDeckArchiveCodec.supportedSchemas.contains(version), "Supported archive rejected")
             }
         }
 

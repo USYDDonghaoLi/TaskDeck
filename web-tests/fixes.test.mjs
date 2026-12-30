@@ -27,7 +27,7 @@ test('Monthly plans recover their anchor after February and honor an explicit da
     deck = parseDeck(serializeDeck(deck));
     const b = skipOccurrence(deck,a.id,new Date(year,1,28,10));
     assert.equal(new Date(b.dueAt).getDate(),31);
-    saveTask(deck,{id:a.id,dueAt:new Date(year,2,20,9)});
+    saveTask(deck,{id:a.id,dueAt:new Date(year,2,20,9),onlyThis:false});
     assert.equal(new Date(skipOccurrence(deck,a.id,new Date(year,2,20,10)).dueAt).getDate(),20);
   }
 });

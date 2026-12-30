@@ -58,6 +58,7 @@ struct TaskComposerView: View {
     @State private var recurrence: TaskRecurrence
     @State private var recurrenceInterval: Int
     @State private var recurrenceFromCompletion: Bool
+    @State private var onlyThis = true
     @State private var subtasks: [Subtask]
     @State private var newSubtaskTitle = ""
     @State private var saveFailed = false
@@ -504,14 +505,23 @@ struct TaskComposerView: View {
         }, set: { recurrence = $0 })
     }
 
+    private var sameRule: Bool {
+        guard let task = editingTask, recurrence != .none, task.recurrence == recurrence else { return false }
+        return task.recurrenceInterval == (recurrence.supportsInterval ? recurrenceInterval : 1)
+            && task.recurrenceFromCompletion == recurrenceFromCompletion
+    }
+
+    private var keepRule: Bool {
+        sameRule && (editingTask?.dueAt == dueAt || onlyThis)
+    }
+
     private var repeatPreview: String {
-        let original = editingTask.flatMap { task -> Int? in
-            guard let date = task.dueAt, Calendar.current.isDate(date, inSameDayAs: dueAt) else { return nil }
-            return task.recurrenceAnchorDay
-        }
+        var task = editingTask
+        task?.moveOccurrence(to: dueAt, onlyThis: keepRule)
         return recurrence.previewDates(start: dueAt, interval: recurrenceInterval,
-                                      fromCompletion: recurrenceFromCompletion, anchor: original)
-            .map { DayStamp.string($0) }.joined(separator: "  ·  ")
+                                      fromCompletion: recurrenceFromCompletion, anchor: task?.recurrenceAnchorDay,
+                                      origin: task?.recurrenceOriginAt)
+            .map { $0.formatted(date: .numeric, time: .shortened) }.joined(separator: "  ·  ")
     }
 
     @ViewBuilder
@@ -552,6 +562,13 @@ struct TaskComposerView: View {
                 Text(language.text("完成日期", "Completion date")).tag(true)
             }
             .pickerStyle(.segmented)
+            if sameRule, editingTask?.dueAt != dueAt {
+                Picker(language.text("改期范围", "Move"), selection: $onlyThis) {
+                    Text(language.text("仅这一次", "Only this occurrence")).tag(true)
+                    Text(language.text("本次及以后", "This and future occurrences")).tag(false)
+                }
+                .pickerStyle(.segmented)
+            }
             Text(language.text("后续三次（假定按时完成）", "Next three if completed on plan") + "  " + repeatPreview)
                 .font(.system(size: 11, design: .monospaced)).foregroundStyle(DeckTheme.cyan)
                 .fixedSize(horizontal: false, vertical: true)
@@ -625,7 +642,7 @@ struct TaskComposerView: View {
             task.notes = notes
             task.estimatedMinutes = estimatedMinutes
             task.priority = priority
-            task.dueAt = hasDueDate ? dueAt : nil
+            task.moveOccurrence(to: hasDueDate ? dueAt : nil, onlyThis: keepRule)
             task.reminderEnabled = reminder != nil
             task.reminderAt = customTime
             task.deadlineDay = deadline

@@ -213,13 +213,13 @@ enum TaskRecurrence: RawRepresentable, Hashable, Codable, CaseIterable, Identifi
         }
     }
 
-    func previewDates(start: Date, interval: Int, fromCompletion: Bool, anchor: Int? = nil,
+    func previewDates(start: Date, interval: Int, fromCompletion: Bool, anchor: Int? = nil, origin: Date? = nil,
                       calendar: Calendar = .current) -> [Date] {
         var cursor = start
         var result: [Date] = []
-        let original = anchor ?? DayStamp.gregorian(calendar.timeZone).component(.day, from: start)
+        let original = anchor ?? DayStamp.gregorian(calendar.timeZone).component(.day, from: origin ?? start)
         for _ in 0..<3 {
-            guard let next = nextDate(after: cursor, completedAt: cursor, calendar: calendar, interval: interval,
+            guard let next = nextDate(after: origin ?? start, completedAt: cursor, calendar: calendar, interval: interval,
                                       fromCompletion: fromCompletion, anchorDay: original) else { break }
             result.append(next)
             cursor = next
@@ -345,8 +345,32 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var recurrenceInterval: Int
     var recurrenceFromCompletion: Bool
     var recurrenceAnchorDay: Int?
+    var recurrenceOriginAt: Date?
+
+    // A temporary move changes the booked slot, never the clock or phase of the series.
+    mutating func moveOccurrence(to date: Date?, onlyThis: Bool = true, calendar: Calendar = .current) {
+        let origin = recurrenceOriginAt ?? dueAt
+        let anchor = recurrenceAnchorDay
+        let unchanged = date == dueAt
+        dueAt = date
+        guard date != nil, recurrence != .none, onlyThis else {
+            // Moving an exception back to its original civil day retains the
+            // monthly anchor even if the interim booking was on another day.
+            if let origin, let date, calendar.isDate(origin, inSameDayAs: date) {
+                recurrenceAnchorDay = anchor
+            } else {
+                recurrenceAnchorDay = nil
+            }
+            recurrenceOriginAt = nil
+            return
+        }
+        if unchanged { return }
+        recurrenceAnchorDay = anchor
+        recurrenceOriginAt = origin == date ? nil : origin
+    }
+
     func monthlyAnchor(_ calendar: Calendar) -> Int? {
-        guard recurrence == .monthly, !recurrenceFromCompletion, let dueAt else { return nil }
+        guard recurrence == .monthly, !recurrenceFromCompletion, let dueAt = recurrenceOriginAt ?? dueAt else { return nil }
         return recurrenceAnchorDay ?? DayStamp.gregorian(calendar.timeZone).component(.day, from: dueAt)
     }
 
@@ -371,6 +395,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrenceFromCompletion: Bool = false,
         reminderAt: Date? = nil,
         recurrenceAnchorDay: Int? = nil,
+        recurrenceOriginAt: Date? = nil,
         plannedBlocks: [ScheduledPart] = [],
         scheduleLocked: Bool = false
     ) {
@@ -388,6 +413,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.reminderAt = reminderEnabled ? reminderAt : nil
         self.recurrence = dueAt == nil ? .none : recurrence
         self.recurrenceAnchorDay = recurrenceAnchorDay
+        self.recurrenceOriginAt = recurrenceOriginAt
         self.deadlineDay = deadlineDay
         self.recurrenceInterval = self.recurrence.supportsInterval ? recurrenceInterval : 1
         self.recurrenceFromCompletion = self.recurrence != .none && recurrenceFromCompletion
@@ -405,7 +431,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     // Skip moves a repeating task in place. An old widget must not finish its next occurrence.
     var planToken: String {
         let stamp = dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled"
-        return stamp + (scheduleLocked ? "#locked" : "")
+        let origin = recurrenceOriginAt.map { "#origin=\($0.timeIntervalSince1970)" } ?? ""
+        return stamp + origin + (scheduleLocked ? "#locked" : "")
             + plannedBlocks.map { "#\($0.startAt.timeIntervalSince1970):\($0.minutes)" }.joined()
     }
 
@@ -470,7 +497,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
 
     // SQLite can retain legacy plan instants outside the shared JSON range.
     var hasValidScheduleFields: Bool {
-        hasValidBlocks && (deadlineDay.map(DayStamp.isValid) ?? true)
+        hasValidBlocks && hasValidOrigin && (deadlineDay.map(DayStamp.isValid) ?? true)
             && (recurrenceAnchorDay.map { (1...31).contains($0) && recurrence == .monthly && !recurrenceFromCompletion } ?? true)
             && (1...99).contains(recurrenceInterval)
             && (recurrence.supportsInterval || recurrenceInterval == 1)
@@ -480,16 +507,23 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
             && (reminderEnabled ? effectiveReminderAt != nil : reminderAt == nil)
     }
 
+    var hasValidOrigin: Bool {
+        recurrenceOriginAt == nil || (dueAt != nil && recurrence != .none && DayStamp.supportsReminder(recurrenceOriginAt))
+    }
+
     func nextOccurrence(
         after now: Date, calendar: Calendar, skipping: Bool = false
     ) -> (dueAt: Date, deadlineDay: String?, reminderAt: Date?)? {
-        guard let dueAt, let next = recurrence.nextDate(
-            after: dueAt, completedAt: now, calendar: calendar,
+        guard let dueAt else { return nil }
+        let origin = recurrenceOriginAt ?? dueAt
+        let reference = recurrenceOriginAt != nil && (!recurrenceFromCompletion || skipping) ? max(now, dueAt) : now
+        guard let next = recurrence.nextDate(
+            after: origin, completedAt: reference, calendar: calendar,
             interval: recurrenceInterval, fromCompletion: recurrenceFromCompletion && !skipping,
             anchorDay: monthlyAnchor(calendar)
         ) else { return nil }
-        let deadline = deadlineDay.flatMap { DayStamp.shifted($0, from: dueAt, to: next, calendar: calendar) }
-        let reminder = reminderAt.flatMap { DayStamp.shiftedReminder($0, from: dueAt, to: next, calendar: calendar) }
+        let deadline = deadlineDay.flatMap { DayStamp.shifted($0, from: origin, to: next, calendar: calendar) }
+        let reminder = reminderAt.flatMap { DayStamp.shiftedReminder($0, from: origin, to: next, calendar: calendar) }
         guard deadlineDay == nil || deadline != nil, reminderAt == nil || reminder != nil else { return nil }
         return (next, deadline, reminder)
     }
@@ -539,6 +573,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case recurrenceInterval
         case recurrenceFromCompletion
         case recurrenceAnchorDay
+        case recurrenceOriginAt
         case createdAt
         case completedAt
         case generatedNextTaskID
@@ -595,13 +630,14 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrenceInterval = recurrence.supportsInterval ? interval : 1
         recurrenceFromCompletion = recurrence != .none && fromCompletion
         recurrenceAnchorDay = try container.decodeIfPresent(Int.self, forKey: .recurrenceAnchorDay)
+        recurrenceOriginAt = try container.decodeIfPresent(Date.self, forKey: .recurrenceOriginAt)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
         generatedNextTaskID = try container.decodeIfPresent(UUID.self, forKey: .generatedNextTaskID)
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         subtasks = (try container.decodeIfPresent([Subtask].self, forKey: .subtasks) ?? [])
             .sorted { $0.position < $1.position }
-        guard hasValidBlocks else {
+        guard hasValidBlocks && hasValidOrigin else {
             throw DecodingError.dataCorruptedError(forKey: .plannedBlocks, in: container,
                                                    debugDescription: "Invalid task schedule")
         }
