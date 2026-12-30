@@ -1137,6 +1137,79 @@ struct SmartScheduleButton: View {
     }
 }
 
+private struct WorkHoursEditor: View {
+    @EnvironmentObject private var language: LanguageStore
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: WorkHours
+    let directions: [String]
+    let save: (Data) -> Void
+
+    private func field(_ label: String, _ text: Binding<String>, closed: Bool) -> some View {
+        HStack {
+            Text(label).lineLimit(1).help(label).frame(width: 114, alignment: .leading)
+            TextField("09:00-12:00, 14:00-18:00", text: text)
+                .font(.system(size: 12, design: .monospaced))
+                .accessibilityLabel(label)
+            if WorkHours.parse(text.wrappedValue, allowClosed: closed) == nil {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DeckTheme.warning)
+                    .accessibilityLabel(language.text("时段无效", "Invalid hours"))
+            }
+        }
+    }
+
+    var body: some View {
+        let weekdays = language.text("周一 周二 周三 周四 周五 周六 周日", "Mon Tue Wed Thu Fri Sat Sun").split(separator: " ")
+        VStack(alignment: .leading, spacing: 14) {
+            Label(language.text("每周工作时段", "Weekly work hours"), systemImage: "calendar")
+                .font(.headline)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text(language.text("留空沿用默认时间和工作日，填 - 表示休息。自定义时段仍会避开午休。",
+                                       "Leave blank for default hours and weekdays. Use - for a day off. Lunch always applies."))
+                        .foregroundStyle(DeckTheme.muted)
+                    ForEach(0..<7, id: \.self) { index in
+                        field(String(weekdays[index]), $draft.days[index], closed: true)
+                    }
+                    Divider()
+                    HStack {
+                        Stepper(language.format("日历忙时后留 %d 分钟", "After calendar events · %d min", draft.buffer),
+                                value: $draft.buffer, in: 0...60, step: 5)
+                    }
+                    if !directions.isEmpty {
+                        Divider()
+                        Text(language.text("方向偏好", "Direction preferences")).fontWeight(.medium)
+                        Text(language.text("优先选用这些时段，排不下时仍可用其他工作时间。仅保存在这台 Mac 上。",
+                                           "Prefer these hours when they fit. Other work hours remain available. Saved on this Mac only."))
+                            .foregroundStyle(DeckTheme.muted)
+                        ForEach(directions, id: \.self) { name in
+                            field(name, Binding(get: { draft.preferred[name] ?? "" }, set: { value in
+                                draft.preferred[name] = value.isEmpty ? nil : value
+                            }), closed: false)
+                        }
+                    }
+                }.padding(.trailing, 12)
+            }
+            Text(language.text("按先后顺序输入时段，以逗号分隔。时间须为整 15 分钟，时段不可重叠。",
+                               "Separate ranges with commas. Use 15-minute steps, in order, with no overlaps."))
+                .foregroundStyle(draft.valid ? DeckTheme.muted : DeckTheme.warning)
+            HStack {
+                Button(language.text("重置", "Reset")) { draft = WorkHours() }
+                Spacer()
+                Button(language.text("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(language.text("保存时段", "Save hours")) {
+                    guard draft.valid, let data = try? JSONEncoder().encode(draft) else { return }
+                    save(data)
+                    dismiss()
+                }.disabled(!draft.valid).keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(20)
+        .frame(width: 504, height: min(600, max(380, (NSScreen.main?.visibleFrame.height ?? 720) - 130)))
+        .background(DeckTheme.void)
+    }
+}
+
 struct SmartScheduleView: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var focus: FocusStore
@@ -1145,6 +1218,8 @@ struct SmartScheduleView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var availability = CalendarAvailability.shared
     @State private var previewBusy = [DateInterval]()
+    @AppStorage(WorkHours.key) private var hoursData = Data()
+    @State private var editingHours = false
     @AppStorage(SmartSchedule.startKey) private var start = SmartSchedule.defaultStart
     @AppStorage(SmartSchedule.endKey) private var end = SmartSchedule.defaultEnd
     @AppStorage("TaskDeck.scheduleDays") private var days = 1
@@ -1162,7 +1237,8 @@ struct SmartScheduleView: View {
     private var options: ScheduleOptions {
         ScheduleOptions(days: days, weekdaysOnly: weekdaysOnly, lunch: lunch, lunchStart: lunchStart, lunchEnd: lunchEnd,
                         remaining: remaining || protectDeadlines, split: split, minimum: minimum, maximum: maximum,
-                        reserveRepeats: reserveRepeats || protectDeadlines, protectDeadlines: protectDeadlines)
+                        reserveRepeats: reserveRepeats || protectDeadlines, protectDeadlines: protectDeadlines,
+                        workHours: WorkHours.load(hoursData))
     }
     @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
     @State private var day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
@@ -1207,6 +1283,11 @@ struct SmartScheduleView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.current.locale)
         .environment(\.calendar, calendar)
+        .sheet(isPresented: $editingHours) {
+            let hours = WorkHours.load(hoursData)
+            let names = Set(candidates.map(\.direction).filter { !$0.isEmpty }).union(hours.preferred.keys).sorted()
+            WorkHoursEditor(draft: hours, directions: names) { hoursData = $0 }
+        }
         .onAppear { if !ids.isEmpty { review() } }
         .onChange(of: availability.selected) { _ in invalidate() }
         .onChange(of: options) { value in if reviewedOptions != value { invalidate() } }
@@ -1230,9 +1311,13 @@ struct SmartScheduleView: View {
                     Label(language.text("避开日历忙时", "Avoid calendar events"), systemImage: "calendar")
                         .font(.caption).foregroundStyle(DeckTheme.cyan)
                 }
-                Text(language.text("工作时间保存在这台 Mac 上", "Work hours are saved on this Mac."))
-                    .font(.system(size: 12))
-                    .foregroundStyle(DeckTheme.muted)
+                Button { editingHours = true } label: {
+                    Label(language.text("每周时段与缓冲", "Hours and buffers"), systemImage: "slider.horizontal.3")
+                        .font(.system(size: 12))
+                        .foregroundStyle(options.workHours == WorkHours() ? DeckTheme.text : DeckTheme.cyan)
+                }
+                .help(language.text("自定义每天的可用时段和方向偏好，仅保存在本机。",
+                                    "Customize daily hours and direction preferences on this Mac."))
             }
             HStack(spacing: 10) {
                 DatePicker(language.text("目标日", "Schedule for"), selection: $day,
@@ -1574,7 +1659,8 @@ struct SmartScheduleView: View {
     private func calendarBusy() throws -> [DateInterval] {
         let from = calendar.startOfDay(for: day)
         guard let to = calendar.date(byAdding: .day, value: days, to: from), to > from,
-              let busy = availability.intervals(in: DateInterval(start: from, end: to), fresh: true) else {
+              let busy = availability.intervals(in: DateInterval(start: from.addingTimeInterval(-Double(options.workHours.buffer) * 60),
+                                                                  end: to), fresh: true) else {
             throw CalendarError.unavailable
         }
         return busy
@@ -1618,7 +1704,7 @@ struct SmartScheduleView: View {
 
     private func apply(_ plan: SmartSchedulePreview) {
         do {
-            guard try calendarBusy() == previewBusy else { throw SmartScheduleError.stale }
+            guard reviewedOptions == options, try calendarBusy() == previewBusy else { throw SmartScheduleError.stale }
             try store.applySchedule(plan, currentBusy: previewBusy, focusUntil: focus.runningGoalEnd)
             didApply(plan.day)
             finish(language.format("已移动 %d 项任务。", "Moved %d tasks.", plan.moves.count))

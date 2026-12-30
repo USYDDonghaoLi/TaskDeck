@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.25.0 (Build 67) - Set working windows for each weekday
+
+In Smart schedule, set windows such as 09:00-12:00, 14:00-18:00. Use quarter hours, a dash for off and a blank for inherited hours. Add preferred times by direction and up to 60 minutes after calendar events. Preferences can yield to available capacity.
+
 ## 3.24.0 (Build 66) - Separate routine work from interruptions
 
 Include projected repeats when confirming your weekly plan. Generated occurrences matching the original series and day count once as routine work. The report and Markdown separate these minutes from interruptions. Old plans, opted-out weeks and completion-based repeats keep the previous treatment.

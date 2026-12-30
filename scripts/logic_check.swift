@@ -26,6 +26,7 @@ struct LogicCheck {
         checkPlannerCalendar()
         checkPlannerBlocks()
         try checkPlannerMoves()
+        try checkWorkHours()
         checkSmartScheduleSlots()
         try checkDeadlineRescue()
         checkProjectedRepeats()
@@ -884,6 +885,45 @@ struct LogicCheck {
         precondition(repairs.tasks.first?.plannedBlocks == [history, relocated, tail])
         try repairs.undoSchedule(now: now)
         precondition(repairs.tasks.first == waiting)
+    }
+
+    private static func checkWorkHours() throws {
+        let day = ISO8601DateFormatter().date(from: "2027-03-01T00:00:00Z")!
+        let cal = DayStamp.gregorian(.gmt)
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute*60)) }
+        var task = TaskItem(direction: "Writing", title: "Draft", estimatedMinutes: 45)
+        var options = ScheduleOptions()
+        func plan() -> SmartPlacement {
+            SmartSchedule.preview(tasks: [task], ids: [task.id], day: day, startMinute: 540, endMinute: 1080,
+                                  now: day, calendar: cal, options: options)[0]
+        }
+        precondition(plan().start == at(540))
+        options.workHours.days[0] = "09:00-10:00, 14:00-16:00"
+        options.workHours.preferred["Writing"] = "14:30-15:30"
+        let saved = try JSONEncoder().encode(options.workHours)
+        precondition(WorkHours.load(saved) == options.workHours && plan().start == at(870))
+        options.busy = [DateInterval(start: at(870), duration: 3600)]
+        precondition(plan().start == at(540))
+        options.workHours.preferred = [:]
+        options.workHours.buffer = 15
+        options.busy = [DateInterval(start: at(510), duration: 2100)]
+        precondition(plan().start == at(840))
+        options.busy = []
+        task.estimatedMinutes = 150
+        precondition(plan().start == nil)
+        options.split = true
+        precondition(plan().plannedBlocks.map(\.startAt) == [at(540), at(840)])
+        options.workHours.days[0] = "-"
+        precondition(plan().start == nil)
+        options.days = 2
+        precondition(plan().start == at(1440+540))
+        task.dueAt = at(540)
+        precondition(SmartSchedule.affected(tasks: [task], activeID: nil, day: day, now: day,
+                                           calendar: cal, options: options) == [task.id])
+        for bad in ["09:00-09:00", "08:14-12:30", "09:00-12:00,11:00-12:15", "22:00-01:00", "10:00-24:15"] {
+            options.workHours.days[0] = bad
+            precondition(!options.valid)
+        }
     }
 
     private static func checkSmartScheduleSlots() {

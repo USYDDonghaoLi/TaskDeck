@@ -649,7 +649,7 @@ final class TaskStore: ObservableObject {
         var range: DateInterval?
         if options.protectDeadlines || placements.contains(where: { !$0.affectedParts.isEmpty }) {
             guard let end = local.date(byAdding: .day, value: options.days, to: start) else { throw SmartScheduleError.stale }
-            range = DateInterval(start: start, end: end)
+            range = DateInterval(start: start.addingTimeInterval(-Double(options.workHours.buffer) * 60), end: end)
         }
         return SmartSchedulePreview(original: state, timeZoneID: local.timeZone.identifier, day: day,
                                     placements: placements, guardedRange: range, busy: options.busy, focusUntil: options.focusUntil,

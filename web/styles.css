@@ -605,6 +605,14 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
 
 .smartHours{display:grid;grid-template-columns:minmax(145px,1.5fr) repeat(2,minmax(0,1fr));gap:10px}
 .smartHours label,.smartHours select,.smartHours input{min-width:0;width:100%}
+#workHours summary{cursor:pointer}
+#workIndicator{color:var(--accent)}
+#workHours[open]{display:grid;gap:10px}
+.workRanges{display:grid;gap:6px;max-height:240px;overflow:auto}
+.workRanges label{display:grid;grid-template-columns:minmax(54px,24%) minmax(0,1fr);align-items:center;gap:8px}
+.workRanges label span{overflow-wrap:anywhere}
+.workRanges input{font:12px var(--mono);min-width:0}
+.workRanges input[aria-invalid=true]{border-color:var(--red,#ff948a)}
 .smartChoices{max-height:26vh;overflow:auto;border-block:1px solid var(--line)}
 .smartOptions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}
 .smartOptions select,.smartOptions label{min-width:0}

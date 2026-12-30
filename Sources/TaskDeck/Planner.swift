@@ -292,6 +292,70 @@ struct SmartPlacement: Identifiable, Equatable, Sendable {
     }
 }
 
+// Device-only settings. Day zero is Monday. A blank inherits the existing
+// shared hours, while a single dash closes the day.
+struct WorkHours: Codable, Equatable, Sendable {
+    static let key = "TaskDeck.workHours.v1"
+    var days = Array(repeating: "", count: 7)
+    var preferred: [String: String] = [:]
+    var buffer = 0
+
+    static func parse(_ raw: String, allowClosed: Bool = true) -> [Range<Int>]? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty || (allowClosed && value == "-") { return [] }
+        guard value.utf8.count <= 256 else { return nil }
+        func clock(_ token: Substring) -> Int? {
+            let components = token.trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false)
+            guard components.count == 2, (1...2).contains(components[0].count), components[1].count == 2,
+                  components.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+                  let h = Int(components[0]), let m = Int(components[1]), m < 60 else { return nil }
+            return h * 60 + m
+        }
+        let normalized = value.replacingOccurrences(of: "，", with: ",").replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: "–", with: "-")
+        var result = [Range<Int>]()
+        for pair in normalized.split(separator: ",", omittingEmptySubsequences: false) {
+            let points = pair.split(separator: "-", omittingEmptySubsequences: false)
+            guard points.count == 2, let a = clock(points[0]), let b = clock(points[1]),
+                  SmartSchedule.validHours(start: a, end: b), a >= result.last?.upperBound ?? 0 else { return nil }
+            if let previous = result.last, previous.upperBound == a { result[result.count-1] = previous.lowerBound..<b }
+            else { result.append(a..<b) }
+        }
+        return result
+    }
+
+    var valid: Bool {
+        days.count == 7 && days.allSatisfy { Self.parse($0) != nil }
+            && preferred.allSatisfy { !$0.key.isEmpty && Self.parse($0.value, allowClosed: false) != nil }
+            && (0...60).contains(buffer)
+    }
+
+    func windows(on day: Date, calendar: Calendar) -> [Range<Int>]? {
+        let index = (calendar.component(.weekday, from: day) + 5) % 7
+        let raw = days[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : Self.parse(raw)
+    }
+
+    func outside(_ part: ScheduledPart, calendar: Calendar) -> Bool {
+        guard let ranges = windows(on: part.startAt, calendar: calendar) else { return false }
+        return !ranges.contains { range in
+            guard let start = Planner.slot(on: part.startAt, minute: range.lowerBound, calendar: calendar),
+                  let end = Self.end(range, on: part.startAt, calendar: calendar) else { return false }
+            return part.startAt >= start && part.end <= end
+        }
+    }
+
+    static func end(_ range: Range<Int>, on day: Date, calendar: Calendar) -> Date? {
+        range.upperBound == 1440 ? calendar.dateInterval(of: .day, for: day)?.end
+            : Planner.slot(on: day, minute: range.upperBound, calendar: calendar)
+    }
+
+    static func load(_ data: Data) -> WorkHours {
+        guard let value = try? JSONDecoder().decode(Self.self, from: data), value.valid else { return WorkHours() }
+        return value
+    }
+}
+
 struct ScheduleOptions: Equatable, Sendable {
     var days = 1
     var weekdaysOnly = false
@@ -306,14 +370,17 @@ struct ScheduleOptions: Equatable, Sendable {
     var protectDeadlines = false
     var busy: [DateInterval] = []
     var focusUntil: Date?
+    var workHours = WorkHours()
 
     func occupied(at now: Date) -> [DateInterval] {
-        guard let focusUntil, focusUntil > now else { return busy }
-        return busy + [DateInterval(start: now, end: focusUntil)]
+        let padding = Double(workHours.buffer) * 60
+        let calendarBusy = busy.map { DateInterval(start: $0.start, end: $0.end.addingTimeInterval(padding)) }
+        guard let focusUntil, focusUntil > now else { return calendarBusy }
+        return calendarBusy + [DateInterval(start: now, end: focusUntil)]
     }
 
     var valid: Bool {
-        (1...14).contains(days) && (!lunch || SmartSchedule.validHours(start: lunchStart, end: lunchEnd))
+        workHours.valid && (1...14).contains(days) && (!lunch || SmartSchedule.validHours(start: lunchStart, end: lunchEnd))
             && (!split || (minimum >= 15 && minimum <= maximum && maximum <= 1_440
                 && minimum % 15 == 0 && maximum % 15 == 0))
     }
@@ -464,7 +531,7 @@ enum SmartSchedule {
                   repairable || !held(task, now: now, options: safe) else { continue }
             eligible.insert(task.id)
             if (future.last == task.scheduleParts.last && late(task, calendar: local)) || future.contains(where: { part in
-                task.isWaiting(at: part.startAt) || busy.contains { $0.start < min(end, part.end) && $0.end > max(start, part.startAt) }
+                task.isWaiting(at: part.startAt) || options.workHours.outside(part, calendar: local) || busy.contains { $0.start < min(end, part.end) && $0.end > max(start, part.startAt) }
             }) { affected.insert(task.id) }
         }
         var longest: (id: UUID, part: ScheduledPart)?
@@ -492,20 +559,22 @@ enum SmartSchedule {
         // Walk civil dates, not 24-hour offsets. Never cross a break or a local day boundary.
         for offset in 0..<options.days {
             guard let target = local.date(byAdding: .day, value: offset, to: local.startOfDay(for: day)),
-                  !options.weekdaysOnly || (2...6).contains(local.component(.weekday, from: target)),
-                  let bounds = local.dateInterval(of: .day, for: target),
-                  let end = endMinute == 1440 ? bounds.end : Planner.slot(on: target, minute: endMinute, calendar: local)
-            else { continue }
+                  let bounds = local.dateInterval(of: .day, for: target) else { continue }
+            let custom = options.workHours.windows(on: target, calendar: local)
+            if custom == nil && options.weekdaysOnly && !(2...6).contains(local.component(.weekday, from: target)) { continue }
             if options.lunch {
                 guard let from = Planner.slot(on: target, minute: options.lunchStart, calendar: local),
                       let to = options.lunchEnd == 1440 ? bounds.end : Planner.slot(on: target, minute: options.lunchEnd, calendar: local),
                       to > from else { continue }
                 blocked.append(DateInterval(start: from, end: to))
             }
-            for minute in stride(from: startMinute, to: endMinute, by: 15) {
-                guard let start = Planner.slot(on: target, minute: minute, calendar: local),
-                      start >= now, (!options.protectDeadlines || start > now), start < end else { continue }
-                slots.append(DateInterval(start: start, end: end))
+            for window in custom ?? [startMinute..<endMinute] {
+                guard let end = WorkHours.end(window, on: target, calendar: local) else { continue }
+                for minute in stride(from: window.lowerBound, to: window.upperBound, by: 15) {
+                    guard let start = Planner.slot(on: target, minute: minute, calendar: local),
+                          start >= now, (!options.protectDeadlines || start > now), start < end else { continue }
+                    slots.append(DateInterval(start: start, end: end))
+                }
             }
         }
         var seconds = [UUID: Int]()
@@ -531,7 +600,7 @@ enum SmartSchedule {
             guard task.plannedBlocks.count > 1, task.recurrence == .none else { continue }
             let affected = task.plannedBlocks.filter { part in
                 guard part.startAt > now, part.startAt < rangeEnd, part.end > rangeStart else { return false }
-                if task.isWaiting(at: part.startAt) { return true }
+                if task.isWaiting(at: part.startAt) || options.workHours.outside(part, calendar: local) { return true }
                 if options.protectDeadlines, let deadline = task.deadlineDay,
                    DayStamp.string(part.lastOccupiedSecond, calendar: local) > deadline { return true }
                 let from = max(rangeStart, part.startAt), to = min(rangeEnd, part.end)
@@ -579,9 +648,24 @@ enum SmartSchedule {
             return result
         }
 
+        // A preference may move work within a day but never into a later day.
+        // Keep the chronological fallback for conflicts, large tasks and time limits.
+        func preferred(_ task: TaskItem, slots: [DateInterval], through date: Date) -> [DateInterval] {
+            guard let value = options.workHours.preferred[task.direction],
+                  let ranges = WorkHours.parse(value), !ranges.isEmpty,
+                  let last = local.dateInterval(of: .day, for: date)?.end else { return [] }
+            return slots.compactMap { slot in
+                guard slot.start < last else { return nil }
+                let clock = local.component(.hour, from: slot.start) * 60 + local.component(.minute, from: slot.start)
+                guard let range = ranges.first(where: { $0.contains(clock) }),
+                      let end = WorkHours.end(range, on: slot.start, calendar: local), end > slot.start else { return nil }
+                return DateInterval(start: slot.start, end: min(end,slot.end))
+            }
+        }
+
         // Solve in isolation. A speculative swap is accepted only when every
         // booking released up front can be replaced, including all split parts.
-        func solve(_ orderedRows: [SmartPlacement], keep: Bool, swap: Bool = false) -> [SmartPlacement]? {
+        func solve(_ orderedRows: [SmartPlacement], keep: Bool, swap: Bool = false, prefer: Bool = true) -> [SmartPlacement]? {
             var result = orderedRows
             var occupied = bookings
             if swap {
@@ -617,17 +701,30 @@ enum SmartSchedule {
                     }
                     // Retry later starts if this series would collide with a future booking.
                     while !candidates.isEmpty {
-                        let parts = fit(minutes: minutes, slots: candidates, busy: busy, options: options)
-                        guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
-                              let last = parts.last, DayStamp.supportsPlan(last.end.addingTimeInterval(-1)) else { break }
-                        var candidate = task
-                        candidate.moveOccurrence(to: first.startAt)
-                        let projected = reservations(candidate)
-                        if projected.contains(where: { hold in
-                            parts.contains { $0.startAt < hold.end && hold.startAt < $0.end } ||
-                            (candidate.dueAt != task.dueAt && busy.contains { $0.start < hold.end && hold.startAt < $0.end })
-                        }) {
-                            candidates.removeAll { $0.start <= first.startAt }
+                        let earliest = fit(minutes: minutes, slots: candidates, busy: busy, options: options)
+                        guard let firstSlot = earliest.first, let lastSlot = earliest.last,
+                              task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
+                              DayStamp.supportsPlan(lastSlot.lastOccupiedSecond) else { break }
+                        var parts = earliest
+                        if prefer, options.workHours.preferred[task.direction] != nil {
+                            let choices = preferred(task, slots: candidates, through: lastSlot.lastOccupiedSecond)
+                            let matching = fit(minutes: minutes, slots: choices, busy: busy, options: options)
+                            if !matching.isEmpty { parts = matching }
+                        }
+                        func projection(_ parts: [ScheduledPart]) -> [ScheduledPart]? {
+                            var candidate = task
+                            candidate.moveOccurrence(to: parts[0].startAt)
+                            let projected = reservations(candidate)
+                            if projected.contains(where: { hold in
+                                parts.contains { $0.startAt < hold.end && hold.startAt < $0.end } ||
+                                (candidate.dueAt != task.dueAt && busy.contains { $0.start < hold.end && hold.startAt < $0.end })
+                            }) { return nil }
+                            return projected
+                        }
+                        var holds = projection(parts)
+                        if holds == nil && parts != earliest { parts = earliest; holds = projection(parts) }
+                        guard let projected = holds, let first = parts.first else {
+                            candidates.removeAll { $0.start <= firstSlot.startAt }
                             continue
                         }
                         if task.dueAt != nil && parts != task.scheduleParts { released = true }
@@ -645,7 +742,13 @@ enum SmartSchedule {
             return result
         }
 
-        guard options.protectDeadlines else { return solve(rows, keep: false) ?? rows }
+        guard options.protectDeadlines else {
+            let normal = solve(rows, keep: false) ?? rows
+            if !options.workHours.preferred.isEmpty,
+               let fallback = solve(rows, keep: false, prefer: false),
+               fallback.filter({ $0.start != nil }).count > normal.filter({ $0.start != nil }).count { return fallback }
+            return normal
+        }
         let byDeadline = rows.sorted { a, b in
             if a.task.deadlineDay != b.task.deadlineDay {
                 return (a.task.deadlineDay ?? "z") < (b.task.deadlineDay ?? "z")
@@ -669,6 +772,10 @@ enum SmartSchedule {
             if value < bestScore { best = candidate; bestScore = value }
         }
         if bestScore != (0, 0, 0) {
+            if !options.workHours.preferred.isEmpty {
+                compare(solve(rows, keep: true, prefer: false))
+                compare(solve(byDeadline, keep: false, prefer: false))
+            }
             compare(solve(rows, keep: false))
             compare(solve(byDeadline, keep: true))
             compare(solve(byDeadline, keep: false))

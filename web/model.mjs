@@ -1615,6 +1615,84 @@ export const scheduleDefaults = {
   remaining:false, split:false, minimum:15, maximum:120
 };
 
+// Local work preferences never enter the task archive. Weekdays start on
+// Monday. Null windows inherit the shared day and [] means explicitly closed.
+export function defaultWorkHours() {
+  return {days:Array(7).fill(''),preferred:{},buffer:0};
+}
+
+export function workWindows(raw, allowClosed = true) {
+  const invalid = 'Use ordered, non-overlapping work hours in 15-minute steps.';
+  check(typeof raw === 'string',invalid);
+  const value = raw.trim().replaceAll('，',',').replaceAll('：',':').replaceAll('–','-');
+  if (!value) return null;
+  if (allowClosed && value === '-') return [];
+  check(new TextEncoder().encode(raw.trim()).length <= 256,invalid);
+  function clock(input) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(input.trim());
+    check(match && +match[2] < 60 && +match[2] % 15 === 0,invalid);
+    return +match[1]*60 + +match[2];
+  }
+  const result = [];
+  for (const pair of value.split(',')) {
+    const split = pair.split('-');
+    check(split.length === 2,invalid);
+    const from = clock(split[0]), to = clock(split[1]), previous = result.at(-1);
+    check(from < to && to <= 1440 && (!previous || from >= previous.to),invalid);
+    if (previous?.to === from) previous.to = to;
+    else result.push({from,to});
+  }
+  return result;
+}
+
+export function parseWorkHours(hours = defaultWorkHours()) {
+  const invalid = 'Check the workday preferences and calendar buffer.';
+  check(Array.isArray(hours?.days) && hours.days.length === 7 && Number.isInteger(hours.buffer) &&
+    hours.buffer >= 0 && hours.buffer <= 60 && hours.preferred && typeof hours.preferred === 'object' &&
+    !Array.isArray(hours.preferred),invalid);
+  const preferred = new Map();
+  for (const [name,value] of Object.entries(hours.preferred)) {
+    check(name,invalid);
+    const ranges = workWindows(value,false);
+    if (ranges) preferred.set(name,ranges);
+  }
+  return {days:hours.days.map(value=>workWindows(value)),preferred,buffer:hours.buffer};
+}
+
+function customDay(hours, stamp) {
+  return hours.days[(new Date(stamp).getDay()+6)%7];
+}
+
+function outsideHours(hours, part) {
+  const windows = customDay(hours,part.from);
+  if (!windows) return false;
+  const day = dayKey(new Date(part.from));
+  return !windows.some(range => {
+    const from = Date.parse(plannerSlot(day,range.from));
+    const to = range.to === 1440 ? plannerBounds(day).end : Date.parse(plannerSlot(day,range.to));
+    return part.from >= from && part.to <= to;
+  });
+}
+
+function paddedBusy(options, hours) {
+  return (options.busy ?? []).map(b => ({from:Date.parse(b.startAt),to:Date.parse(b.endAt)}))
+    .filter(b => b.from < b.to).map(b=>({...b,to:b.to+hours.buffer*60000}));
+}
+
+function preferredSlots(ranges, slots, through) {
+  const last = plannerBounds(dayKey(new Date(through))).end;
+  const result = [];
+  for (const slot of slots) {
+    if (slot.from >= last) break;
+    const start = new Date(slot.from), clock = start.getHours()*60+start.getMinutes();
+    const range = ranges.find(r=>clock >= r.from && clock < r.to);
+    if (!range) continue;
+    const to = range.to === 1440 ? slot.to : Math.min(slot.to,Date.parse(plannerSlot(dayKey(start),range.to)));
+    if (to > slot.from) result.push({...slot,to});
+  }
+  return result;
+}
+
 const minuteMS = 60000;
 const spanOf = p => ({from:Date.parse(p.startAt), to:Date.parse(p.startAt) + p.minutes * minuteMS});
 
@@ -1685,7 +1763,8 @@ export function affectedBookings(deck, day, now = new Date(), options = {}) {
   const {start} = bounds;
   const end = +plusDays(day,days);
   const open = deck.tasks.filter(scheduled);
-  const busy = (options.busy ?? []).map(b => ({from:Date.parse(b.startAt),to:Date.parse(b.endAt)}));
+  const hours = parseWorkHours(options.workHours);
+  const busy = paddedBusy(options,hours);
   if (options.focusUntil > +now) busy.push({from:+now,to:options.focusUntil});
   busy.push(...repeatReservations(open,{start,end},now).filter(h => !h.tentative));
   const spans = [], eligible = new Set(), affected = new Set();
@@ -1699,7 +1778,7 @@ export function affectedBookings(deck, day, now = new Date(), options = {}) {
         (!repairable && heldBooking(task, now, true))) continue;
     eligible.add(task.id);
     if ((future.at(-1).from === Date.parse(lastPlanStart(task)) && lateBooking(task))
-        || future.some(p => isWaiting(task,p.from) || busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
+        || future.some(p => isWaiting(task,p.from) || outsideHours(hours,p) || busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
       affected.add(task.id);
     }
   }
@@ -1726,24 +1805,27 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     (!options.split || (valid(minimum) && valid(maximum) && minimum > 0 && minimum <= maximum)),
     'Check the schedule range, lunch and block limits.');
   const slots = [];
-  const blocked = (options.busy ?? []).map(b => ({from:Date.parse(b.startAt), to:Date.parse(b.endAt)}))
-    .filter(b => b.from < b.to);
+  const hours = parseWorkHours(options.workHours);
+  const blocked = paddedBusy(options,hours);
   if (options.focusUntil > +now) blocked.push({from:+now,to:options.focusUntil});
   let target = day;
   for (let offset = 0; offset < days; offset++, target = dayKey(plusDays(target,1))) {
     const bounds = plannerBounds(target);
     if (!bounds) break;
-    if (options.weekdaysOnly && [0,6].includes(new Date(bounds.start).getDay())) continue;
+    const custom = customDay(hours,bounds.start);
+    if (!custom && options.weekdaysOnly && [0,6].includes(new Date(bounds.start).getDay())) continue;
     const instant = minute => minute === 1440 ? bounds.end : Date.parse(plannerSlot(target,minute));
-    const to = instant(endMinute);
     if (options.lunch) {
       const lunch = {from:instant(lunchStart),to:instant(lunchEnd)};
       if (!(lunch.from < lunch.to)) continue;
       blocked.push(lunch);
     }
-    for (let i = startMinute; i < endMinute; i += 15) {
-      const startAt = plannerSlot(target, i), from = Date.parse(startAt);
-      if (from >= +now && (!options.protectDeadlines || from > +now) && from < to) slots.push({startAt,from,to});
+    for (const range of custom ?? [{from:startMinute,to:endMinute}]) {
+      const to = instant(range.to);
+      for (let i = range.from; i < range.to; i += 15) {
+        const startAt = plannerSlot(target, i), from = Date.parse(startAt);
+        if (from >= +now && (!options.protectDeadlines || from > +now) && from < to) slots.push({startAt,from,to});
+      }
     }
   }
   const available = deck.tasks.filter(t => !t.completedAt && !t.deletedAt);
@@ -1769,7 +1851,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     const affected = task.plannedBlocks.filter(part => {
       const span = spanOf(part);
       if (span.from <= +now || span.from >= rangeEnd || span.to <= rangeStart) return false;
-      if (isWaiting(task,span.from)) return true;
+      if (isWaiting(task,span.from) || outsideHours(hours,span)) return true;
       if (options.protectDeadlines && task.deadlineDay && dayKey(new Date(span.to - 1000)) > task.deadlineDay) return true;
       const from = Math.max(rangeStart,span.from), to = Math.min(rangeEnd,span.to);
       const hits = b => b.from < to && b.to > from;
@@ -1816,7 +1898,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
 
   // A swap may temporarily free selected bookings. Reject the whole candidate
   // if any of those bookings cannot be placed in full.
-  function solve(ordered, keep, swap = false) {
+  function solve(ordered, keep, swap = false, prefer = true) {
     const result = ordered.map(row => ({...row}));
     const occupied = new Map(bookings);
     if (swap) for (const row of result) {
@@ -1851,18 +1933,31 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
         // Recompute predictions from each candidate. A future collision can
         // rule out one start time without ruling out the entire day.
         while (candidates.length) {
-          const parts = fitParts(minutes,candidates,busy,options);
-          if (!parts.length || spanOf(parts.at(-1)).to > 253402300800000) break;
-          const candidate = {...task,...occurrenceMove(task,parts[0].startAt)};
-          const projected = reservations(candidate);
-          const spans = parts.map(spanOf);
-          if (projected.some(p => spans.some(b => b.from < p.to && p.from < b.to)
-              || (task.dueAt !== candidate.dueAt && busy.some(b => b.from < p.to && p.from < b.to)))) {
-            candidates = candidates.filter(slot => slot.from > spans[0].from);
+          const earliest = fitParts(minutes,candidates,busy,options);
+          if (!earliest.length || spanOf(earliest.at(-1)).to > 253402300800000) break;
+          let parts = earliest;
+          const ranges = hours.preferred.get(task.direction);
+          if (prefer && ranges) {
+            const choices = preferredSlots(ranges,candidates,spanOf(earliest.at(-1)).to-1000);
+            const matching = fitParts(minutes,choices,busy,options);
+            if (matching.length) parts = matching;
+          }
+          function projection(parts) {
+            const candidate = {...task,...occurrenceMove(task,parts[0].startAt)};
+            const projected = reservations(candidate);
+            const spans = parts.map(spanOf);
+            if (projected.some(p => spans.some(b => b.from < p.to && p.from < b.to)
+                || (task.dueAt !== candidate.dueAt && busy.some(b => b.from < p.to && p.from < b.to)))) return;
+            return spans.concat(projected);
+          }
+          let holds = projection(parts);
+          if (!holds && parts !== earliest) { parts = earliest; holds = projection(parts); }
+          if (!holds) {
+            candidates = candidates.filter(slot => slot.from > Date.parse(earliest[0].startAt));
             continue;
           }
           if (task.dueAt && JSON.stringify(parts) !== JSON.stringify(scheduleParts(task))) released = true;
-          occupied.set(task.id,spans.concat(projected));
+          occupied.set(task.id,holds);
           row.start = parts[0].startAt;
           if (parts.length !== 1 || minutes !== task.estimatedMinutes) row.plannedBlocks = parts;
           break;
@@ -1873,7 +1968,14 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     if (swap && result.some(r => r.task.dueAt && !r.held && !r.fullyTracked && !r.start)) return null;
     return result;
   }
-  if (!options.protectDeadlines) return solve(rows,false);
+  if (!options.protectDeadlines) {
+    const normal = solve(rows,false);
+    if (hours.preferred.size) {
+      const fallback = solve(rows,false,false,false);
+      if (fallback.filter(r=>r.start).length > normal.filter(r=>r.start).length) return fallback;
+    }
+    return normal;
+  }
   const byDeadline = rows.slice().sort((a,b) => compare(a.task.deadlineDay || 'z',b.task.deadlineDay || 'z'));
   function score(plan) {
     let late = 0, unplaced = 0, moved = 0;
@@ -1894,6 +1996,10 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     if (first >= 0 && value[first] < bestScore[first]) { best = candidate; bestScore = value; }
   }
   if (bestScore.some(Boolean)) {
+    if (hours.preferred.size) {
+      consider(solve(rows,true,false,false));
+      consider(solve(byDeadline,false,false,false));
+    }
     consider(solve(rows,false));
     consider(solve(byDeadline,true));
     consider(solve(byDeadline,false));

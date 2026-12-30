@@ -84,6 +84,8 @@ struct WebArchiveCheck {
         }
         let daily: Review
         let smart: [ExpectedPlan]
+        let workHours: WorkHours
+        let custom: [ExpectedPlan]
         let slots: [Slot]
         let blocks: [Block]
         let placement: Date
@@ -124,6 +126,16 @@ struct WebArchiveCheck {
             for (actual, expected) in zip(planned, fixture.smart) {
                 precondition(actual.task.id == expected.id && actual.start == expected.instant,
                              "Schedule mismatch for \(zone) \(fixture.day) \(actual.task.title)")
+            }
+            let event = DateInterval(start: start.addingTimeInterval(3 * 3600), duration: 25 * 60)
+            let custom = SmartSchedule.preview(tasks: fixture.tasks, ids: Set(fixture.smart.map(\.id)),
+                                               day: day, startMinute: 0, endMinute: 1440,
+                                               now: start.addingTimeInterval(17 * 60), calendar: local,
+                                               options: ScheduleOptions(busy: [event], workHours: fixture.workHours))
+            precondition(custom.count == fixture.custom.count)
+            for (actual, expected) in zip(custom, fixture.custom) {
+                precondition(actual.task.id == expected.id && actual.start == expected.instant,
+                             "Custom hours mismatch for \(zone) \(fixture.day) \(actual.task.title)")
             }
             let blocks = Planner.blocks(tasks: fixture.tasks, on: day, calendar: local)
             precondition(blocks.count == fixture.blocks.count, "Block count mismatch for \(zone) \(fixture.day)")

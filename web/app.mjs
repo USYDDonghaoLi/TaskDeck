@@ -11,6 +11,7 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   effectiveReminderAt, reminderQueue, inputInstant,
   visibleStart, displayMinutes, deadlineReference, lastOccupiedDay,
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
+  defaultWorkHours, parseWorkHours, workWindows,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
   parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, reviseRemaining, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
@@ -2670,6 +2671,18 @@ function openSmartPlan(preselected = []) {
     if (Array.isArray(savedHours) && savedHours.length === 2 && savedHours[0] < savedHours[1]
       && savedHours.every(v => Number.isInteger(v) && v >= 0 && v <= 1440 && v % 15 === 0)) hours = savedHours;
   } catch { /* Storage is optional for the workday preference. */ }
+  const workHoursKey = 'taskdeck.workHours.v1';
+  let work = defaultWorkHours();
+  try {
+    const saved = JSON.parse(localStorage.getItem(workHoursKey));
+    parseWorkHours(saved);
+    work = saved;
+  } catch { /* No usable local overrides. */ }
+  const weekdays = tr('Mon Tue Wed Thu Fri Sat Sun','周一 周二 周三 周四 周五 周六 周日').split(' ');
+  const names = [...new Set([...eligible.map(t=>t.direction).filter(Boolean),...Object.keys(work.preferred)])].sort();
+  const preference = name => Object.hasOwn(work.preferred,name) ? work.preferred[name] : '';
+  const workField = (name,value,kind) => `<label><span>${esc(name)}</span>
+    <input type="text" autocomplete="off" data-hours="${kind}" value="${esc(value)}" placeholder="09:00-12:00, 14:00-18:00"></label>`;
   const prefsKey = 'taskdeck.smart.v2';
   const prefs = {...scheduleDefaults};
   try {
@@ -2711,6 +2724,24 @@ function openSmartPlan(preselected = []) {
       <label>${tr('Min','最短')}<select name="minimum">${lengths('minimum')}</select></label>
       <label>${tr('Max','最长')}<select name="maximum">${lengths('maximum')}</select></label>
     </div>
+    <details id="workHours">
+      <summary>${tr('Weekly hours and buffers','每周时段与缓冲')}<span id="workIndicator"></span></summary>
+      <p>${tr('Leave blank for default hours and weekdays. Use - for a day off. Lunch always applies.',
+        '留空沿用默认时间和工作日，填 - 表示休息。自定义时段仍会避开午休。')}</p>
+      <p>${tr('Separate ranges with commas. Use 15-minute steps, in order, with no overlaps.',
+        '按先后顺序输入时段，以逗号分隔。时间须为整 15 分钟，时段不可重叠。')}</p>
+      <div class="workRanges">${weekdays.map((label,i)=>workField(label,work.days[i],'day')).join('')}</div>
+      <label>${tr('Minutes after calendar events','日历忙时后缓冲分钟数')}
+        <input type="number" min="0" max="60" name="eventBuffer" required value="${work.buffer}"></label>
+      ${names.length ? `<p>${tr('Prefer these hours by direction. Other work hours remain available.',
+        '按方向优先选用这些时段，排不下时仍可用其他工作时间。')}</p>
+        <div class="workRanges">${names.map(name=>workField(name,preference(name),'preference')).join('')}</div>` : ''}
+      <p>${tr('Hours and direction names are stored only in this browser.',
+        '时段和设置了偏好的方向名称仅保存在此浏览器。')}</p>
+      <div class="sectionTitle"><button type="button" class="small" id="resetHours">${tr('Reset','重置')}</button>
+        <button type="button" class="secondary" id="saveHours">${tr('Save hours','保存时段')}</button></div>
+      <p role="status" id="hoursStatus"></p>
+    </details>
     <p id="scheduleStrategy"></p>
     <p>${tr('Timed tasks are excluded. Locks save immediately.','排除正在计时的任务。锁定时间立即保存。')}</p>
     ${calendarIntervals.length ? `<p>${tr('Avoiding imported busy times','已避开导入的忙时')} · ${calendarIntervals.length}</p>` : ''}
@@ -2726,10 +2757,12 @@ function openSmartPlan(preselected = []) {
       const ok = await change((deck,copy) => { undo = applySmartPlan(deck,proposal,new Date(),calendarIntervals,runningGoalEnd(copy,clockMode,goal)); });
       if (ok) {
         scheduleUndo = undo;
+        const savedWork = persistHours(proposal.options.workHours);
         try { localStorage.setItem(key,JSON.stringify([proposal.startMinute,proposal.endMinute])); } catch { /* Session only. */ }
         try { localStorage.setItem(prefsKey, JSON.stringify(Object.fromEntries(
           Object.keys(scheduleDefaults).filter(k => k !== 'protectDeadlines').map(k => [k,forced.get(k) ?? proposal.options[k]])))); } catch { /* Session only. */ }
-        toast(tr('Schedule applied. Undo in Smart schedule.','已排期。可到智能排期中撤销。'));
+        toast(savedWork ? tr('Schedule applied. Undo in Smart schedule.','已排期。可到智能排期中撤销。')
+          : tr('Schedule applied. Work hours could not be saved.', '已排期，未能保存时段偏好。'));
       }
       return ok;
     });
@@ -2768,11 +2801,50 @@ function openSmartPlan(preselected = []) {
   };
   let proposal;
   const output = $('#scheduleResult'), submit = form.querySelector('[type=submit]');
+  const dayFields = [...form.querySelectorAll('[data-hours=day]')];
+  const preferenceFields = [...form.querySelectorAll('[data-hours=preference]')];
+  function readHours() {
+    let issue;
+    for (const field of [...dayFields,...preferenceFields]) {
+      try {
+        workWindows(field.value,field.dataset.hours === 'day');
+        field.removeAttribute('aria-invalid');
+      } catch (err) {
+        field.setAttribute('aria-invalid','true');
+        issue = err;
+      }
+    }
+    if (issue) throw issue;
+    const days = dayFields.map(field=>field.value.trim());
+    const preferred = Object.fromEntries(preferenceFields.map((field,i)=>[names[i],field.value.trim()]).filter(([,v])=>v));
+    const buffer = form.elements.eventBuffer.valueAsNumber;
+    const next = {days,preferred,buffer};
+    parseWorkHours(next);
+    return next;
+  }
+  function persistHours(next) {
+    try { localStorage.setItem(workHoursKey, JSON.stringify(next)); return true; }
+    catch { return false; }
+  }
+  $('#saveHours').onclick = () => {
+    try {
+      $('#hoursStatus').textContent = persistHours(readHours()) ? tr('Hours saved.', '已保存时段偏好。')
+        : tr('Hours could not be saved. Check browser storage.', '无法保存时段偏好，请检查浏览器存储。');
+    } catch (err) { $('#hoursStatus').textContent = ui(err.message); }
+  };
+  $('#resetHours').onclick = () => {
+    for (const field of [...dayFields,...preferenceFields]) field.value = '';
+    form.elements.eventBuffer.value = 0;
+    refresh();
+  };
+  $('#workHours').oninput = refresh;
   const forced = new Map();
   $('#previewAffected').onclick = () => {
     form.elements.protectDeadlines.checked = true;
+    let workHours;
+    try { workHours = readHours(); } catch (err) { error(ui(err.message)); return; }
     const ids = new Set(affectedBookings(state.deck,form.elements.day.value,new Date(),
-      {days:Number(form.elements.days.value),busy:calendarIntervals,focusUntil:runningGoalEnd(state,clockMode,goal)}));
+      {days:Number(form.elements.days.value),busy:calendarIntervals,focusUntil:runningGoalEnd(state,clockMode,goal),workHours}));
     for (const field of form.querySelectorAll('[name=task]')) field.checked = !field.disabled && ids.has(field.value);
     refresh();
     if (!ids.size) output.textContent = tr('No movable future bookings with conflicts or late finishes in range.',
@@ -2782,6 +2854,16 @@ function openSmartPlan(preselected = []) {
   function refresh() {
     proposal = null;
     submit.disabled = true;
+    let workHours;
+    $('#hoursStatus').textContent = '';
+    try {
+      workHours = readHours();
+      const custom = workHours.days.some(Boolean) || Object.keys(workHours.preferred).length || workHours.buffer;
+      $('#workIndicator').textContent = custom ? tr(' · Custom', ' · 自定义') : '';
+    } catch (err) {
+      output.textContent = $('#hoursStatus').textContent = ui(err.message);
+      return;
+    }
     const protect = form.elements.protectDeadlines.checked;
     for (const key of ['remaining','reserveRepeats']) {
       const field = form.elements[key];
@@ -2807,6 +2889,7 @@ function openSmartPlan(preselected = []) {
     try {
       const options = Object.fromEntries(Object.entries(scheduleDefaults).map(([k,v]) =>
         [k, typeof v === 'boolean' ? form.elements[k].checked : Number(form.elements[k].value)]));
+      options.workHours = workHours;
       options.busy = structuredClone(calendarIntervals);
       options.focusUntil = runningGoalEnd(state,clockMode,goal);
       const rows = smartPreview(state.deck,ids,day,startMinute,endMinute,new Date(),options);

@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.24.0 (Build 66) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.25.0 (Build 67) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.25.0 · Set working windows for each weekday
+
+In Smart schedule, set windows such as 09:00-12:00, 14:00-18:00. Use quarter hours, a dash for off and a blank for inherited hours. Add preferred times by direction and up to 60 minutes after calendar events. Preferences can yield to available capacity.
 
 ### 3.24.0 · Separate routine work from interruptions
 

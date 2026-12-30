@@ -484,6 +484,8 @@ const zh = {
   "Choose a valid iCalendar file.": "请选择有效的日历文件。",
   "Too many calendar events. Export a shorter range.": "日历事件过多，请缩小导出范围。",
   "Use Smart schedule to unlock or reschedule blocks.": "请在智能排期中解锁或调整分段计划。",
+  "Check the workday preferences and calendar buffer.": "请检查工作时段和日历缓冲时间。",
+  "Use ordered, non-overlapping work hours in 15-minute steps.": "请按顺序填写互不重叠的时段，时间须为整 15 分钟。",
   "Check the schedule range, lunch and block limits.": "请检查排期范围、午休时间和分段时长。",
   "Invalid focus session.": "专注记录无效。",
   "Expected a JSON document no larger than 50 MB.": "请选择不超过 50 MB 的 JSON 文件。",
