@@ -1,6 +1,6 @@
 import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
-  decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
+  decodeWorkspace, snapshotTiming, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startBlockFocus, interruptedSeconds, rememberBlock, blockExtension,
@@ -771,8 +771,17 @@ function confirmWorkspace(replacement, mode) {
   const scope = legacy
     ? ui('Legacy task list. Only tasks, including Trash, will be replaced. Focus history and daily budget stay here.')
     : ui('Tasks, Trash, focus history, timer and daily budget will be replaced.');
+  const timing = snapshotTiming(replacement);
+  const timerChoice = !timing ? '' : `<div class="recordSummary">
+    <strong>${tr('Running timer in this copy','备份中仍有计时')}</strong>
+    <p>${timing.trusted ? esc(recordLocal(timing.at).replace('T',' '))+' · '+tr('At snapshot','快照已用')+' '+recordDuration(timing.saved)+' · '+tr('Gap','相隔')+' '+recordDuration(timing.gap)
+      : tr('Snapshot time is missing or inconsistent. Choose how to handle the running interval.','快照时间缺失或异常，请选择如何处理运行中的时段。')}</p>
+    <label class="inline"><input type="radio" name="snapshotChoice" required value="${timing.trusted?'pause':'saved'}" ${timing.trusted?'checked':''}>
+      ${timing.trusted?tr('Pause at snapshot','暂停在快照时刻'):tr('Pause and keep only previously accumulated time','暂停，只保留之前已累计的时长')+' · '+recordDuration(timing.saved)}</label>
+    <label class="inline"><input type="radio" name="snapshotChoice" value="continue">
+      ${tr('Keep running and include the gap','继续计时并计入间隔')} · ${recordDuration(timing.live)}</label></div>`;
   const form = dialog(restore ? ui('Restore previous workspace?') : ui('Replace workspace?'), `
-    <p>${scope}</p>
+    <p>${scope}</p>${timerChoice}
     <p>${restore
       ? tr('Daily priorities and weekly goals come from this recovery point. Only current, valid choices are kept. Older copies may have none.', '今日重点和周目标将以本机恢复点为准，只保留日期和任务仍有效的选择。旧恢复点可能没有这些记录。')
       : tr('Replacing clears daily priorities and weekly goals. You can restore them with this browser’s recovery point.', '外部导入会重置今日重点和周目标。可从本浏览器的恢复点撤销。')}</p>
@@ -787,9 +796,9 @@ function confirmWorkspace(replacement, mode) {
     </div>
     <p>${ui('The current workspace, including samples, will become your only recovery point in this browser.')}</p>
     <button type="button" class="secondary" data-action="backup">${ui('Back up current data')}</button>`,
-    restore ? ui('Restore') : legacy ? ui('Replace tasks') : ui('Replace workspace'), async () => {
+    restore ? ui('Restore') : legacy ? ui('Replace tasks') : ui('Replace workspace'), async data => {
       const ok = await change((deck, copy) => {
-        Object.assign(copy, replaceWorkspace(copy, replacement));
+        Object.assign(copy, replaceWorkspace(copy, replacement, data.get('snapshotChoice') ?? 'pause'));
       }, restore ? 'restore' : true);
       if (ok) {
         clearRecordUndo();

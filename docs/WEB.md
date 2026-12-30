@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.16.0 (Build 49) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.16.1 (Build 50) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.16.1 · Review active timers before restoring a snapshot
+
+Imports pause a running timer at the snapshot by default. Review the interval before counting the gap. An unreliable timestamp requires a decision. Reopening the same workspace keeps a live timer running.
 
 ### 3.16.0 · Compare weekly commitments with current plans and actual focus
 

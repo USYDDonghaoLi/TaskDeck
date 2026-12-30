@@ -558,7 +558,9 @@ struct SettingsView: View {
 
         do {
             let data = try Data(contentsOf: url)
-            let preview = try store.previewImport(data)
+            let raw = try store.previewImport(data)
+            guard let choice = reviewTimer(raw.after.active, at: raw.snapshotAt) else { return }
+            let preview = try raw.resolvingTimer(choice)
             guard confirmImport(preview) else { return }
             try store.importArchive(preview, focusStore: focus)
             notifications.reconcileTaskReminders()
@@ -617,6 +619,40 @@ struct SettingsView: View {
         let title = timer.taskTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let shortTitle = title.count > 24 ? String(title.prefix(23)) + "…" : title
         return state + " · " + shortTitle
+    }
+
+    private func reviewTimer(_ timer: ActiveFocus?, at date: Date?) -> SnapshotChoice? {
+        guard let timer, !timer.isPaused else { return .pause }
+        let snapshot = TimerSnapshot(active: timer, capturedAt: date, now: Date())
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = language.text("备份中仍有计时", "Running timer in this copy")
+        if let date, snapshot.reliable {
+            let stamp = DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .medium)
+            alert.informativeText = stamp + "\n" + language.format(
+                "快照已用 %d 秒，相隔 %d 分钟。继续计时将计入此间隔。",
+                "At snapshot: %d seconds. Gap: %d minutes. Continuing includes the gap.",
+                Int(snapshot.savedSeconds), Int(snapshot.now.timeIntervalSince(date) / 60))
+            alert.addButton(withTitle: language.text("暂停在快照时刻", "Pause at snapshot"))
+        } else {
+            alert.informativeText = language.text("快照时间缺失或异常。请选择只保留此前已累计的时长，或继续从原起点计时。",
+                                                   "Snapshot time is missing or inconsistent. Keep only time already saved or count from the original start.")
+            alert.addButton(withTitle: language.text("取消", "Cancel"))
+            alert.addButton(withTitle: language.text("仅保留已累计时长", "Keep only saved time"))
+            alert.addButton(withTitle: language.text("继续计时", "Keep running"))
+            switch alert.runModal() {
+            case .alertSecondButtonReturn: return .savedOnly
+            case .alertThirdButtonReturn: return .keepRunning
+            default: return nil
+            }
+        }
+        alert.addButton(withTitle: language.text("继续计时", "Keep running"))
+        alert.addButton(withTitle: language.text("取消", "Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .pause
+        case .alertSecondButtonReturn: return .keepRunning
+        default: return nil
+        }
     }
 
     private func confirmImport(_ preview: TaskDeckImportPreview) -> Bool {
@@ -699,6 +735,7 @@ struct SettingsView: View {
     }
 
     private func confirmRestore(_ backup: DatabaseBackupInfo) {
+        guard let choice = reviewTimer(backup.timer, at: backup.createdAt) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = language.text("恢复这个数据库备份？", "Restore this database backup?")
@@ -711,7 +748,7 @@ struct SettingsView: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         do {
-            try store.restoreBackup(backup, focusStore: focus)
+            try store.restoreBackup(backup, focusStore: focus, choice: choice)
             notifications.reconcileTaskReminders()
             refreshBackups()
             showStatus(language.text("数据库恢复完成；恢复前状态也已备份。", "Database restored; the pre-restore state was also backed up."), isError: false)

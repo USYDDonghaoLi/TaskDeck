@@ -931,12 +931,12 @@ final class TaskStore: ObservableObject {
         return try database.listBackups()
     }
 
-    func restoreBackup(_ backup: DatabaseBackupInfo, focusStore: FocusStore) throws {
+    func restoreBackup(_ backup: DatabaseBackupInfo, focusStore: FocusStore, choice: SnapshotChoice = .pause) throws {
         guard backup.isValid, let database else {
             throw TaskDatabaseError(operation: "Restore backup", message: "The backup is unavailable or invalid")
         }
         guard try database.loadActiveFocus() == nil else { throw TaskDeckImportError.destinationTimer }
-        try database.restoreBackup(at: backup.url)
+        try database.restoreBackup(at: backup.url, reviewed: backup, choice: choice)
         focusStore.clearRecordUndo()
         lastSchedule = nil
         captureReceipt = nil
@@ -959,7 +959,8 @@ final class TaskStore: ObservableObject {
         try importArchive(previewImport(data), focusStore: focusStore)
     }
 
-    func importArchive(_ preview: TaskDeckImportPreview, focusStore: FocusStore) throws {
+    func importArchive(_ input: TaskDeckImportPreview, focusStore: FocusStore) throws {
+        let preview = try input.resolvingTimer(.pause)
         guard let database else {
             throw TaskDatabaseError(operation: "Import JSON", message: "Database is unavailable")
         }

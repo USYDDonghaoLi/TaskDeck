@@ -15,6 +15,7 @@ struct DatabaseBackupInfo: Identifiable, Equatable, Sendable {
     let taskCount: Int?
     let focusSessionCount: Int?
     let validationError: String?
+    var timer: ActiveFocus? = nil
 
     var id: URL { url }
     var isValid: Bool { validationError == nil }
@@ -98,7 +99,7 @@ final class TaskDatabase {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    func restoreBackup(at backupURL: URL) throws {
+    func restoreBackup(at backupURL: URL, reviewed: DatabaseBackupInfo? = nil, choice: SnapshotChoice = .pause) throws {
         try requireWritable()
         let candidate = backupURL.standardizedFileURL
         let root = backupDirectory.standardizedFileURL
@@ -123,6 +124,19 @@ final class TaskDatabase {
         )
         try staged.withConnection { database in
             try staged.configure(database)
+            if let reviewed {
+                let old = try staged.readActiveFocus(database)
+                let current = backupInfo(for: candidate)
+                guard old == reviewed.timer, current == reviewed else {
+                    throw TaskDeckImportError.stalePreview
+                }
+                if let old, !old.isPaused {
+                    let snapshot = TimerSnapshot(active: old, capturedAt: reviewed.createdAt, now: Date())
+                    let (updated, segment) = try snapshot.resolve(choice)
+                    if let segment { try staged.insertFocusSession(segment, in: database) }
+                    try staged.writeActiveFocus(updated, in: database)
+                }
+            }
             try staged.resetFocusWorkspace(database, restoringBackup: true)
         }
         try validateDatabase(at: temporaryURL)
@@ -529,7 +543,8 @@ final class TaskDatabase {
         )
     }
 
-    func applyImport(_ preview: TaskDeckImportPreview) throws {
+    func applyImport(_ incoming: TaskDeckImportPreview) throws {
+        let preview = try incoming.resolvingTimer(.pause)
         try modify(reason: nil) { database in
             let current = try readImportState(database)
             if current.active != nil { throw TaskDeckImportError.destinationTimer }
@@ -1283,14 +1298,15 @@ final class TaskDatabase {
         return destinationURL
     }
 
-    private func backupInfo(for backupURL: URL) -> DatabaseBackupInfo {
+    private func backupInfo(for file: URL) -> DatabaseBackupInfo {
+        // Ignore cached resource values from directory enumeration when rechecking the file.
+        let backupURL = URL(fileURLWithPath: file.standardizedFileURL.path)
         let values = try? backupURL.resourceValues(forKeys: [
             .creationDateKey,
             .contentModificationDateKey,
             .fileSizeKey
         ])
-        let createdAt = values?.creationDate
-            ?? values?.contentModificationDate
+        let createdAt = values?.contentModificationDate
             ?? .distantPast
         let size = Int64(values?.fileSize ?? 0)
         do {
@@ -1307,7 +1323,8 @@ final class TaskDatabase {
                 size: size,
                 taskCount: try backup.taskCount(),
                 focusSessionCount: try backup.focusSessionCount(),
-                validationError: nil
+                validationError: nil,
+                timer: try backup.loadActiveFocus()
             )
         } catch {
             return DatabaseBackupInfo(

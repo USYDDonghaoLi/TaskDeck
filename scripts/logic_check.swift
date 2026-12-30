@@ -44,6 +44,7 @@ struct LogicCheck {
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
         try checkScheduledBlockFocus()
+        try checkSnapshotTimer()
         checkFocusBarPin()
         try checkFocusLifecycle()
         try checkFocusRecordEditing()
@@ -427,6 +428,50 @@ struct LogicCheck {
         precondition(!Planner.canPlace(minute, at: last.addingTimeInterval(1), calendar: la))
         precondition(!Planner.canPlace(minute, at: date("1583-01-01T00:00:00Z"), calendar: la))
         precondition(!Planner.canPlace(minute, at: Date(timeIntervalSince1970: .nan)))
+    }
+
+    private static func checkSnapshotTimer() throws {
+        let root = temporaryRoot("SnapshotTimer")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let start = Date(timeIntervalSince1970: 1_700_006_000)
+        let task = TaskItem(direction: "Work", title: "Read", estimatedMinutes: 60, createdAt: start)
+        let active = ActiveFocus(taskID: task.id, taskTitle: task.title, direction: task.direction,
+            initiatedAt: start, estimatedMinutes: 60, runningSince: start, accumulatedSeconds: 0)
+        let archive = TaskDeckArchive(exportedAt: start.addingTimeInterval(600), tasks: [task],
+                                      focusSessions: [], activeFocus: active, focusGoalSeconds: 1800)
+        let bytes = try TaskDeckArchiveCodec.encode(archive)
+        let db = try TaskDatabase(url: root.appendingPathComponent("import.sqlite3"))
+        let preview = try db.previewImport(bytes)
+        let paused = try preview.resolvingTimer(.pause, now: start.addingTimeInterval(172800))
+        precondition(paused.after.active?.isPaused == true && paused.after.active?.accumulatedSeconds == 600)
+        precondition(paused.after.sessions.map { $0.durationSeconds } == [600])
+        let kept = try preview.resolvingTimer(.keepRunning, now: start.addingTimeInterval(172800))
+        precondition(kept.after.active == active && kept.after.sessions.isEmpty)
+        try db.applyImport(preview)
+        let saved = try db.loadFocusState()
+        precondition(saved.active == paused.after.active && saved.sessions.count == 1)
+        let missing = TimerSnapshot(active: active, capturedAt: nil, now: Date())
+        do { _ = try missing.resolve(.pause); preconditionFailure("Missing timestamp accepted") }
+        catch TaskDeckImportError.stalePreview {}
+        let savedOnly = try missing.resolve(.savedOnly)
+        precondition(savedOnly.0.isPaused && savedOnly.1 == nil)
+
+        var raw = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        raw.removeValue(forKey: "exportedAt")
+        let unsafe = try db.previewImport(JSONSerialization.data(withJSONObject: raw))
+        precondition((try? unsafe.resolvingTimer(.pause)) == nil)
+
+        let recent = Date().addingTimeInterval(-90)
+        var live = active
+        live.runningSince = recent
+        try db.replaceAll(tasks: [task], sessions: [], active: live, reason: "initial")
+        try db.replaceAll(tasks: [task], sessions: [], active: nil, reason: "snapshot")
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("-snapshot-") }!
+        precondition(backup.timer == live)
+        try db.restoreBackup(at: backup.url, reviewed: backup)
+        let restored = try db.loadFocusState()
+        precondition(restored.active?.isPaused == true && restored.sessions.count == 1)
+        precondition(abs(restored.active!.accumulatedSeconds - backup.createdAt.timeIntervalSince(recent)) < 0.001)
     }
 
     private static func checkPlannerBlocks() {
@@ -2768,7 +2813,7 @@ struct LogicCheck {
         } catch TaskDeckImportError.backupFailed {}
         let preserved = try store.previewImport(full)
         precondition(preserved.before == reviewed.before && preserved.before.tasks == [edited, trash])
-        try store.importArchive(reviewed, focusStore: focus)
+        try store.importArchive(reviewed.resolvingTimer(.keepRunning), focusStore: focus)
         precondition(store.tasks == [incoming] && focus.active == timer && focus.sessions.isEmpty)
         let backup = try store.listBackups().first { $0.url.lastPathComponent.contains("-json-import-") }!
         precondition(backup.isValid)

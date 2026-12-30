@@ -1241,16 +1241,50 @@ export function previewWorkspaceImport(current, source) {
   const slotGoal = archive.focusGoalSeconds == null ? undefined : {
     taskID: deck.activeFocus.taskID, initiatedAt: deck.activeFocus.initiatedAt, seconds: archive.focusGoalSeconds
   };
-  return {legacy, replacement: {deck, samples, slotGoal, interrupted: []}};
+  const replacement = {deck, samples, slotGoal, interrupted: []};
+  if (deck.activeFocus?.runningSince) replacement.snapshotAt = archive.exportedAt ?? null;
+  return {legacy, replacement};
 }
 
 export function previewWorkspaceRestore(current) {
   check(current.recovery, 'No recovery point is available.');
-  return readPayload(current.recovery);
+  const copy = readPayload(current.recovery);
+  if (copy.deck.activeFocus?.runningSince) copy.snapshotAt = current.recovery.deck.exportedAt ?? null;
+  return copy;
 }
 
-export function replaceWorkspace(current, replacement) {
+// A live workspace never goes through this path. Only a historical copy has a gap.
+export function snapshotTiming(replacement, now = new Date()) {
+  const active = replacement.deck.activeFocus;
+  if (!active?.runningSince) return null;
+  const stamp = replacement.snapshotAt, start = Date.parse(active.runningSince);
+  let end = NaN;
+  try { if (typeof stamp === 'string') end = +date(stamp); } catch { /* Require an explicit choice. */ }
+  const trusted = Number.isFinite(end) && end >= start && end <= +now;
+  return {trusted, at:trusted ? stamp : null,
+    saved:Math.floor(active.accumulatedSeconds) + (trusted ? Math.floor((end-start)/1000) : 0),
+    gap:trusted ? Math.floor((now-end)/1000) : null, live:elapsed(replacement.deck,now)};
+}
+
+function resolveSnapshot(replacement, choice, now) {
+  const timing = snapshotTiming(replacement,now);
+  if (!timing) return replacement;
+  const copy = structuredClone(replacement);
+  delete copy.snapshotAt;
+  if (choice === 'continue') {
+    check(timing.live <= maxFocusSeconds, 'Invalid timer duration.');
+  } else if (choice === 'saved') {
+    copy.deck.activeFocus.runningSince = null;
+  } else {
+    check(timing.trusted && choice === 'pause', 'Check the timer snapshot before importing.');
+    focusPause(copy.deck,new Date(timing.at));
+  }
+  return copy;
+}
+
+export function replaceWorkspace(current, replacement, choice = 'pause', now = new Date()) {
   check(!current.deck.activeFocus, 'Stop the running or paused timer before importing or restoring a workspace.');
+  replacement = resolveSnapshot(replacement, choice, now);
   // Assign explicitly to clear local plans even when the caller updates the workspace in place.
   return {...replacement, commitments:readCommitments(replacement.commitments), recovery: workspacePayload(current)};
 }

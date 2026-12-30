@@ -481,6 +481,7 @@ const zh = {
   "Unsupported TaskDeck archive.": "不支持此 TaskDeck 备份格式。",
   "Invalid daily budget.": "每日预算无效。",
   "The active timer needs an open task.": "当前计时需要关联未完成的任务。",
+  "Check the timer snapshot before importing.": "导入前请确认快照中的计时。",
   "Invalid timer duration.": "计时时长无效。",
   "The timer cannot run before it starts.": "计时不能早于开始时间。",
   "Invalid saved views.": "已保存的视图无效。",

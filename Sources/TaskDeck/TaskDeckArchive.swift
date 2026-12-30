@@ -67,12 +67,59 @@ struct TaskDeckImportState: Equatable {
 }
 
 // Decode once so legacy tasks without IDs keep the same generated values on confirmation.
+enum SnapshotChoice { case pause, savedOnly, keepRunning }
+
+struct TimerSnapshot {
+    let active: ActiveFocus
+    let capturedAt: Date?
+    let now: Date
+    var reliable: Bool {
+        guard let start = active.runningSince, let capturedAt else { return false }
+        return start <= capturedAt && capturedAt <= now
+    }
+    var savedSeconds: TimeInterval {
+        guard reliable, let start = active.runningSince, let capturedAt else { return active.accumulatedSeconds }
+        return active.accumulatedSeconds + capturedAt.timeIntervalSince(start)
+    }
+    func resolve(_ choice: SnapshotChoice) throws -> (ActiveFocus, FocusSession?) {
+        guard let start = active.runningSince else { return (active, nil) }
+        var updated = active
+        var segment: FocusSession?
+        switch choice {
+        case .keepRunning:
+            guard active.accumulatedSeconds + max(0, now.timeIntervalSince(start)) <= Double(Int32.max) else {
+                throw TaskDeckImportError.invalidTimerTask
+            }
+        case .pause:
+            guard reliable, let capturedAt else { throw TaskDeckImportError.stalePreview }
+            updated.accumulatedSeconds = savedSeconds
+            updated.runningSince = nil
+            guard updated.hasSupportedTiming else { throw TaskDeckImportError.invalidTimerTask }
+            segment = active.session(startedAt: start, endedAt: capturedAt, seconds: capturedAt.timeIntervalSince(start))
+        case .savedOnly:
+            updated.runningSince = nil
+        }
+        return (updated, segment)
+    }
+}
+
 struct TaskDeckImportPreview {
     let before: TaskDeckImportState
-    let after: TaskDeckImportState
+    private(set) var after: TaskDeckImportState
+    private(set) var snapshotAt: Date?
+    private(set) var reviewedTimer = false
     let isLegacy: Bool
     let focusGoalSeconds: Int?
     private(set) var isMerge = false
+
+    func resolvingTimer(_ choice: SnapshotChoice, now: Date = Date()) throws -> Self {
+        guard !reviewedTimer, let active = after.active, !active.isPaused else { return self }
+        let (updated, segment) = try TimerSnapshot(active: active, capturedAt: snapshotAt, now: now).resolve(choice)
+        var result = self
+        result.after = TaskDeckImportState(tasks: after.tasks, sessions: after.sessions + [segment].compactMap { $0 }, active: updated)
+        result.reviewedTimer = true
+        return result
+    }
 
     fileprivate init(merging before: TaskDeckImportState, tasks: [TaskItem], sessions: [FocusSession]) {
         self.before = before
@@ -88,6 +135,7 @@ struct TaskDeckImportPreview {
         switch try TaskDeckArchiveCodec.decode(data) {
         case let .archive(archive):
             isLegacy = false
+            snapshotAt = archive.exportedAt
             focusGoalSeconds = archive.focusGoalSeconds
             after = TaskDeckImportState(tasks: archive.tasks, sessions: archive.focusSessions, active: archive.activeFocus)
         case let .legacyTasks(tasks):
@@ -127,7 +175,14 @@ enum TaskDeckArchiveCodec {
             throw TaskDatabaseError(operation: "Import JSON", message: "File exceeds the 50 MB safety limit")
         }
 
-        if let archive = try? decoder.decode(TaskDeckArchive.self, from: data) {
+        var decoded = try? decoder.decode(TaskDeckArchive.self, from: data)
+        // A missing timestamp must never turn into the current time on import.
+        if decoded == nil, var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["exportedAt"] == nil, object["activeFocus"] is [String: Any] {
+            object["exportedAt"] = "1583-01-01T00:00:00Z"
+            decoded = try decoder.decode(TaskDeckArchive.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        if let archive = decoded {
             guard supportedSchemas.contains(archive.schemaVersion) else { throw TaskDeckImportError.unsupportedSchema }
             try validate(tasks: archive.tasks, sessions: archive.focusSessions)
             try validateTimer(archive.activeFocus)
