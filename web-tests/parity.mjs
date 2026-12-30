@@ -94,6 +94,11 @@ const local = {deck: transfer, samples: []};
 const incoming = previewFileMerge(local, response);
 assert.equal(incoming.conflicts.length, 0);
 assert.deepEqual(incoming.additions.tasks.map(item => item.title), ['Mac only']);
+const filtered = resolveFileMerge(local, incoming, new Map(), true,
+  new Set(['tasks-' + incoming.additions.tasks[0].id]));
+assert.equal(filtered.updateFile, false);
+assert.equal(filtered.output, response);
+assert.equal(filtered.changed, false);
 const merged = resolveFileMerge(local, incoming, new Map());
 assert.equal(merged.replacement.deck.focusSessions.length, 3);
 assert.deepEqual(merged.replacement.deck.tasks.filter(item => item.deletedAt).map(item => item.id), [inbox.id]);

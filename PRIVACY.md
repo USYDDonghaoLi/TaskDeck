@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+网页恢复点新增本地日周选择，合并时勾选的记录不会自动上传。
+
 专注栏的固定偏好保存在本机。自动收起根据指针位置与交互状态判断，不使用摄像头或视线追踪。
 
 合并由用户手动选择文件触发。JSON 为明文，可包含任务、备注、已删除任务和专注记录。共享目录由你选择的文件服务管理，TaskDeck 不运行后台同步。Mac 回写前保留旧文件，Web 保留本地恢复点，直接回写时一并保存原文件内容。
@@ -77,6 +79,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Browser recovery points include local daily and weekly selections. Selecting records for a merge does not upload them.
 
 The focus bar pin preference stays on-device. Auto-hide uses pointer and control activity without camera access or gaze tracking.
 

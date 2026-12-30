@@ -202,7 +202,7 @@ enum TaskDeckArchiveCodec {
 // Manual sharing uses ordinary portable backups. Never treat absence as deletion:
 // only a task carrying deletedAt can move an existing item into Trash, by choice.
 enum TaskDeckMergeError: LocalizedError {
-    case unstable, timer, unresolved, changed, duplicateSteps, overlap, cannotWrite
+    case unstable, timer, unresolved, changed, duplicateSteps, overlap, cannotWrite, incompleteSeries, partialWrite
     case splitSeries(String)
 
     var errorDescription: String? {
@@ -215,6 +215,8 @@ enum TaskDeckMergeError: LocalizedError {
             return "Two open copies of a repeating task would remain. Keep the linked series or move the duplicate to Trash before merging. \(title)"
         case .duplicateSteps: return "The resulting tasks contain duplicate step IDs. Check both copies."
         case .overlap: return "Two devices recorded overlapping time. Correct the records before merging."
+        case .incompleteSeries: return "Keep linked repeating tasks together or skip the entire chain."
+        case .partialWrite: return "Partial merges only change this device. The shared file stays intact."
         case .cannotWrite: return "The shared file could not be safely updated. Export a new JSON file instead."
         }
     }
@@ -313,7 +315,8 @@ struct TaskDeckFileMerge {
         (task ? "task-" : "session-") + id.uuidString
     }
 
-    func resolve(_ choices: [String: Choice]) throws -> TaskDeckImportPreview {
+    func resolve(_ choices: [String: Choice], excludingTasks: Set<UUID> = [],
+                 excludingSessions: Set<UUID> = []) throws -> TaskDeckImportPreview {
         guard conflicts.allSatisfy({ choices[$0.id] != nil }) else { throw TaskDeckMergeError.unresolved }
         func union<Record: Identifiable>(
             _ local: [Record], _ incoming: [Record], _ additions: [Record], tasks: Bool
@@ -323,15 +326,30 @@ struct TaskDeckFileMerge {
             })
             return local.map { selected[$0.id] ?? $0 } + additions
         }
-        let tasks = union(preview.before.tasks, preview.after.tasks, newTasks, tasks: true)
+        let accepted = newTasks.filter { !excludingTasks.contains($0.id) }
+        let tasks = union(preview.before.tasks, preview.after.tasks, accepted, tasks: true)
+        if !excludingTasks.isEmpty {
+            let selected = Set(accepted.map(\.id))
+            for task in tasks {
+                if let next = task.generatedNextTaskID, excludingTasks.contains(next) {
+                    throw TaskDeckMergeError.incompleteSeries
+                }
+            }
+            for task in newTasks where excludingTasks.contains(task.id) {
+                if let next = task.generatedNextTaskID, selected.contains(next) {
+                    throw TaskDeckMergeError.incompleteSeries
+                }
+            }
+        }
         try checkSeries(tasks)
         let steps = tasks.flatMap { $0.subtasks.map(\.id) }
         guard Set(steps).count == steps.count else { throw TaskDeckMergeError.duplicateSteps }
-        let sessions = union(preview.before.sessions, preview.after.sessions, newSessions, tasks: false)
+        let sessions = union(preview.before.sessions, preview.after.sessions,
+                             newSessions.filter { !excludingSessions.contains($0.id) }, tasks: false)
         try checkIntervals(sessions)
         let result = TaskDeckImportPreview(merging: preview.before, tasks: tasks, sessions: sessions)
         // Validate the complete union, including the 50 MB limit, before committing.
-        _ = try TaskDeckArchiveCodec.decode(sharedData(result))
+        _ = try TaskDeckArchiveCodec.decode(archiveData(result))
         return result
     }
 
@@ -385,6 +403,15 @@ struct TaskDeckFileMerge {
     }
 
     func sharedData(_ result: TaskDeckImportPreview) throws -> Data {
+        // Omitting file-only additions is a local filter, never a request to delete them.
+        let tasks = Set(result.after.tasks.map(\.id))
+        let sessions = Set(result.after.sessions.map(\.id))
+        guard newTasks.allSatisfy({ tasks.contains($0.id) }),
+              newSessions.allSatisfy({ sessions.contains($0.id) }) else { throw TaskDeckMergeError.partialWrite }
+        return try archiveData(result)
+    }
+
+    private func archiveData(_ result: TaskDeckImportPreview) throws -> Data {
         let archive = TaskDeckArchive(tasks: result.after.tasks, focusSessions: result.after.sessions, activeFocus: nil)
         let data = try TaskDeckArchiveCodec.encode(archive)
         // The portable web preference belongs to the source, never to this Mac.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   previewFileMerge, resolveFileMerge, readSharedFile, updateSharedFile, differingMergeFields, toggleTask, trashTask,
-  newDeck, saveTask, focusStart, focusPause, focusStop, serializeDeck,
+  newDeck, saveTask, focusStart, focusPause, focusStop, serializeDeck, dayKey, weeklyReview, deleteFocusRecord,
   decodeWorkspace, encodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace,
   discardRecovery, workspaceUpdate, withStorageLock, saveWorkspace
 } from '../web/model.mjs';
@@ -308,4 +308,75 @@ test('two independent completions cannot create duplicate repeat chains',()=>{
   assert.equal(merged.replacement.deck.tasks.filter(item=>item.recurrence==='daily'&&!item.deletedAt&&!item.completedAt).length,1);
   assert.ok(merged.replacement.deck.tasks.find(item=>item.id===next).deletedAt);
   assert.equal(previewFileMerge(merged.replacement,merged.output).conflicts.length,0);
+});
+
+test('selective addition keeps deleted focus out of reports until accepted and never trims the source file', () => {
+  const deck = newDeck();
+  const item = saveTask(deck, {title: 'Local'}, at(0));
+  focusStart(deck,item.id,at(1));
+  focusStop(deck,at(10));
+  const original = structuredClone(deck);
+  const incoming = saveTask(original,{title:'Only in file'},at(10));
+  const record = deck.focusSessions[0];
+  deleteFocusRecord(deck,record);
+  saveTask(deck,{title:'Only here'},at(11));
+  const local = {deck, samples:[]};
+  const source = serializeDeck(original);
+  const preview = previewFileMerge(local,source);
+  const excluded = new Set(['focusSessions-' + record.id]);
+  const subset = resolveFileMerge(local,preview,new Map(),true,excluded);
+  assert.equal(subset.changed,true);
+  assert.equal(subset.updateFile,false);
+  assert.equal(subset.output,source);
+  assert.equal(subset.replacement.deck.focusSessions.length,0);
+  assert.ok(subset.replacement.deck.tasks.some(task=>task.id===incoming.id));
+  const before = previewWorkspaceRestore(subset.replacement);
+  assert.deepEqual(before.deck,deck);
+  const allSkipped = resolveFileMerge(local,preview,new Map(),true,new Set([...excluded,'tasks-' + incoming.id]));
+  assert.equal(allSkipped.changed,false);
+  assert.equal(allSkipped.updateFile,false);
+  assert.deepEqual(allSkipped.replacement,local);
+  const accepted = resolveFileMerge(local,preview,new Map()).replacement;
+  const again = resolveFileMerge(accepted,previewFileMerge(accepted,source),new Map());
+  assert.deepEqual(again.replacement.deck.focusSessions.map(row=>row.durationSeconds),[540]);
+  assert.equal(again.changed,false);
+});
+
+test('a selective merge cannot leave the chosen repeat parent without its successor', () => {
+  const current = personalExample();
+  const parent = saveTask(current.deck,{title:'Daily',dueAt:at(30),recurrence:'daily'},at(12));
+  const file = structuredClone(current.deck);
+  const successor = toggleTask(file,parent.id,at(30)).generatedNextTaskID;
+  const preview = previewFileMerge(current,serializeDeck(file));
+  const choice = side => new Map([[preview.conflicts[0].key,side]]);
+  const skip = new Set(['tasks-' + successor]);
+  assert.throws(()=>resolveFileMerge(current,preview,choice('file'),false,skip),/linked repeating/);
+  assert.equal(resolveFileMerge(current,preview,choice('local'),true,skip).changed,false);
+});
+
+test('merge checkpoints restore valid local priorities only and do not leak them into shared files', () => {
+  const current = personalExample();
+  const id = current.deck.tasks[0].id;
+  const week = weeklyReview(current.deck).week;
+  current.daily = {day:dayKey(),ids:[id]};
+  current.weekly = {picks:{[week]:[id]}};
+  const file = structuredClone(current.deck);
+  saveTask(file,{title:'From file'});
+  const preview = previewFileMerge(current,serializeDeck(file));
+  const merged = resolveFileMerge(current,preview,new Map());
+  assert.doesNotMatch(merged.output,/weekly|daily|recovery/);
+  const saved = decodeWorkspace(encodeWorkspace(merged.replacement));
+  const restored = previewWorkspaceRestore(saved);
+  assert.deepEqual(restored.daily,current.daily);
+  assert.deepEqual(restored.weekly,current.weekly);
+  saved.recovery.deck.tasks[0].deletedAt = at(30).toISOString();
+  const removed = previewWorkspaceRestore(saved);
+  assert.equal(removed.daily,undefined);
+  assert.equal(removed.weekly,undefined);
+  delete saved.recovery.deck.tasks[0].deletedAt;
+  saved.recovery.daily.day = '2001-01-01';
+  saved.recovery.weekly.picks = {'2001-01-01':[id]};
+  const expired = previewWorkspaceRestore(saved);
+  assert.equal(expired.daily,undefined);
+  assert.equal(expired.weekly,undefined);
 });

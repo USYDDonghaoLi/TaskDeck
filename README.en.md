@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.10.1 updates · Review individual additions and restore local goals
+
+Review file-only items before merging. Select focus history explicitly after checking its duration. A partial selection updates only the local workspace and never replaces the source file. A browser recovery point keeps valid daily and weekly goals. Check the reset notice before importing a different workspace.
+
 ## 3.10.0 updates
 
 Use the pin on the focus bar to keep it expanded. When unpinned, it tucks into a small handle at the top after the pointer leaves for 1.2 seconds. Hover or click to reveal it. The handle hides the task title and the timer continues. Mac also supports Hidden in Focus settings. The web bar stays within the page.
@@ -273,6 +277,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.10.0 (Build 41).
+The current version is TaskDeck 3.10.1 (Build 42).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

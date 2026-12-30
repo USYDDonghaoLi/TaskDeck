@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.10.1 (Build 42) - Review individual additions and restore local goals
+
+Review file-only items before merging. Select focus history explicitly after checking its duration. A partial selection updates only the local workspace and never replaces the source file. A browser recovery point keeps valid daily and weekly goals. Check the reset notice before importing a different workspace.
+
 ## 3.10.0 (Build 41) - File merge and focus bar controls
 
 Use the pin on the focus bar to keep it expanded. When unpinned, it tucks into a small handle at the top after the pointer leaves for 1.2 seconds. Hover or click to reveal it. The handle hides the task title and the timer continues. Mac also supports Hidden in Focus settings. The web bar stays within the page.

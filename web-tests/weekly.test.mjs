@@ -41,7 +41,7 @@ test('weekly goals cap at three, roll over expressly, and never move a plan',()=
   assert.deepEqual(weeklyReview(deck,carried,today).goals.map(task=>task.id),[a.id,b.id]);
 });
 
-test('weekly picks survive local reload but do not enter portable archives, imports or recovery points',()=>{
+test('weekly picks survive local reload and recovery but do not enter portable archives or imports',()=>{
   const deck = newDeck();
   const task = saveTask(deck,{title:'Local'});
   const week = weeklyReview(deck).week;
@@ -53,7 +53,7 @@ test('weekly picks survive local reload but do not enter portable archives, impo
   const replacement = previewWorkspaceImport(current,archive).replacement;
   const changed = replaceWorkspace(current,replacement);
   assert.equal(changed.weekly,undefined);
-  assert.equal(changed.recovery.weekly,undefined);
+  assert.deepEqual(changed.recovery.weekly,weekly);
   assert.equal(weeklyPreferences(deck,{picks:{[week]:[task.id,task.id]}}),undefined);
 });
 

@@ -1096,25 +1096,26 @@ export function focusedSeconds(deck, key = dayKey(), now = new Date()) {
 
 // The recovery point belongs to this browser, never to an exported TaskDeck archive.
 // Keep exactly one level, so restoring it swaps the two workspaces without nesting.
-function workspacePayload({deck, samples, slotGoal}) {
-  return {deck: JSON.parse(serializeDeck(deck)), samples, slotGoal};
+function workspacePayload({deck, samples, slotGoal, daily, weekly}) {
+  return {deck: JSON.parse(serializeDeck(deck)), samples, slotGoal,
+    daily: dailyPreferences(deck, daily), weekly: weeklyPreferences(deck, weekly)};
 }
 
 export function encodeWorkspace(workspace) {
-  return JSON.stringify({...workspacePayload(workspace), weekly:weeklyPreferences(workspace.deck, workspace.weekly), daily:dailyPreferences(workspace.deck,workspace.daily), recovery: workspace.recovery, revision: newID()});
+  return JSON.stringify({...workspacePayload(workspace), recovery: workspace.recovery, revision: newID()});
 }
 
 function readPayload(data) {
   const deck = parseDeck(JSON.stringify(data.deck));
   const samples = Array.isArray(data.samples) ? data.samples.map(uuid) : [];
-  return {deck, samples, slotGoal: data.slotGoal};
+  return {deck, samples, slotGoal: data.slotGoal, daily:dailyPreferences(deck,data.daily),
+    weekly:weeklyPreferences(deck,data.weekly)};
 }
 
 export function decodeWorkspace(raw) {
   const data = JSON.parse(raw);
   // Defer validation of the recovery point. A bad snapshot must not lock a healthy workspace.
-  const parsed = readPayload(data);
-  return {...parsed, weekly:weeklyPreferences(parsed.deck, data.weekly), daily:dailyPreferences(parsed.deck,data.daily), recovery:data.recovery};
+  return {...readPayload(data), recovery:data.recovery};
 }
 
 export function previewWorkspaceImport(current, source) {
@@ -1370,7 +1371,7 @@ export function undoSmartPlan(deck, undo) {
   for (const {task, original} of edits) Object.assign(task, original);
 }
 
-// Priorities are a local workspace preference, separate from portable tasks and snapshots.
+// Priorities are a local workspace preference, kept out of portable task archives.
 export function dailyPreferences(deck, daily, now = new Date()) {
   const day = dayKey(now);
   const selection = daily?.day === day ? daily : daily?.tomorrow;
@@ -2000,12 +2001,14 @@ function checkMergedSeries(local, file, merged) {
   }
 }
 
-export function resolveFileMerge(current, preview, choices, writeBack = false) {
+// A partial merge is local only. Never turn unchecked rows into file deletions.
+export function resolveFileMerge(current, preview, choices, writeBack = false, excluded = new Set()) {
   check(preview.snapshot === JSON.stringify(current), 'The workspace changed. Review the shared file again.');
   const {file, source, additions, conflicts, localOnly} = preview;
   const deck = structuredClone(current.deck);
   let fileChanged = localOnly > 0;
-  let changed = additions.tasks.length + additions.focusSessions.length > 0;
+  const partial = excluded.size > 0;
+  let changed = false;
   for (const field of ['tasks', 'focusSessions']) {
     const edits = new Map();
     for (const conflict of conflicts.filter(item => item.field === field)) {
@@ -2014,11 +2017,20 @@ export function resolveFileMerge(current, preview, choices, writeBack = false) {
       if (choice === 'local') fileChanged = true;
       else { edits.set(conflict.incoming.id, conflict.incoming); changed = true; }
     }
-    deck[field] = deck[field].map(row => edits.get(row.id) ?? row).concat(additions[field]);
+    const selected = additions[field].filter(row => !excluded.has(field + '-' + row.id));
+    if (selected.length) changed = true;
+    deck[field] = deck[field].map(row => edits.get(row.id) ?? row).concat(selected);
   }
   const ids = new Set(current.samples);
   const tasks = deck.tasks.filter(t => !ids.has(t.id));
   const focusSessions = deck.focusSessions.filter(s => !ids.has(s.taskID));
+  if (partial) {
+    const skipped = new Set(additions.tasks.filter(t => excluded.has('tasks-' + t.id)).map(t => t.id));
+    const selected = new Set(additions.tasks.filter(t => !skipped.has(t.id)).map(t => t.id));
+    check(!tasks.some(t => skipped.has(t.generatedNextTaskID)) &&
+      !file.tasks.some(t => skipped.has(t.id) && selected.has(t.generatedNextTaskID)),
+      'Keep linked repeating tasks together or skip the entire chain.');
+  }
   checkMergedIntervals(current.deck.focusSessions, file.focusSessions, focusSessions);
   checkMergedSeries(current.deck.tasks, file.tasks, tasks);
   // A step ID may only belong to one parent, including demo tasks.
@@ -2027,6 +2039,7 @@ export function resolveFileMerge(current, preview, choices, writeBack = false) {
   if (!Object.hasOwn(JSON.parse(source), 'budgetMinutes')) delete shared.budgetMinutes;
   const output = serializeDeck(shared);
   parseDeck(output);
+  if (partial) fileChanged = false;
   const updateFile = writeBack && fileChanged;
   const replacement = changed || updateFile ? replaceWorkspace(current, {...current, deck}) : structuredClone(current);
   if (updateFile) {
@@ -2034,7 +2047,7 @@ export function resolveFileMerge(current, preview, choices, writeBack = false) {
     // workspace is already up to date. Quota failure aborts both operations.
     replacement.recovery.originalFile = source;
   }
-  return {changed, updateFile, fileChanged, replacement, output};
+  return {changed, updateFile, fileChanged, replacement, output: partial ? source : output};
 }
 
 export async function readSharedFile(file) {

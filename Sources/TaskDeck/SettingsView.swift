@@ -589,6 +589,8 @@ struct SettingsView: View {
             case .splitSeries(let title): chinese = "重复任务会出现两条待办。请保留已关联的版本，或将多余的一条移到回收站后再合并。\(title)"
             case .duplicateSteps: chinese = "合并后包含重复的步骤 ID，请核对两份文件。"
             case .overlap: chinese = "两端记录的专注时段有重叠，请先核对并修正记录。"
+            case .incompleteSeries: chinese = "请一起选择关联的重复任务，或跳过整组任务。"
+            case .partialWrite: chinese = "部分合并仅更新本机，原共享文件保持不变。"
             case .cannotWrite: chinese = "无法安全更新共享文件，请另行导出新的 JSON。"
             }
             return language.text(chinese, problem.localizedDescription)
@@ -638,7 +640,9 @@ struct SettingsView: View {
         ]
         let recovery = language.text("替换前会自动备份。可在「设置 → 数据库备份」中恢复标有「导入前」的备份。",
                                      "TaskDeck backs up first. Restore a “Before import” copy in Settings → Database backups.")
-        alert.informativeText = [scope, rows.joined(separator: "\n"), recovery].joined(separator: "\n\n")
+        let picks = language.text("替换后会重置今日重点和周目标。这些选择不随 JSON 迁移。",
+                                  "Replacement resets daily priorities and weekly goals. These choices are not in the JSON file.")
+        alert.informativeText = [scope, picks, rows.joined(separator: "\n"), recovery].joined(separator: "\n\n")
         alert.addButton(withTitle: language.text("替换并导入", "Replace and import")).hasDestructiveAction = true
         alert.addButton(withTitle: language.text("取消", "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
@@ -698,8 +702,8 @@ struct SettingsView: View {
         alert.alertStyle = .warning
         alert.messageText = language.text("恢复这个数据库备份？", "Restore this database backup?")
         alert.informativeText = language.text(
-            "当前任务、回收站和专注状态将替换为备份中的内容。恢复前会再次保存当前数据库。",
-            "Current tasks, Trash, and focus state will be replaced by the backup. The current database is saved again before restoration."
+            "当前任务、回收站和专注状态将替换为备份中的内容。恢复前会再次保存当前数据库。今日重点和周目标不在数据库备份中，恢复时会重置。",
+            "Current tasks, Trash, and focus state will be replaced by the backup. The current database is saved again before restoration. Daily priorities and weekly goals are outside the backup and reset on restore."
         )
         alert.addButton(withTitle: language.text("恢复备份", "Restore Backup"))
         alert.addButton(withTitle: language.text("取消", "Cancel"))
@@ -777,13 +781,23 @@ private struct SharedFileReview: View {
     let applied: () -> Void
 
     @State private var choices: [String: TaskDeckFileMerge.Choice] = [:]
+    @State private var skippedTasks: Set<UUID> = []
+    @State private var chosenSessions: Set<UUID> = []
     @State private var updateFile = false
     @State private var feedback = ""
     @State private var completed = false
     @State private var warning = false
 
     private var merge: TaskDeckFileMerge { selection.merge }
-    private var outbound: Bool { merge.localOnly > 0 || choices.values.contains(.local) }
+    private var partial: Bool { !skippedTasks.isEmpty || chosenSessions.count != merge.newSessions.count }
+    private var outbound: Bool { !partial && (merge.localOnly > 0 || choices.values.contains(.local)) }
+    private var addedDuration: String {
+        let seconds = merge.newSessions.reduce(0) { $0 + (chosenSessions.contains($1.id) ? $1.durationSeconds : 0) }
+        return duration(seconds)
+    }
+    private func duration(_ seconds: Int) -> String {
+        String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -793,7 +807,7 @@ private struct SharedFileReview: View {
                 Text(language.format(
                     "新增 %d 个任务、%d 条专注  ·  本机独有 %d  ·  相同 %d  ·  冲突 %d",
                     "+%d tasks, +%d focus records  ·  %d local only  ·  %d identical  ·  %d conflicts",
-                    merge.newTasks.count, merge.newSessions.count, merge.localOnly, merge.identical, merge.conflicts.count
+                    merge.newTasks.count - skippedTasks.count, chosenSessions.count, merge.localOnly, merge.identical, merge.conflicts.count
                 )).font(.headline)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -806,7 +820,11 @@ private struct SharedFileReview: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if merge.localOnly > 0 || !merge.conflicts.isEmpty {
+                if partial {
+                    Text(language.text("部分合并仅更新本机，原共享文件保持不变。",
+                                       "Partial merges only change this device. The shared file stays intact."))
+                        .font(.caption).foregroundStyle(DeckTheme.cyan)
+                } else if merge.localOnly > 0 || !merge.conflicts.isEmpty {
                     Toggle(language.text(
                         "如有本机变更，一并更新共享文件。原 JSON 将另存到同一文件夹。",
                         "Also update the shared file if needed. Save the original JSON in the same folder."
@@ -838,13 +856,45 @@ private struct SharedFileReview: View {
 
     @ViewBuilder private var additions: some View {
         if !merge.newTasks.isEmpty || !merge.newSessions.isEmpty {
-            DisclosureGroup(language.text("查看新增记录", "Show additions")) {
-                ForEach(merge.newTasks) { item in
-                    Text((item.isDeleted ? language.text("回收站 · ", "Trash · ") : "") + item.title)
+            Text(language.text("仅文件中存在 · 新增专注时长 +", "Only in this file · Added focus time +") + addedDuration)
+                .font(.headline).monospacedDigit()
+            Text(language.text("任务与专注记录分别选择。勾选的专注记录将计入报告。",
+                               "Choose tasks and focus records separately. Check records to add their time to reports."))
+                .font(.caption).foregroundStyle(DeckTheme.muted)
+            HStack {
+                Button(language.text("全选", "Select all")) {
+                    skippedTasks.removeAll()
+                    chosenSessions = Set(merge.newSessions.map(\.id))
                 }
-                ForEach(merge.newSessions) { row in
-                    Text(row.taskTitle + " · " + row.startedAt.formatted())
+                Button(language.text("全不选", "Clear selection")) {
+                    skippedTasks = Set(merge.newTasks.map(\.id))
+                    chosenSessions.removeAll()
+                    updateFile = false
                 }
+            }
+            ForEach(merge.newTasks) { item in
+                Toggle(isOn: Binding(get: { !skippedTasks.contains(item.id) }, set: { value in
+                    if value { skippedTasks.remove(item.id) }
+                    else { skippedTasks.insert(item.id); updateFile = false }
+                })) {
+                    VStack(alignment: .leading) {
+                        Text((item.isDeleted ? language.text("回收站 · ", "Trash · ") : "") + item.title)
+                        Text(language.text("任务创建于 · ", "Task created · ") + item.createdAt.formatted())
+                            .font(.caption).foregroundStyle(DeckTheme.muted)
+                    }
+                }.toggleStyle(.checkbox)
+            }
+            ForEach(merge.newSessions) { row in
+                Toggle(isOn: Binding(get: { chosenSessions.contains(row.id) }, set: { value in
+                    if value { chosenSessions.insert(row.id) }
+                    else { chosenSessions.remove(row.id); updateFile = false }
+                })) {
+                    VStack(alignment: .leading) {
+                        Text(row.taskTitle)
+                        Text(language.text("专注 · ", "Focus · ") + row.startedAt.formatted() + " · " + duration(row.durationSeconds))
+                            .font(.caption).monospacedDigit().foregroundStyle(DeckTheme.muted)
+                    }
+                }.toggleStyle(.checkbox)
             }
         }
     }
@@ -879,7 +929,8 @@ private struct SharedFileReview: View {
 
     private func commit() {
         do {
-            let result = try merge.resolve(choices)
+            let skippedSessions = Set(merge.newSessions.map(\.id)).subtracting(chosenSessions)
+            let result = try merge.resolve(choices, excludingTasks: skippedTasks, excludingSessions: skippedSessions)
             try TaskDeckSharedFile.check(selection.url, expected: selection.bytes)
             try store.importArchive(result, focusStore: focus)
             let changed = result.before != result.after

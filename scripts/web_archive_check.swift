@@ -317,6 +317,14 @@ private extension WebArchiveCheck {
             preconditionFailure("Unresolved conflicts must prevent a merge")
         } catch TaskDeckMergeError.unresolved {}
         let choices = Dictionary(uniqueKeysWithValues: merge.conflicts.map { ($0.id, TaskDeckFileMerge.Choice.file) })
+        let subset = try merge.resolve(choices, excludingTasks: [merge.newTasks[0].id],
+                                       excludingSessions: [merge.newSessions[0].id])
+        precondition(subset.after.tasks.count == local.count)
+        precondition(subset.after.sessions.count == native.focusSessions.count)
+        do {
+            _ = try merge.sharedData(subset)
+            preconditionFailure("A partial selection cannot remove records from a shared file")
+        } catch TaskDeckMergeError.partialWrite {}
         let applied = try merge.resolve(choices)
         precondition(applied.after.tasks.contains(where: { $0.isDeleted && $0.id == native.tasks[1].id }))
         precondition(applied.after.sessions.contains(where: { $0.note == "Checked on web" }))
@@ -402,6 +410,25 @@ private extension WebArchiveCheck {
         precondition(oldWorkspace != newWorkspace, "Replacement must invalidate local goals")
         let single = try preview()
         _ = try single.resolve([single.conflicts[0].id: .file])
+        do {
+            _ = try single.resolve([single.conflicts[0].id: .file], excludingTasks: [right.id])
+            preconditionFailure("Discarded the selected successor")
+        } catch TaskDeckMergeError.incompleteSeries {}
+        let kept = try single.resolve([single.conflicts[0].id: .local], excludingTasks: [right.id])
+        precondition(kept.before == kept.after)
+        let past = FocusSession(taskID: parent.id, taskTitle: parent.title, direction: "",
+                                startedAt: date, endedAt: date.addingTimeInterval(540), durationSeconds: 540)
+        let prior = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [parent], focusSessions: [past], activeFocus: nil))
+        let history = try TaskDeckFileMerge(data: prior, preview: db.previewImport(prior))
+        let skipped = try history.resolve([:], excludingSessions: [past.id])
+        try db.applyImport(skipped)
+        let untouched = try db.loadFocusSessions()
+        precondition(untouched.isEmpty, "Skipped history was restored")
+        let selected = try history.resolve([:])
+        precondition(selected.after.sessions.map(\.durationSeconds) == [540])
+        let repeated = try TaskDeckFileMerge(data: prior, preview: TaskDeckImportPreview(data: prior, before: selected.after))
+        let noChange = try repeated.resolve([:])
+        precondition(noChange.after == selected.after, "Repeated restore counted the same record twice")
         do {
             _ = try single.resolve([single.conflicts[0].id: .local])
             preconditionFailure("Orphaned repeat branch accepted")

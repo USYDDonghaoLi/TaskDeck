@@ -56,7 +56,7 @@ test('top priorities preserve manual order and completion progress, never the re
   assert.deepEqual(dailyPreferences(deck, chosen, today), {day:key, ids:[a,c]});
 });
 
-test('local choices survive reload but stay out of portable backups, imports and restored workspaces', () => {
+test('local choices survive reload and recovery but stay out of portable backups and imports', () => {
   const deck = newDeck();
   const task = saveTask(deck, {title:'Local priority'});
   const daily = {day:dayKey(), ids:[task.id]};
@@ -69,8 +69,8 @@ test('local choices survive reload but stay out of portable backups, imports and
     const {replacement} = previewWorkspaceImport(saved, source);
     const imported = replaceWorkspace(saved, replacement);
     assert.equal(imported.daily, undefined);
-    assert.equal(imported.recovery.daily, undefined);
-    assert.equal(previewWorkspaceRestore(imported).daily, undefined);
+    assert.deepEqual(imported.recovery.daily, daily);
+    assert.deepEqual(previewWorkspaceRestore(imported).daily, daily);
   }
   assert.equal(decodeWorkspace(encodeWorkspace({...current, daily:{...daily,day:'2001-01-01'}})).daily, undefined);
 });

@@ -68,6 +68,7 @@ const zh = {
   "Finish running or paused timers on both devices before sharing.": "请先结束两端运行或暂停的计时，再共享文件。",
   "This file shares an ID with sample data. Remove the samples before merging.": "此文件中的 ID 与示例数据冲突，请先移除示例数据再合并。",
   "Two open copies of a repeating task would remain. Keep the linked series or move the duplicate to Trash before merging.": "重复任务会出现两条待办。请保留已关联的版本，或将多余的一条移到回收站后再合并。",
+  "Keep linked repeating tasks together or skip the entire chain.": "请一起选择关联的重复任务，或跳过整组任务。",
   "Two devices recorded overlapping time. Correct the records before merging.": "两端记录的专注时段有重叠，请先核对并修正记录。",
   "The workspace changed. Review the shared file again.": "工作区已变化，请重新核对共享文件。",
   "Choose a version of every conflicting record.": "请选择每条冲突记录要保留的版本。",

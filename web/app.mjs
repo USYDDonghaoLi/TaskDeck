@@ -704,6 +704,11 @@ function confirmWorkspace(replacement, mode) {
     : ui('Tasks, Trash, focus history, timer and daily budget will be replaced.');
   const form = dialog(restore ? ui('Restore previous workspace?') : ui('Replace workspace?'), `
     <p>${scope}</p>
+    <p>${restore
+      ? tr('Daily priorities and weekly goals come from this recovery point. Only current, valid choices are kept. Older copies may have none.', '今日重点和周目标将以本机恢复点为准，只保留日期和任务仍有效的选择。旧恢复点可能没有这些记录。')
+      : tr('Replacing clears daily priorities and weekly goals. You can restore them with this browser’s recovery point.', '外部导入会重置今日重点和周目标。可从本浏览器的恢复点撤销。')}</p>
+    ${state.recovery?.originalFile ? `<p>${tr('This also replaces the saved original shared file.', '此操作也将替换之前保留的共享文件原件。')}</p>
+      <button type="button" class="secondary" id="preserveOriginal">${tr('Download original shared file', '下载共享文件原件')}</button>` : ''}
     <div class="pair">
       ${workspaceSummary(ui('Current'), state.deck)}
       ${workspaceSummary(restore ? ui('After restore') : ui('After import'), replacement.deck)}
@@ -713,7 +718,7 @@ function confirmWorkspace(replacement, mode) {
     restore ? ui('Restore') : legacy ? ui('Replace tasks') : ui('Replace workspace'), async () => {
       const ok = await change((deck, copy) => {
         Object.assign(copy, replaceWorkspace(copy, replacement));
-      }, true);
+      }, restore ? 'restore' : true);
       if (ok) {
         clearRecordUndo();
         navigate('today');
@@ -721,6 +726,8 @@ function confirmWorkspace(replacement, mode) {
       }
       return ok;
     });
+  form.querySelector('#preserveOriginal')?.addEventListener('click', () =>
+    download('TaskDeck-before-merge.json', state.recovery.originalFile, 'application/json'));
   form.querySelector('footer [data-action=close]').focus();
 }
 function switchLanguage(next) {
@@ -780,7 +787,7 @@ function dataDialog() {
     $('#downloadRecovery').onclick = () => {
       try {
         const recovered = previewWorkspaceRestore(state);
-        download('TaskDeck-recovery.json', serializeDeck(withoutSamples(recovered)), 'application/json');
+        download('TaskDeck-recovery.json', serializeDeck(withoutSamples(recovered), recovered.slotGoal), 'application/json');
       } catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
     };
     const original = $('#downloadOriginal');
@@ -3089,14 +3096,25 @@ function fileMergeDialog(preview, file, handle) {
   const local = tr('This device', '本机'), remote = tr('File', '文件');
   const label = row => (row.deletedAt ? ui('Trash') + ' · ' : '') + esc(row.title ?? row.taskTitle);
   const detail = value => esc(value == null ? '—' : typeof value === 'string' ? value : JSON.stringify(value));
-  const incoming = [...additions.tasks, ...additions.focusSessions];
+  const rows = [...additions.tasks.map(row => ({row, field:'tasks'})),
+    ...additions.focusSessions.map(row => ({row, field:'focusSessions'}))];
+  const incoming = rows.map(({row,field}) => field + '-' + row.id);
+  const taskCount = additions.tasks.length;
+  const excludedRows = data => new Set(incoming.filter(id => !data.has(id)));
   const canUpdate = localOnly > 0 || conflicts.length > 0;
   const form = dialog(tr('Review merge', '核对合并内容'), `
     <div class="recordSummary"><strong>${esc(file.name)}</strong>
-      <p>${tr('New tasks', '新增任务')} +${additions.tasks.length} · ${tr('New focus records', '新增专注记录')} +${additions.focusSessions.length}</p>
+      <p id="mergeTotals" role="status"></p>
       <p>${tr('Only here', '本机独有')} ${localOnly} · ${tr('Identical', '相同')} ${identical} · ${tr('Conflicts', '冲突')} ${conflicts.length}</p></div>
-    ${incoming.length ? `<details class="recordSummary"><summary>${tr('Show additions', '查看新增记录')}</summary>
-      ${incoming.map(row => `<p>${label(row)} ${esc(row.startedAt ?? '')}</p>`).join('')}</details>` : ''}
+    ${incoming.length ? `<details open class="recordSummary"><summary>${tr('Only in this file', '仅文件中存在')} · ${incoming.length}</summary>
+      <p>${tr('Choose tasks and focus records separately. Check records to add their time to reports.', '任务与专注记录分别选择。勾选的专注记录将计入报告。')}</p>
+      <div><button type="button" class="small" id="mergeAll">${tr('Select all', '全选')}</button>
+      <button type="button" class="small" id="mergeNone">${tr('Clear selection', '全不选')}</button></div>
+      ${rows.map(({row,field},i) => `<label class="inline"><input type="checkbox" data-merge-row name="${incoming[i]}" ${field === 'tasks' ? 'checked' : ''}>
+        <span>${label(row)}<br><small>${field === 'tasks' ? tr('Task created', '任务创建于') : tr('Focus', '专注')}
+        · ${esc(recordLocal(row.startedAt ?? row.createdAt).replace('T',' '))}
+        ${field === 'tasks' ? '' : ' · ' + recordDuration(row.durationSeconds)}</small></span></label>`).join('')}</details>
+      <p id="partialMerge" hidden>${tr('Partial merge only changes this device. The source file stays intact.', '部分合并仅更新本机，不会改写或替换源文件。')}</p>` : ''}
     <p>${tr('Only a Trash marker carries a deletion. Permanently removed records may return from another copy. Budgets and sample data stay separate.', '仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。预算和示例数据各自保留。')}</p>
     ${conflicts.map(({key, here, incoming, differences, field}) => `
       <div class="recordSummary">
@@ -3117,7 +3135,8 @@ function fileMergeDialog(preview, file, handle) {
       const share = data.has('share');
       let committed = false;
       try {
-        const result = resolveFileMerge(state, preview, data, Boolean(handle && share));
+        const excluded = excludedRows(data);
+        const result = resolveFileMerge(state, preview, data, Boolean(handle && share), excluded);
         if (result.updateFile && await handle.requestPermission({mode:'readwrite'}) !== 'granted') {
           error(tr('Write access denied. Clear the update option to merge locally.', '未获得写入权限。取消更新共享文件即可仅在本机合并。'));
           return false;
@@ -3137,7 +3156,7 @@ function fileMergeDialog(preview, file, handle) {
           const committedRevision = saved;
           await updateSharedFile(handle, source, result.output,
             () => committedRevision === saved && localStorage.getItem(storageKey) === committedRevision);
-        } else if (!handle && share) download('TaskDeck-merged.json', result.output, 'application/json');
+        } else if (!handle && share && !excluded.size) download('TaskDeck-merged.json', result.output, 'application/json');
         toast(result.updateFile ? tr('Merged and updated the shared file.', '已合并并更新共享文件。') :
           result.changed ? tr('Merged. Restore the previous workspace in Settings.', '已合并。可在设置中恢复原工作区。') :
           tr('No changes on this device.', '本机内容无变化。'));
@@ -3152,5 +3171,33 @@ function fileMergeDialog(preview, file, handle) {
         return false;
       }
     });
+  const inputs = [...form.querySelectorAll('[data-merge-row]')];
+  const updateTotals = () => {
+    let tasks = 0, sessions = 0, seconds = 0;
+    inputs.forEach((input, i) => {
+      if (!input.checked) return;
+      if (i < taskCount) tasks++;
+      else { sessions++; seconds += rows[i].row.durationSeconds; }
+    });
+    form.querySelector('#mergeTotals').textContent =
+      tr('New tasks', '新增任务') + ' +' + tasks + ' · ' + tr('New focus records', '新增专注记录') + ' +' + sessions + ' · +' + recordDuration(seconds);
+    const partial = tasks + sessions < inputs.length;
+    if (inputs.length) form.querySelector('#partialMerge').hidden = !partial;
+    const share = form.elements.share;
+    if (share) {
+      if (partial) share.checked = false;
+      share.disabled = partial;
+    }
+  };
+  if (inputs.length) {
+    form.addEventListener('change', updateTotals);
+    for (const [id, selected] of [['#mergeAll',true], ['#mergeNone',false]]) {
+      form.querySelector(id).onclick = () => {
+        for (const input of inputs) input.checked = selected;
+        updateTotals();
+      };
+    }
+  }
+  updateTotals();
   form.querySelector('footer [data-action=close]').focus();
 }
