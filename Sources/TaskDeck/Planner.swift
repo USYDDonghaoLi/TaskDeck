@@ -483,3 +483,178 @@ enum CalendarExchange {
         return result
     }
 }
+
+/// Monday-aligned local weeks. Only the previous, current and next selections
+/// live on this device. Picking a goal does not write to a task or its plan.
+struct WeeklyGoals: Codable, Equatable, Sendable {
+    static let key = "TaskDeck.weeklyGoals.v1"
+    static let didChange = Notification.Name("TaskDeck.weeklyGoalsDidChange")
+    static let limit = 3
+    let workspace: String?
+    let week: String
+    let next: String
+    private(set) var picks: [String: [UUID]] = [:]
+
+    static func monday(_ now: Date, calendar: Calendar) -> Date {
+        let today = calendar.startOfDay(for: now)
+        let offset = (calendar.component(.weekday, from: today) + 5) % 7
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: -offset, to: today) ?? today)
+    }
+
+    init(now: Date, workspace: String?, tasks: [TaskItem], defaults: UserDefaults = .standard,
+         calendar: Calendar = .current) {
+        self.workspace = workspace
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let start = Self.monday(now, calendar: local)
+        week = DayStamp.string(start, calendar: local)
+        next = DayStamp.string(local.date(byAdding: .day, value: 7, to: start) ?? start, calendar: local)
+        guard let data = defaults.data(forKey: Self.key),
+              let prior = try? JSONDecoder().decode(Self.self, from: data),
+              prior.workspace == workspace else { return }
+        let byID = Dictionary(uniqueKeysWithValues: tasks.filter { !$0.isDeleted }.map { ($0.id, $0) })
+        for offset in [-7, 0, 7] {
+            guard let date = local.date(byAdding: .day, value: offset, to: start) else { continue }
+            let day = DayStamp.string(date, calendar: local)
+            guard let values = prior.picks[day], values.count <= Self.limit, Set(values).count == values.count else { continue }
+            let visible = values.filter { id in
+                guard let task = byID[id] else { return false }
+                if let done = task.completedAt { return offset == 0 && done >= start }
+                return true
+            }
+            if !visible.isEmpty { picks[day] = visible }
+        }
+    }
+
+    var current: [UUID] { picks[week] ?? [] }
+    var upcoming: [UUID] { picks[next] ?? [] }
+    var unfinished: [UUID] {
+        picks.first(where: { $0.key < week })?.value.filter { !current.contains($0) } ?? []
+    }
+
+    @discardableResult
+    mutating func toggle(_ task: TaskItem, carry: Bool, defaults: UserDefaults = .standard) -> Bool {
+        guard !task.isDeleted, !carry || current.contains(task.id) else { return false }
+        let target = carry ? next : week
+        var updated = self
+        var ids = picks[target] ?? []
+        if ids.contains(task.id) {
+            ids.removeAll { $0 == task.id }
+            if !carry {
+                let remaining = upcoming.filter { $0 != task.id }
+                updated.picks[next] = remaining.isEmpty ? nil : remaining
+            }
+        } else {
+            guard ids.count < Self.limit, !task.isCompleted else { return false }
+            ids.append(task.id)
+        }
+        updated.picks[target] = ids.isEmpty ? nil : ids
+        guard let data = try? JSONEncoder().encode(updated) else { return false }
+        defaults.set(data, forKey: Self.key)
+        self = updated
+        if defaults === UserDefaults.standard { NotificationCenter.default.post(name: Self.didChange, object: nil) }
+        return true
+    }
+}
+
+struct WeeklyReview: Sendable {
+    struct Direction: Identifiable, Sendable {
+        let id: String
+        var plannedMinutes = 0
+        var focusSeconds = 0
+    }
+    struct Trend: Identifiable, Sendable {
+        let id: String
+        var tracked = 0
+        var originalSeconds = 0
+        var actualSeconds = 0
+        var dated = 0
+        var late = 0
+        var delta: Int? {
+            guard originalSeconds > 0 else { return nil }
+            return Int((Double(actualSeconds - originalSeconds) * 100 / Double(originalSeconds)).rounded())
+        }
+    }
+    let week: String
+    let directions: [Direction]
+    let periods: [Int]
+    let trends: [Trend]
+    let stale: [TaskItem]
+
+    private static func plannedMinutes(_ task: TaskItem, in interval: DateInterval) -> Int {
+        task.scheduleParts.reduce(0) { sum, part in
+            sum + (part.startAt >= interval.start && part.startAt < interval.end ? part.minutes : 0)
+        }
+    }
+
+    init(tasks: [TaskItem], sessions: [FocusSession], activeID: UUID?, now: Date, calendar: Calendar = .current) {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let monday = WeeklyGoals.monday(now, calendar: local)
+        func offset(_ days: Int) -> Date {
+            local.startOfDay(for: local.date(byAdding: .day, value: days, to: monday) ?? monday)
+        }
+        let interval = DateInterval(start: monday, end: offset(7))
+        week = DayStamp.string(monday, calendar: local)
+        let boundaries = (0...7).map(offset)
+        let bands: [(Int, DateInterval)] = (0..<7).flatMap { day -> [(Int, DateInterval)] in
+            let start = boundaries[day]
+            let markers = [start] + [6, 12, 18].map {
+                local.date(bySettingHour: $0, minute: 0, second: 0, of: start) ?? start
+            } + [boundaries[day + 1]]
+            return (0..<4).compactMap { index in
+                guard markers[index] < markers[index + 1] else { return nil }
+                return (index, DateInterval(start: markers[index], end: markers[index + 1]))
+            }
+        }
+        var totals = [Int](repeating: 0, count: 4)
+        var groups: [String: Direction] = [:]
+        var recorded: [UUID: Int] = [:], last: [UUID: Date] = [:]
+        for session in sessions {
+            recorded[session.taskID, default: 0] += session.durationSeconds
+            if session.durationSeconds > 0 {
+                last[session.taskID] = max(session.endedAt, last[session.taskID] ?? .distantPast)
+            }
+            let seconds = session.seconds(in: interval)
+            guard seconds > 0 else { continue }
+            let name = session.direction.isEmpty ? TaskItem.uncategorizedDirection : session.direction
+            groups[name, default: Direction(id: name)].focusSeconds += seconds
+            for (index, band) in bands { totals[index] += session.seconds(in: band) }
+        }
+        let visible = tasks.filter { !$0.isDeleted }
+        for item in visible {
+            let minutes = Self.plannedMinutes(item, in: interval)
+            guard minutes > 0 else { continue }
+            let name = item.normalizedDirection
+            groups[name, default: Direction(id: name)].plannedMinutes += minutes
+        }
+        periods = totals
+        directions = groups.values.sorted { a, b in
+            if a.plannedMinutes != b.plannedMinutes { return a.plannedMinutes > b.plannedMinutes }
+            if a.focusSeconds != b.focusSeconds { return a.focusSeconds > b.focusSeconds }
+            return a.id < b.id
+        }
+        trends = (-3...0).map { number in
+            let start = offset(number * 7), end = offset(number * 7 + 7)
+            var row = Trend(id: DayStamp.string(start, calendar: local))
+            for item in visible {
+                guard let completed = item.completedAt, completed >= start, completed < end else { continue }
+                if let seconds = recorded[item.id] {
+                    row.tracked += 1
+                    row.originalSeconds += item.originalEstimatedMinutes * 60
+                    row.actualSeconds += seconds
+                }
+                if let target = item.deadlineDay ?? item.deadlineReference.map({ DayStamp.string($0, calendar: local) }) {
+                    row.dated += 1
+                    if DayStamp.string(completed, calendar: local) > target { row.late += 1 }
+                }
+            }
+            return row
+        }
+        let today = local.startOfDay(for: now)
+        let cutoff = local.date(byAdding: .day, value: -13, to: today) ?? today
+        let tomorrow = local.date(byAdding: .day, value: 1, to: today) ?? today
+        stale = visible.filter {
+            !$0.isCompleted && $0.id != activeID && $0.createdAt < cutoff &&
+                (last[$0.id] ?? .distantPast) < cutoff && ($0.lastPlanStart ?? .distantPast) < tomorrow
+        }.sorted(by: TaskItem.displayOrder)
+    }
+}

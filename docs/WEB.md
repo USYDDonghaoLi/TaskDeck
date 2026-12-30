@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.8.0 (Build 39) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.9.0 (Build 40) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.9.0 · Weekly goals and review
+
+Choose up to three weekly goals in Reports and carry unfinished ones forward. Review planned and tracked time by direction, focus by time of day, and four weeks of estimation error and late completions. Review open tasks without activity for 14 days. Weeks begin Monday. Trends compare completion with the current deadline or last planned day.
 
 ### 3.8.0 · Calendar availability and local iCalendar files
 

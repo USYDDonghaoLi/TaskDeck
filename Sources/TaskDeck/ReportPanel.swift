@@ -11,6 +11,7 @@ struct ReportPanel: View {
     @State private var pdfExported = false
     @State private var exportError: String?
     @State private var showingHistory = false
+    @State private var showingWeek = false
 
     private var snapshot: (ReportSnapshot, [FocusSession], ReportActivity, Date) {
         let reference = Date()
@@ -29,6 +30,17 @@ struct ReportPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    Button { showingWeek = true } label: {
+                        HStack {
+                            Label(language.text("周目标与复盘", "Weekly goals & review"), systemImage: "target")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DeckTheme.cyan)
+                        .frame(minHeight: 26)
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                     metrics(report: report, focusSeconds: focusSeconds, streak: streak)
                     if !report.completed.isEmpty {
                         divider
@@ -71,6 +83,7 @@ struct ReportPanel: View {
         }
         .fontDesign(.default)
         .background(DeckTheme.panel)
+        .sheet(isPresented: $showingWeek) { WeeklyReviewView() }
         .sheet(isPresented: $showingHistory) {
             FocusHistoryView()
                 .environmentObject(store)
@@ -958,5 +971,239 @@ private struct HistoryTaskPicker: View {
         let completed = task.isCompleted && task.dueAt != nil ? language.text(" · 已完成", " · Done") : ""
         let clock = LocalTimeInput.clock(date, in: DayStamp.gregorian(.current)).prefix(5)
         return "\(task.title) · \(kind) \(DayStamp.string(date)) \(clock)\(completed) · \(task.displayDirection(in: language.current))"
+    }
+}
+
+private struct WeeklyReviewView: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var language: LanguageStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var goals: WeeklyGoals?
+    @State private var query = ""
+    @State private var error = false
+    @State private var editing: TaskItem?
+
+    var body: some View {
+        let report = WeeklyReview(tasks: store.tasks, sessions: focus.sessions, activeID: focus.active?.taskID, now: Date())
+        let size = NSScreen.main?.visibleFrame.size ?? CGSize(width: 980, height: 760)
+        VStack(spacing: 0) {
+            HStack {
+                Text(language.text("周目标与复盘", "Weekly goals & review")).font(.headline)
+                Text(language.text("周一 ", "Mon ") + report.week).foregroundStyle(DeckTheme.muted).monospacedDigit()
+                Spacer()
+                Button(language.text("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(18)
+            Divider()
+            HStack(alignment: .top, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if error {
+                            Text(language.text("目标发生变化，请刷新后重试。", "Goals changed. Refresh and try again."))
+                                .foregroundStyle(DeckTheme.warning)
+                            Button(language.text("刷新", "Refresh")) { reload() }
+                        }
+                        if let goals, goals.week == report.week { goalList(goals) }
+                        Divider()
+                        staleTasks(report.stale)
+                    }
+                    .padding(18)
+                }
+                .frame(width: 332).background(DeckTheme.panel)
+                Divider()
+                ScrollView {
+                    analysis(report)
+                        .padding(18)
+                }
+            }
+        }
+        .frame(width: min(820, size.width - 60), height: min(580, size.height - 99))
+        .font(.system(size: 13))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+        .sheet(item: $editing) { item in
+            TaskComposerView(editingTask: item, filter: .allTasks, selectedDirection: nil)
+        }
+        .onReceive(store.$tasks) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: WeeklyGoals.didChange)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in reload() }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.system(size: 14, weight: .semibold))
+    }
+
+    private func note(_ zh: String, _ en: String) -> some View {
+        Text(language.text(zh, en)).font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func goalList(_ goals: WeeklyGoals) -> some View {
+        let current = goals.current.compactMap { id in store.activeTasks.first { $0.id == id } }
+        let prior = goals.unfinished.compactMap { id in store.pendingTasks.first { $0.id == id } }
+        let choices = store.pendingTasks.filter {
+            !goals.current.contains($0.id) && !goals.unfinished.contains($0.id) &&
+                (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                 || $0.direction.localizedCaseInsensitiveContains(query))
+        }
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                heading(language.text("本周目标", "This week's goals"))
+                Spacer()
+                Text(language.format("已完成 %d/%d", "%d/%d done", current.filter(\.isCompleted).count, current.count))
+                    .monospacedDigit().foregroundStyle(DeckTheme.cyan)
+            }
+            note("从待办选三项以内。箭头可顺延到下周，移除会同时取消顺延，原计划不变。",
+                 "Choose up to three tasks. The arrow carries a goal to next week. Removing it cancels carryover. Plans stay fixed.")
+            ForEach(current) { task in
+                HStack(spacing: 7) {
+                    Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "target")
+                        .foregroundStyle(task.isCompleted ? DeckTheme.lime : DeckTheme.cyan)
+                    Text(task.title).lineLimit(2).help(task.title)
+                    Spacer(minLength: 0)
+                    if !task.isCompleted {
+                        let carried = goals.upcoming.contains(task.id)
+                        let label = carried ? language.text("取消顺延", "Cancel carryover") : language.text("顺延到下周", "Carry to next week")
+                        Button { update(task.id, carry: true) } label: {
+                            Image(systemName: carried ? "checkmark.circle.fill" : "arrow.right.circle")
+                                .frame(width: 26, height: 28)
+                        }
+                        .foregroundStyle(carried ? DeckTheme.lime : DeckTheme.cyan)
+                        .accessibilityLabel(label + " " + task.title).help(label)
+                    }
+                    Button { update(task.id) } label: {
+                        Image(systemName: "xmark").frame(width: 22, height: 28)
+                    }
+                    .accessibilityLabel(language.text("移除目标 ", "Remove goal ") + task.title)
+                }
+                .buttonStyle(.plain)
+            }
+            if current.count < WeeklyGoals.limit {
+                if !prior.isEmpty {
+                    heading(language.text("上周未完成", "Unfinished last week"))
+                    ForEach(prior) { candidate($0) }
+                }
+                TextField(language.text("搜索待办或方向", "Search tasks or directions"), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(choices) { candidate($0) }
+                        if choices.isEmpty { note("暂无可选任务", "No matches") }
+                    }
+                }
+                .frame(height: 116)
+            }
+        }
+    }
+
+    private func candidate(_ task: TaskItem) -> some View {
+        Button { update(task.id) } label: {
+            HStack {
+                Image(systemName: "plus").foregroundStyle(DeckTheme.cyan)
+                Text(task.title).lineLimit(1).help(task.title)
+                Spacer(minLength: 0)
+                Text(DailyPlan.duration(task.estimatedMinutes)).monospacedDigit().foregroundStyle(DeckTheme.muted)
+            }
+            .frame(minHeight: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(language.text("加入本周目标 ", "Add weekly goal ") + task.title)
+    }
+
+    private func staleTasks(_ tasks: [TaskItem]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 9) {
+            heading(language.format("搁置任务 · %d", "Stalled tasks · %d", tasks.count))
+            note("至少 14 天未计时的待办，排除未来计划和当前计时任务。点击可编辑。",
+                 "Open for 14+ days without recent focus. Excludes future plans and the active timer. Select a task to edit.")
+            ForEach(tasks) { item in
+                Button { editing = item } label: {
+                    HStack {
+                        Text(item.title).lineLimit(2)
+                        Spacer()
+                        Image(systemName: "pencil").foregroundStyle(DeckTheme.cyan)
+                    }.frame(minHeight: 26).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func analysis(_ report: WeeklyReview) -> some View {
+        let peak = max(1, report.periods.max() ?? 0)
+        return VStack(alignment: .leading, spacing: 12) {
+            heading(language.text("本周方向分布", "By direction this week"))
+            note("计划按本周排期的当前估时统计，实际按计时记录中的方向统计，只含已保存的片段。",
+                 "Plan uses current estimates for this week's scheduled work. Actual uses saved focus segments and their recorded directions.")
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
+                GridRow {
+                    Text(language.text("方向", "Direction"))
+                    Text(language.text("计划", "Planned"))
+                    Text(language.text("实际", "Actual"))
+                }.foregroundStyle(DeckTheme.muted)
+                ForEach(report.directions) { row in
+                    GridRow {
+                        Text(row.id == TaskItem.uncategorizedDirection ? language.text("未分类", "Uncategorized") : row.id)
+                            .lineLimit(2).help(row.id).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(DailyPlan.duration(row.plannedMinutes))
+                        Text(ReportActivity.duration(row.focusSeconds, precise: true).lowercased()).foregroundStyle(DeckTheme.cyan)
+                    }
+                }
+            }.monospacedDigit()
+            if report.directions.isEmpty { note("暂无计划和计时记录。", "No plans or saved focus yet.") }
+            Divider()
+            heading(language.text("本周专注时段", "Recorded focus by time of day"))
+            ForEach(0..<4, id: \.self) { index in
+                HStack {
+                    Text(String(format: "%02d–%02d", index * 6, index * 6 + 6))
+                    ProgressView(value: Double(report.periods[index]), total: Double(peak)).tint(DeckTheme.cyan)
+                    Text(ReportActivity.duration(report.periods[index], precise: true).lowercased())
+                        .frame(minWidth: 68, alignment: .trailing)
+                }.monospacedDigit()
+            }
+            Divider()
+            heading(language.text("近四周完成情况", "Completions over four weeks"))
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                GridRow {
+                    Text(language.text("周一", "Monday"))
+                    Text(language.text("已计时", "Tracked"))
+                    Text(language.text("估时偏差", "Variance"))
+                    Text(language.text("延期 / 有日期", "Late / Dated"))
+                }.foregroundStyle(DeckTheme.muted)
+                ForEach(report.trends) { row in
+                    GridRow {
+                        Text(row.id)
+                        Text(String(row.tracked))
+                        Text(row.delta.map { String(format: "%+d%%", $0) } ?? "—")
+                        Text(row.dated == 0 ? "—" : "\(row.late)/\(row.dated)")
+                    }
+                }
+            }.monospacedDigit().font(.system(size: 12))
+            note("按完成周统计，偏差为有计时任务的累计用时相对初始估时的差值比例。延期指完成日晚于当前截止日，未设截止日时用计划日。破折号表示无样本。",
+                 "Grouped by completion week. Variance compares lifetime focus with original estimates for tracked tasks. Late means finished after the current deadline, or plan day if no deadline. A dash means no sample.")
+        }
+    }
+
+    private func read() throws -> (WeeklyGoals, [TaskItem]) {
+        let state = try TaskDatabase(url: store.databaseURL, readOnly: true).loadScheduleState()
+        return (WeeklyGoals(now: Date(), workspace: state.workspace, tasks: state.tasks), state.tasks)
+    }
+
+    private func reload() {
+        do { goals = try read().0; error = false } catch { goals = nil; self.error = true }
+    }
+
+    private func update(_ id: UUID, carry: Bool = false) {
+        do {
+            var (latest, tasks) = try read()
+            guard latest == goals, let task = tasks.first(where: { $0.id == id }), latest.toggle(task, carry: carry) else {
+                goals = latest
+                error = true
+                return
+            }
+            goals = latest
+            error = false
+        } catch { self.error = true }
     }
 }

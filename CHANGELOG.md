@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.9.0 (Build 40) - Weekly goals and review
+
+Choose up to three weekly goals in Reports and carry unfinished ones forward. Review planned and tracked time by direction, focus by time of day, and four weeks of estimation error and late completions. Review open tasks without activity for 14 days. Weeks begin Monday. Trends compare completion with the current deadline or last planned day.
+
 ## 3.8.0 (Build 39) - Calendar availability and local iCalendar files
 
 Smart scheduling avoids calendar conflicts. On Mac, allow access and choose calendars. On the web, import an .ics file up to 2 MB. Unsupported recurrence rules are reported. Export day or week blocks in iCalendar format, with titles hidden by default.

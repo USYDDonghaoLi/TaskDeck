@@ -27,6 +27,7 @@ struct LogicCheck {
         checkCalendarExchange()
         try checkSmartScheduleTransactions()
         try checkDailyReview()
+        checkWeeklyReview()
         checkQuickEntry()
         checkSlotSuggestions()
         try checkTaskLifecycleAndBackups()
@@ -2659,5 +2660,62 @@ struct LogicCheck {
             throw NSError(domain: "TaskDeckLogicCheck", code: 5)
         }
         return Int(sqlite3_column_int(statement, 0))
+    }
+}
+
+
+extension LogicCheck {
+    private static func checkWeeklyReview() {
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        func stamp(_ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute))!
+        }
+        let now = stamp(8, 15)
+        let earlier = stamp(1, 23, 59)
+        let aged = calendar.date(byAdding: .day, value: -14, to: now)!
+        func task(_ title: String, _ day: Date? = nil) -> TaskItem {
+            TaskItem(direction: "Work", title: title, estimatedMinutes: 20, dueAt: day, createdAt: aged)
+        }
+        let a = task("Inbox"), b = task("Old"), c = task("Next", stamp(9)), paused = task("Paused")
+        var done = task("Done", stamp(3))
+        done.completedAt = stamp(4)
+        let tasks = [a, b, c, paused, done]
+        let sessions = [
+            FocusSession(taskID: done.id, taskTitle: done.title, direction: "Work", startedAt: stamp(3, 11, 50),
+                         endedAt: stamp(3, 12, 10), durationSeconds: 600),
+            FocusSession(taskID: b.id, taskTitle: b.title, direction: "Other", startedAt: earlier,
+                         endedAt: stamp(2, 0, 1), durationSeconds: 120),
+            FocusSession(taskID: b.id, taskTitle: b.title, direction: "Work", startedAt: stamp(8, 1, 30),
+                         endedAt: stamp(8, 6, 30), durationSeconds: 14400)
+        ]
+        let review = WeeklyReview(tasks: tasks, sessions: sessions, activeID: paused.id, now: now, calendar: calendar)
+        let split = TaskItem(direction: "Work", title: "Across weeks", estimatedMinutes: 45,
+            dueAt: stamp(8, 10), plannedBlocks: [ScheduledPart(startAt: stamp(8, 10), minutes: 30),
+                                                 ScheduledPart(startAt: stamp(9, 10), minutes: 15)])
+        let current = WeeklyReview(tasks: [split], sessions: [], activeID: nil, now: now, calendar: calendar)
+        let upcoming = WeeklyReview(tasks: [split], sessions: [], activeID: nil, now: stamp(9), calendar: calendar)
+        precondition(current.directions.first?.plannedMinutes == 30 && upcoming.directions.first?.plannedMinutes == 15)
+        precondition(review.week == "2026-03-02" && review.trends.count == 4)
+        precondition(review.periods == [12660, 2100, 300, 0])
+        precondition(review.directions.map(\.plannedMinutes) == [20, 0])
+        precondition(review.directions.map(\.focusSeconds) == [15000, 60])
+        precondition(review.stale.map(\.id) == [a.id])
+        precondition(review.trends.last?.delta == -50 && review.trends.last?.late == 1)
+        precondition(review.trends[0].delta == nil && review.trends[0].dated == 0)
+        let suite = "TaskDeckWeeklyCheck-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func load(_ day: Date, workspace: String = "fixture") -> WeeklyGoals {
+            WeeklyGoals(now: day, workspace: workspace, tasks: tasks, defaults: defaults, calendar: calendar)
+        }
+        var goals = load(now)
+        precondition(!goals.toggle(done, carry: false, defaults: defaults))
+        for item in [a, b, c] { precondition(goals.toggle(item, carry: false, defaults: defaults)) }
+        precondition(!goals.toggle(paused, carry: false, defaults: defaults))
+        precondition(goals.toggle(b, carry: true, defaults: defaults))
+        precondition(load(now) == goals && load(now, workspace: "other").current.isEmpty)
+        let following = load(stamp(9))
+        precondition(following.current == [b.id] && following.unfinished == [a.id, c.id])
+        precondition(load(stamp(23)).picks.isEmpty)
     }
 }

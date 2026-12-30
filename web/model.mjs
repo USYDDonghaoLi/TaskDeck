@@ -1059,7 +1059,7 @@ function workspacePayload({deck, samples, slotGoal}) {
 }
 
 export function encodeWorkspace(workspace) {
-  return JSON.stringify({...workspacePayload(workspace), daily:dailyPreferences(workspace.deck,workspace.daily), recovery: workspace.recovery, revision: newID()});
+  return JSON.stringify({...workspacePayload(workspace), weekly:weeklyPreferences(workspace.deck, workspace.weekly), daily:dailyPreferences(workspace.deck,workspace.daily), recovery: workspace.recovery, revision: newID()});
 }
 
 function readPayload(data) {
@@ -1072,7 +1072,7 @@ export function decodeWorkspace(raw) {
   const data = JSON.parse(raw);
   // Defer validation of the recovery point. A bad snapshot must not lock a healthy workspace.
   const parsed = readPayload(data);
-  return {...parsed, daily:dailyPreferences(parsed.deck,data.daily), recovery:data.recovery};
+  return {...parsed, weekly:weeklyPreferences(parsed.deck, data.weekly), daily:dailyPreferences(parsed.deck,data.daily), recovery:data.recovery};
 }
 
 export function previewWorkspaceImport(current, source) {
@@ -1757,4 +1757,111 @@ export function parseCalendar(source) {
   }
   check(!event, invalid);
   return {busy:calendarBusy(intervals, {start:-Infinity,end:Infinity}), skipped};
+}
+
+function weekBounds(now) {
+  const monday = plusDays(dayKey(now), -((date(now).getDay()+6)%7));
+  const key = days => dayKey(plusDays(monday, days));
+  return {previous:key(-7), week:key(0), next:key(7)};
+}
+
+// Keep goal IDs local to the active workspace, outside imports and exports.
+export function weeklyPreferences(deck, current, now = new Date()) {
+  if (!current?.picks) return undefined;
+  const dates = weekBounds(now);
+  const tasks = new Map(deck.tasks.filter(task=>!task.deletedAt).map(task=>[task.id, task]));
+  const picks = {};
+  for (const key of Object.values(dates)) {
+    const list = current.picks[key];
+    if (!Array.isArray(list) || list.length > 3 || new Set(list).size !== list.length) continue;
+    const visible = list.filter(id => {
+      const task = tasks.get(id);
+      return task && (!task.completedAt || (key === dates.week && dayKey(task.completedAt) >= dates.week));
+    });
+    if (visible.length) picks[key] = visible;
+  }
+  return Object.keys(picks).length ? {picks} : undefined;
+}
+
+export function toggleWeeklyGoal(deck, current, id, carry, expectedWeek, now = new Date()) {
+  const {week, next} = weekBounds(now);
+  const task = deck.tasks.find(task=>task.id === id && !task.deletedAt);
+  const {picks} = weeklyPreferences(deck, current, now) ?? {picks:{}};
+  const key = carry ? next : week;
+  if (!task || week !== expectedWeek || (carry && !picks[week]?.includes(id))) return null;
+  const ids = picks[key] ?? [];
+  if (ids.includes(id)) {
+    picks[key] = ids.filter(item=>item !== id);
+    if (!carry && picks[next]) picks[next] = picks[next].filter(item=>item !== id);
+  } else {
+    if (task.completedAt || ids.length >= 3) return null;
+    picks[key] = [...ids, id];
+  }
+  return weeklyPreferences(deck, {picks}, now);
+}
+
+function weeklyPlannedMinutes(task, week, next) {
+  return scheduleParts(task).reduce((sum,part) => {
+    const day = dayKey(part.startAt);
+    return sum + (day >= week && day < next ? part.minutes : 0);
+  },0);
+}
+
+function weeklySeconds(session, start, end) {
+  const from = Date.parse(session.startedAt), to = Date.parse(session.endedAt);
+  if (from === to) return from >= start && from < end ? session.durationSeconds : 0;
+  if (from >= end || to <= start) return 0;
+  const at = time => Math.floor(session.durationSeconds * (time - from) / (to - from));
+  return at(Math.min(end,to)) - at(Math.max(start,from));
+}
+
+export function weeklyReview(deck, current, now = new Date()) {
+  const {previous,week,next} = weekBounds(now);
+  const picks = weeklyPreferences(deck,current,now)?.picks ?? {};
+  const visible = deck.tasks.filter(task=>!task.deletedAt);
+  const tasks = new Map(visible.map(task=>[task.id,task]));
+  const goals = (picks[week] ?? []).map(id=>tasks.get(id));
+  const upcoming = picks[next] ?? [];
+  const unfinished = (picks[previous] ?? []).filter(id=>!picks[week]?.includes(id)).map(id=>tasks.get(id));
+  const groups = new Map();
+  function group(name) {
+    if (name === '未分类') name = '';
+    if (!groups.has(name)) groups.set(name, {name, plannedMinutes:0, focusSeconds:0});
+    return groups.get(name);
+  }
+  for (const task of visible) {
+    const minutes = weeklyPlannedMinutes(task,week,next);
+    if (minutes) group(task.direction).plannedMinutes += minutes;
+  }
+  const boundaries = Array.from({length:29}, (_,index) => {
+    const day = dayKey(plusDays(week, Math.floor(index/4)));
+    return +new Date(day+'T'+pad((index%4)*6)+':00:00');
+  });
+  const last = new Map(), periods = [0,0,0,0];
+  for (const session of deck.focusSessions) {
+    if (session.durationSeconds > 0) last.set(session.taskID, Math.max(Date.parse(session.endedAt), last.get(session.taskID) ?? -Infinity));
+    const seconds = weeklySeconds(session,boundaries[0],boundaries.at(-1));
+    if (!seconds) continue;
+    group(session.direction).focusSeconds += seconds;
+    for (let i=0; i<28; i++) periods[i%4] += weeklySeconds(session,boundaries[i],boundaries[i+1]);
+  }
+  const directions = [...groups.values()].sort((a,b)=>b.plannedMinutes-a.plannedMinutes || b.focusSeconds-a.focusSeconds || a.name.localeCompare(b.name));
+  const trends = [-3,-2,-1,0].map(number=>{
+    const start = dayKey(plusDays(week,number*7)), end = dayKey(plusDays(week,number*7+7));
+    const done = visible.filter(task=>task.completedAt && dayKey(task.completedAt) >= start && dayKey(task.completedAt) < end);
+    const review = estimateReview(done, deck.focusSessions);
+    let dated = 0, late = 0;
+    for (const task of done) {
+      const target = task.deadlineDay || deadlineReference(task);
+      if (!target) continue;
+      dated++;
+      if (dayKey(task.completedAt) > target) late++;
+    }
+    return {start, tracked:review.tracked, delta:review.totals?.deltaPercent ?? null, dated, late};
+  });
+  const today = dayKey(now);
+  const cutoff = +date(dayKey(plusDays(today,-13)));
+  const stale = tasksFor(deck,'all',now).filter(task=>task.id !== deck.activeFocus?.taskID && Date.parse(task.createdAt) < cutoff
+    && (last.get(task.id) ?? -Infinity) < cutoff && (!task.dueAt || dayKey(lastPlanStart(task)) <= today));
+  return {week, goals, upcoming, unfinished, directions, periods, trends, stale};
 }

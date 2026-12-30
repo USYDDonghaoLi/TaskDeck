@@ -3,6 +3,7 @@ import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, t
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startSlotFocus, matchingSlotGoal, focusTimerTarget,
+  weeklyPreferences, toggleWeeklyGoal, weeklyReview,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
@@ -171,6 +172,7 @@ async function change(mutate, replacing = false) {
     const copy = structuredClone(state);
     if (mutate(copy.deck,copy) === false) return true;
     copy.slotGoal = matchingSlotGoal(copy.deck, copy.slotGoal);
+    copy.weekly = replacing ? undefined : weeklyPreferences(copy.deck, copy.weekly);
     copy.daily = replacing ? undefined : dailyPreferences(copy.deck, copy.daily);
     if (saved !== null) {
       const written = await withStorageLock(storageKey, () => {
@@ -988,6 +990,7 @@ function refresh() {
     today = dayKey();
     render();
     if (modal.open && $('#dailyReview')) openDailyReview();
+    if (modal.open && $('#weeklyReview')) openWeeklyReview();
   }
   if(state.deck.activeFocus?.runningSince) {
     tick();
@@ -2023,11 +2026,13 @@ function report() {
     </div>
     <div class="shortcuts noPrint">
       <button type="button" class="small" data-action="history">${ui('Focus history')}</button>
+      <button type="button" class="small" id="weeklyButton">${tr('Weekly goals & review','周目标与复盘')}</button>
       <button type="button" class="small" id="reportDownload">${ui('Download Markdown')}</button>
       <button type="button" class="small" id="reportPrint">${ui('Print / Save PDF')}</button>
     </div>
     <div id="reportBody" aria-live="polite"></div>`);
   const body = form.querySelector('#reportBody');
+  $('#weeklyButton').onclick = openWeeklyReview;
   const save = form.querySelector('#reportDownload');
   const print = form.querySelector('#reportPrint');
   function update() {
@@ -2822,4 +2827,123 @@ function quickTemplateDialog() {
     control.disabled = !writable;
     control.onclick = () => persist(lines.filter((_, index) => index !== Number(control.dataset.removeTemplate)));
   });
+}
+
+function openWeeklyReview() {
+  const form = dialog(tr('Weekly goals & review','周目标与复盘'), `
+    <div class="sectionTitle">
+      <button type="button" data-action="report" class="small">${ui('Reports')}</button>
+      <span id="weekKey"></span>
+    </div>
+    <div id="weeklyReview">
+      <div>
+        <section id="weekGoals" aria-live="polite"></section>
+        <section id="weekStale"></section>
+      </div>
+      <div id="weekAnalysis"></div>
+    </div>`);
+  let query = '', review;
+  const heading = (title,info='') => `<div class="dailyHeading"><h3>${title}</h3><span>${info}</span></div>`;
+  const durationLabel = seconds => duration(seconds) +
+    (seconds >= 60 && seconds % 60 ? ' ' + duration(seconds%60) : '');
+  const candidate = task => `<button type="button" class="weekCandidate" data-goal="${task.id}">
+    ${icon('plus')}<span>${esc(task.title)}</span><small>${minutes(task.estimatedMinutes)}</small></button>`;
+  function candidates() {
+    const choices = openTasks().filter(task=>!review.goals.some(goal=>goal.id===task.id)
+       && !review.unfinished.some(previous=>previous.id===task.id)
+       && (!query || (task.title+' '+task.direction).toLocaleLowerCase().includes(query.toLocaleLowerCase())));
+    $('#weeklyOptions').innerHTML = choices.map(candidate).join('') || `<p>${tr('No matches','暂无可选任务')}</p>`;
+  }
+  function goalRow(task) {
+    const carried = review.upcoming.includes(task.id);
+    const label = carried ? tr('Cancel carryover','取消顺延') : tr('Carry to next week','顺延到下周');
+    return `<div class="weekGoal">
+      ${icon(task.completedAt ? 'check' : 'flag')}
+      <strong>${esc(task.title)}</strong>
+      ${task.completedAt ? '' : `<button type="button" class="icon" data-week-carry="${task.id}"
+          aria-pressed="${carried}" title="${label}" aria-label="${label} · ${esc(task.title)}">
+          ${icon(carried?'check':'arrow')}</button>`}
+      <button type="button" class="icon" data-goal="${task.id}"
+        aria-label="${tr('Remove goal','移除目标')} · ${esc(task.title)}">${icon('close')}</button>
+    </div>`;
+  }
+  function draw() {
+    review = weeklyReview(state.deck, state.weekly);
+    const {week, goals, unfinished, directions, periods, trends, stale} = review;
+    $('#weekKey').textContent = tr('Mon ','周一 ') + week;
+    $('#weekGoals').innerHTML = heading(tr("This week's goals",'本周目标'),
+      `${goals.filter(task=>task.completedAt).length}/${goals.length} ${tr('done','已完成')}`) +
+      `<p>${tr('Choose up to three tasks. The arrow carries a goal to next week. Removing it cancels carryover. Plans stay fixed.',
+        '从待办选三项以内。箭头可顺延到下周，移除会同时取消顺延，原计划不变。')}</p>` +
+      goals.map(goalRow).join('') +
+      (goals.length === 3 ? '' : `
+        ${unfinished.length ? heading(tr('Unfinished last week','上周未完成')) + unfinished.map(candidate).join('') : ''}
+        <input type="search" id="weeklyQuery" value="${esc(query)}" aria-label="${tr('Search tasks or directions','搜索待办或方向')}"
+            placeholder="${tr('Search tasks or directions','搜索待办或方向')}">
+        <div id="weeklyOptions" class="weekScroll"></div>`);
+    if ($('#weeklyQuery')) {
+      $('#weeklyQuery').oninput = event => { query = event.target.value; candidates(); };
+      candidates();
+    }
+    $('#weekStale').innerHTML = heading(tr('Stalled tasks','搁置任务'),stale.length) + `
+      <p>${tr('Open for 14+ days without recent focus. Excludes future plans and the active timer. Select a task to edit.',
+        '至少 14 天未计时的待办，排除未来计划和当前计时任务。点击可编辑。')}</p>
+      <div class="weekScroll">${stale.map(task=>`<button type="button" class="weekCandidate" data-week-edit="${task.id}">
+        ${icon('edit')}<span>${esc(task.title)}</span></button>`).join('')}</div>`;
+    const peak = Math.max(1,...periods);
+    $('#weekAnalysis').innerHTML = `
+      <section>${heading(tr('By direction this week','本周方向分布'))}
+        <p>${tr("Plan uses current estimates for this week's scheduled work. Actual uses saved focus segments and their recorded directions.",
+             '计划按本周排期的当前估时统计，实际按计时记录中的方向统计，只含已保存的片段。')}</p>
+        ${directions.length ? `<table><thead><tr><th>${ui('Direction')}</th><th>${tr('Planned','计划')}</th>
+          <th>${tr('Actual','实际')}</th></tr></thead>
+          <tbody>${directions.map(row=>`<tr><th>${esc(row.name || ui('Uncategorized'))}</th><td>${minutes(row.plannedMinutes)}</td>
+            <td>${durationLabel(row.focusSeconds)}</td></tr>`).join('')}</tbody></table>` :
+          `<p>${tr('No plans or saved focus yet.','暂无计划和计时记录。')}</p>`}
+      </section>
+      <section>${heading(tr('Recorded focus by time of day','本周专注时段'))}
+        ${periods.map((seconds,index)=>`<div class="weekBand">
+          <time>${pad(index*6)}–${pad(index*6+6)}</time>
+          <progress value="${seconds}" max="${peak}" aria-label="${pad(index*6)}–${pad(index*6+6)}"></progress>
+          <span>${durationLabel(seconds)}</span>
+        </div>`).join('')}
+      </section>
+      <section>${heading(tr('Completions over four weeks','近四周完成情况'))}
+        <table><thead><tr>
+          <th>${tr('Monday','周一')}</th><th>${tr('Tracked','已计时')}</th>
+          <th>${tr('Variance','估时偏差')}</th><th>${tr('Late / Dated','延期 / 有日期')}</th>
+        </tr></thead><tbody>${trends.map(row=>`<tr>
+          <th>${row.start}</th><td>${row.tracked}</td>
+          <td>${row.delta == null ? '—' : (row.delta >= 0 ? '+' : '') + row.delta + '%'}</td>
+          <td>${row.dated ? row.late + '/' + row.dated : '—'}</td>
+        </tr>`).join('')}</tbody></table>
+        <p>${tr('Grouped by completion week. Variance compares lifetime focus with original estimates for tracked tasks. Late means finished after the current deadline, or plan day if no deadline. A dash means no sample.',
+          '按完成周统计，偏差为有计时任务的累计用时相对初始估时的差值比例。延期指完成日晚于当前截止日，未设截止日时用计划日。破折号表示无样本。')}</p>
+      </section>`;
+  }
+  form.addEventListener('click',async event=>{
+    const control = event.target.closest('#weeklyReview button');
+    if (!control || form.inert) return;
+    if (pendingRefresh) return error(draftWarning);
+    const {weekEdit,goal,weekCarry} = control.dataset;
+    if (weekEdit) return editor(taskByID(weekEdit));
+    const id = weekCarry || goal;
+    if (!id) return;
+    form.inert = true;
+    let ok;
+    try {
+      ok = await change((deck,copy)=>{
+        const result = toggleWeeklyGoal(deck,copy.weekly,id,!!weekCarry,review.week);
+        if (result === null) throw new Error(tr('Goals changed. Reopen weekly review.','目标有变化，请重新打开周复盘。'));
+        copy.weekly = result;
+      });
+    } finally { form.inert = false; }
+    if (!ok || !form.isConnected || !modal.open) return;
+    const scroll = modal.scrollTop;
+    draw();
+    (form.querySelector(weekCarry ? `[data-week-carry="${id}"]` : `[data-goal="${id}"]`) ||
+      $('#weeklyQuery') || form.querySelector('button')).focus({preventScroll:true});
+    modal.scrollTop = scroll;
+  });
+  draw();
 }
