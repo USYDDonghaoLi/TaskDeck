@@ -1,8 +1,9 @@
 import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+  previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
-  startSlotFocus, matchingSlotGoal, focusTimerTarget,
+  startSlotFocus, matchingSlotGoal, focusTimerTarget, createFocusDock, focusDockKey,
   weeklyPreferences, toggleWeeklyGoal, weeklyReview,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
@@ -36,6 +37,7 @@ function dateAt(offset, hours = 9, min = 0) {
 }
 
 const paths = {
+  pin:'M8 3h8M9 3v6l-4 4v2h14v-2l-4-4V3M12 15v6',
   plus:'M12 4v16M4 12h16', close:'M5 5l14 14M5 19 19 5', menu:'M3 5h18M3 12h18M3 19h18',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
   settings:'M10 2h4l.8 2.6 2 .9 2.5-1.1 2.1 3.5-2 2.2v3.7l2 2.2-2.1 3.5-2.5-1.1-2 .9L14 22h-4l-.8-2.7-2-.9-2.5 1.1L2.6 16l2-2.2v-3.7l-2-2.2 2.1-3.5 2.5 1.1 2-.9ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Z',
@@ -172,8 +174,8 @@ async function change(mutate, replacing = false) {
     const copy = structuredClone(state);
     if (mutate(copy.deck,copy) === false) return true;
     copy.slotGoal = matchingSlotGoal(copy.deck, copy.slotGoal);
-    copy.weekly = replacing ? undefined : weeklyPreferences(copy.deck, copy.weekly);
-    copy.daily = replacing ? undefined : dailyPreferences(copy.deck, copy.daily);
+    copy.weekly = replacing === true ? undefined : weeklyPreferences(copy.deck, copy.weekly);
+    copy.daily = replacing === true ? undefined : dailyPreferences(copy.deck, copy.daily);
     if (saved !== null) {
       const written = await withStorageLock(storageKey, () => {
         if (saved !== expected) return false;
@@ -449,6 +451,92 @@ function targetDay() {
 }
 const openTasks = () => tasksFor(state.deck,'all');
 const taskOptions = (tasks,id) => tasks.map(t=>option(t.id,t.title,id)).join('');
+// The dock is a second view of the existing timer. Its controls use the
+// same actions and its clock is updated by the same tick as the task row.
+function installFocusDock() {
+  const bar = $('#focusDock'), handle = $('#focusHandle'), panel = $('#focusDockPanel');
+  const pin = $('#dockPin'), playButton = $('#dockPlay'), jump = $('#jump');
+  const dock = createFocusDock(({active,open,pinned}) => {
+    const session = state.deck.activeFocus;
+    bar.hidden = !active;
+    bar.classList.toggle('expanded',open);
+    bar.classList.toggle('paused',active && !session?.runningSince);
+    panel.hidden = !open;
+    handle.hidden = open;
+    handle.setAttribute('aria-expanded',String(open));
+    // Remove task text even from the hidden subtree and accessible names.
+    $('.jumpTask').textContent = open ? session?.taskTitle ?? '' : '';
+    pin.setAttribute('aria-pressed',String(pinned));
+    pin.lastElementChild.textContent = ui(pinned ? 'Pinned' : 'Pin');
+    pin.title = ui(pinned ? 'Unpin focus bar' : 'Pin focus bar');
+    const running = !!session?.runningSince;
+    const action = running ? 'pause' : 'play';
+    if (playButton.dataset.action !== action) {
+      playButton.dataset.action = action;
+      playButton.innerHTML = icon(action);
+    }
+    playButton.title = running ? ui('Pause focus') : tr('Resume focus','继续专注');
+    playButton.setAttribute('aria-label',playButton.title);
+  });
+  let hoverDelay, pointer = false;
+  function cancelHover() { clearTimeout(hoverDelay); }
+  bar.addEventListener('pointerenter', e => {
+    if (e.pointerType === 'touch') return;
+    cancelHover();
+    // Give a direct click on the handle precedence over hover expansion.
+    if (panel.hidden) hoverDelay = setTimeout(() => dock.pointer(true), 150);
+    else dock.pointer(true);
+  });
+  bar.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'touch') return;
+    cancelHover();
+    dock.pointer(false);
+  });
+  bar.addEventListener('pointerdown', () => {
+    cancelHover();
+    pointer = true;
+    dock.keyboard(false);
+  });
+  bar.addEventListener('focusin', e => {
+    if (e.target !== handle && !pointer) dock.keyboard(true);
+  });
+  bar.addEventListener('focusout', e => {
+    if (e.target !== handle && !bar.contains(e.relatedTarget)) dock.keyboard(false);
+  });
+  document.addEventListener('keydown', () => { pointer = false; }, true);
+  bar.addEventListener('keydown', e => {
+    if (panel.hidden) return;
+    if (e.key === 'Escape' && pin.getAttribute('aria-pressed') !== 'true') {
+      e.preventDefault();
+      e.stopPropagation();
+      dock.dismiss();
+      handle.focus({preventScroll:true});
+    } else dock.keyboard(true);
+  });
+  handle.onclick = e => {
+    cancelHover();
+    if (e.detail === 0) {
+      pointer = false;
+      dock.keyboard(true);
+      jump.focus({preventScroll:true});
+    } else if (e.pointerType === 'mouse' && bar.matches(':hover')) {
+      dock.pointer(true);
+    } else dock.reveal();
+  };
+  pin.onclick = () => {
+    if (!dock.togglePin()) toast(ui('Pin setting only applies to this tab.'));
+  };
+  function leave() {
+    cancelHover();
+    dock.dismiss();
+  }
+  window.addEventListener('blur',leave);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
+  window.addEventListener('storage', e => { if (e.key === focusDockKey || e.key === null) dock.load(); });
+  return dock;
+}
+const focusDock = installFocusDock();
+
 function renderFocus() {
   const active=state.deck.activeFocus;
   const choices=openTasks();
@@ -471,8 +559,7 @@ function renderFocus() {
     `<button class="secondary focusAction" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?ui('Start focus'):active.runningSince?ui('Pause'):ui('Resume')}</button>
     ${active?button('stop','stop',ui('Finish focus'),'secondary'):''}`}</div>
     ${active&&task.subtasks.length?`<div class="liveSteps">${task.subtasks.map((s,i)=>`<label><input type="checkbox" data-step="${i}" ${s.completedAt?'checked':''}>${esc(s.title)}</label>`).join('')}</div>`:''}`;
-  $('#jump').hidden = !active;
-  $('#jump .jumpTask').textContent = active?.taskTitle || '';
+  focusDock.session(active ? active.taskID + ':' + active.initiatedAt : '');
   tick();
 }
 let goal = 25, clockMode = 'countdown', announced = '';
@@ -494,7 +581,9 @@ function tick() {
   $('#clockLabel').textContent = !active?(countdown?ui('Focus'):ui('Stopwatch')):!active.runningSince?ui('Paused'):over?ui('Overtime'):ui('Focusing');
   syncRowClock();
   $('#arc').style.strokeDashoffset=String(100*Math.min(1,sec/limit));
-  $('#jump strong').textContent = display + ' · ' + $('#clockLabel').textContent;
+  $('#jump strong').textContent = display;
+  $('#jump').setAttribute('aria-label', ui('Go to focus timer') + ' · ' + $('#clockLabel').textContent + ' ' + display);
+  $('#focusDock').classList.toggle('overtime', !!active?.runningSince && over);
   const run = active ? active.taskID + ':' + active.initiatedAt : '';
   if (!active) announced = '';
   if (active && countdown && sec>=limit && announced!==run) {
@@ -668,12 +757,34 @@ function dataDialog() {
     <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
     ${state.samples.length?`<p>${state.samples.length} · ${ui('Sample tasks and their focus history are excluded from backups.')}</p><button class="small" type="button" data-action="clear">${ui('Remove sample data')}</button>`:''}
     <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
+    <div class="sectionTitle">${tr('Merge across devices', '跨设备合并')}</div>
+    <p>${tr('Export JSON on the other device. Select it here to compare tasks, Trash and focus history without replacing this workspace. No account or upload.', '在另一端导出 JSON，选取文件即可对比任务、回收站和专注记录，保留本机独有数据。无需账号，文件不会上传。')}</p>
+    <label>${tr('Merge a local copy', '合并本地副本')}<input type="file" id="mergeFile" accept=".json,application/json"></label>
+    ${typeof window.showOpenFilePicker === 'function' ? `<button type="button" class="secondary" id="sharedFile">${tr('Open a shared JSON file', '打开共享 JSON 文件')}</button>` : ''}
     ${point ? `<div class="sectionTitle">${ui('Recovery point')}</div>
-      <p>${ui('Saved before the last import or restore. Only available in this browser.')}</p>
+      <p>${ui('Saved before the last import, merge or restore. Only available in this browser.')}</p>
       <div class="shortcuts"><button type="button" class="secondary" id="restoreWorkspace">${ui('Restore previous workspace')}</button>
+      <button type="button" class="secondary" id="downloadRecovery">${tr('Export recovery point', '导出恢复点')}</button>
+      ${typeof point.originalFile === 'string' ? `<button type="button" class="secondary" id="downloadOriginal">${tr('Original shared file', '下载合并前的共享文件')}</button>` : ''}
       <button type="button" class="small" id="discardRecovery">${ui('Delete recovery point')}</button></div>` : ''}
+    <div class="sectionTitle">${tr('Replace from a backup', '从备份替换')}</div>
     <label>${ui('Import a TaskDeck JSON backup')}<input type="file" id="upload" accept=".json,application/json"></label>`);
+  $('#mergeFile').onchange = async e => {
+    const file = e.target.files[0];
+    if (file) await openFileMerge(form, file);
+    e.target.value = '';
+  };
+  const sharedButton = $('#sharedFile');
+  if (sharedButton) sharedButton.onclick = () => openFileMerge(form);
   if (point) {
+    $('#downloadRecovery').onclick = () => {
+      try {
+        const recovered = previewWorkspaceRestore(state);
+        download('TaskDeck-recovery.json', serializeDeck(withoutSamples(recovered)), 'application/json');
+      } catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
+    };
+    const original = $('#downloadOriginal');
+    if (original) original.onclick = () => download('TaskDeck-before-merge.json', point.originalFile, 'application/json');
     $('#restoreWorkspace').onclick = () => {
       try { confirmWorkspace(previewWorkspaceRestore(state), 'restore'); }
       catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
@@ -2946,4 +3057,100 @@ function openWeeklyReview() {
     modal.scrollTop = scroll;
   });
   draw();
+}
+
+// File handles live only for this dialog. A normal file input always remains
+// available for browsers without read/write handles or when access is denied.
+async function openFileMerge(form, file) {
+  let handle;
+  try {
+    if (!file) {
+      [handle] = await window.showOpenFilePicker({
+        multiple: false, types: [{description: 'TaskDeck JSON', accept: {'application/json': ['.json']}}]
+      });
+      file = await handle.getFile();
+    }
+    const source = await readSharedFile(file);
+    if (!form.isConnected || !modal.open) return;
+    const preview = previewFileMerge(state, source);
+    fileMergeDialog(preview, file, handle);
+  } catch (e) {
+    if (!form.isConnected || !modal.open || e.name === 'AbortError') return;
+    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') {
+      error(tr('Access denied. Choose a local copy instead.', '未获得文件访问权限，请选择本地副本。'));
+    } else if (e.name === 'Error') error(e.message);
+    else error(ui('Could not read this TaskDeck backup. Check the format and size (up to 50 MB).'));
+  }
+}
+
+function fileMergeDialog(preview, file, handle) {
+  const {additions, conflicts, localOnly, identical, source} = preview;
+  const revision = saved;
+  const local = tr('This device', '本机'), remote = tr('File', '文件');
+  const label = row => (row.deletedAt ? ui('Trash') + ' · ' : '') + esc(row.title ?? row.taskTitle);
+  const detail = value => esc(value == null ? '—' : typeof value === 'string' ? value : JSON.stringify(value));
+  const incoming = [...additions.tasks, ...additions.focusSessions];
+  const canUpdate = localOnly > 0 || conflicts.length > 0;
+  const form = dialog(tr('Review merge', '核对合并内容'), `
+    <div class="recordSummary"><strong>${esc(file.name)}</strong>
+      <p>${tr('New tasks', '新增任务')} +${additions.tasks.length} · ${tr('New focus records', '新增专注记录')} +${additions.focusSessions.length}</p>
+      <p>${tr('Only here', '本机独有')} ${localOnly} · ${tr('Identical', '相同')} ${identical} · ${tr('Conflicts', '冲突')} ${conflicts.length}</p></div>
+    ${incoming.length ? `<details class="recordSummary"><summary>${tr('Show additions', '查看新增记录')}</summary>
+      ${incoming.map(row => `<p>${label(row)} ${esc(row.startedAt ?? '')}</p>`).join('')}</details>` : ''}
+    <p>${tr('Only a Trash marker carries a deletion. Permanently removed records may return from another copy. Budgets and sample data stay separate.', '仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。预算和示例数据各自保留。')}</p>
+    ${conflicts.map(({key, here, incoming, differences, field}) => `
+      <div class="recordSummary">
+        <strong>${field === 'tasks' ? tr('Task', '任务') : tr('Focus record', '专注记录')} · ${esc(here.id.slice(0, 8))}</strong>
+        <div class="pair"><p>${local} · ${label(here)}</p><p>${remote} · ${label(incoming)}</p></div>
+        <details><summary>${tr('Changed fields', '变更字段')} · ${esc(differences.join(', '))}</summary>
+        ${differences.map(name => `<p><b>${esc(name)}</b><br>${local} · ${detail(here[name])}<br>${remote} · ${detail(incoming[name])}</p>`).join('')}</details>
+        <label>${tr('Keep', '保留')}<select name="${key}" required>
+          <option value="">${tr('Choose a version', '选择版本')}</option>
+          <option value="local">${local}</option><option value="file">${remote}</option>
+        </select></label>
+      </div>`).join('')}
+    ${canUpdate ? `<label class="inline"><input type="checkbox" name="share">${handle
+        ? tr('Also update this shared file if needed. Save the original in Settings.', '如有本机变更，一并更新共享文件。原文件保存在设置中。')
+        : tr('Download the merged JSON for the other device', '下载合并后的 JSON，用于另一端')}</label>` : ''}
+    <p>${ui('The current workspace, including samples, will become your only recovery point in this browser.')}</p>`,
+    tr('Merge', '合并'), async data => {
+      const share = data.has('share');
+      let committed = false;
+      try {
+        const result = resolveFileMerge(state, preview, data, Boolean(handle && share));
+        if (result.updateFile && await handle.requestPermission({mode:'readwrite'}) !== 'granted') {
+          error(tr('Write access denied. Clear the update option to merge locally.', '未获得写入权限。取消更新共享文件即可仅在本机合并。'));
+          return false;
+        }
+        if (handle) await verifySharedFile(handle, source);
+        else if (await readSharedFile(file) !== source) throw new Error('The shared file changed. Select it again and review the latest contents.');
+        if (revision !== saved || (saved !== null && localStorage.getItem(storageKey) !== saved)) {
+          throw new Error('The workspace changed. Review the shared file again.');
+        }
+        if (result.changed || result.updateFile) {
+          if (!await change((deck, copy) => { Object.assign(copy, result.replacement); }, 'merge')) return false;
+          committed = true;
+          clearRecordUndo();
+          navigate('today');
+        }
+        if (result.updateFile) {
+          const committedRevision = saved;
+          await updateSharedFile(handle, source, result.output,
+            () => committedRevision === saved && localStorage.getItem(storageKey) === committedRevision);
+        } else if (!handle && share) download('TaskDeck-merged.json', result.output, 'application/json');
+        toast(result.updateFile ? tr('Merged and updated the shared file.', '已合并并更新共享文件。') :
+          result.changed ? tr('Merged. Restore the previous workspace in Settings.', '已合并。可在设置中恢复原工作区。') :
+          tr('No changes on this device.', '本机内容无变化。'));
+        return true;
+      } catch (e) {
+        if (committed) {
+          dialog(tr('Check the shared file', '请检查共享文件'),
+            `<p>${tr('Local data was saved. The shared file update could not be confirmed. Its previous contents are in Settings. Review again before retrying.', '本机数据已保存，无法确认共享文件是否更新。可在设置中下载原文件，重试前请重新核对。')}</p>`);
+        } else if (e.taskTitle) {
+          $('#formError').textContent = ui(e.message) + ' ' + e.taskTitle;
+        } else error(e.name === 'Error' ? e.message : tr('Could not access this file. Select it again.', '无法访问文件，请重新选择。'));
+        return false;
+      }
+    });
+  form.querySelector('footer [data-action=close]').focus();
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct TaskDeckArchive: Codable {
@@ -31,6 +32,7 @@ enum TaskDeckImport {
 }
 
 enum TaskDeckImportError: LocalizedError {
+    case unsupportedSchema
     case destinationTimer
     case invalidTimerTask
     case stalePreview
@@ -38,6 +40,8 @@ enum TaskDeckImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .unsupportedSchema:
+            return "Unsupported TaskDeck archive. Update TaskDeck before importing."
         case .destinationTimer:
             return "Finish the running or paused timer before importing or restoring a workspace."
         case .invalidTimerTask:
@@ -65,6 +69,15 @@ struct TaskDeckImportPreview {
     let after: TaskDeckImportState
     let isLegacy: Bool
     let focusGoalSeconds: Int?
+    private(set) var isMerge = false
+
+    fileprivate init(merging before: TaskDeckImportState, tasks: [TaskItem], sessions: [FocusSession]) {
+        self.before = before
+        after = TaskDeckImportState(tasks: tasks, sessions: sessions, active: nil)
+        isLegacy = false
+        isMerge = true
+        focusGoalSeconds = nil
+    }
 
     init(data: Data, before: TaskDeckImportState) throws {
         self.before = before
@@ -97,6 +110,7 @@ extension ActiveFocus {
 }
 
 enum TaskDeckArchiveCodec {
+    static let supportedSchemas = 1...5
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
         guard archive.tasks.allSatisfy(\.hasValidSchedule) else {
             throw TaskDatabaseError(operation: "Export JSON", message: "Invalid plan, reminder, deadline or repetition")
@@ -110,6 +124,7 @@ enum TaskDeckArchiveCodec {
         }
 
         if let archive = try? decoder.decode(TaskDeckArchive.self, from: data) {
+            guard supportedSchemas.contains(archive.schemaVersion) else { throw TaskDeckImportError.unsupportedSchema }
             try validate(tasks: archive.tasks, sessions: archive.focusSessions)
             try validateTimer(archive.activeFocus)
             if let goal = archive.focusGoalSeconds,
@@ -181,5 +196,250 @@ enum TaskDeckArchiveCodec {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+}
+
+// Manual sharing uses ordinary portable backups. Never treat absence as deletion:
+// only a task carrying deletedAt can move an existing item into Trash, by choice.
+enum TaskDeckMergeError: LocalizedError {
+    case unstable, timer, unresolved, changed, duplicateSteps, overlap, cannotWrite
+    case splitSeries(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unstable: return "Use an exported TaskDeck backup with stable task and step IDs and creation dates."
+        case .timer: return "Finish running or paused timers on both devices before sharing."
+        case .unresolved: return "Choose a version of every conflicting record."
+        case .changed: return "The shared file changed. Select it again and review the latest contents."
+        case .splitSeries(let title):
+            return "Two open copies of a repeating task would remain. Keep the linked series or move the duplicate to Trash before merging. \(title)"
+        case .duplicateSteps: return "The resulting tasks contain duplicate step IDs. Check both copies."
+        case .overlap: return "Two devices recorded overlapping time. Correct the records before merging."
+        case .cannotWrite: return "The shared file could not be safely updated. Export a new JSON file instead."
+        }
+    }
+}
+
+private extension TaskDeckArchiveCodec {
+    // SQLite retains fractions of a second. Compare at archive precision without
+    // rewriting unchanged native records or discarding their original timestamps.
+    static func mergeData<T: Encodable>(_ value: T) throws -> Data {
+        try encoder.encode(value)
+    }
+}
+
+struct TaskDeckFileMerge {
+    enum Choice: Hashable { case local, file }
+    struct Conflict: Identifiable {
+        let id: String
+        let isTask: Bool
+        let localTitle: String
+        let fileTitle: String
+        let localDeleted: Bool
+        let fileDeleted: Bool
+        let differences: [Difference]
+    }
+    struct Difference {
+        let field: String
+        let local: String
+        let file: String
+    }
+
+    let preview: TaskDeckImportPreview
+    let conflicts: [Conflict]
+    let newTasks: [TaskItem]
+    let newSessions: [FocusSession]
+    let localOnly: Int
+    let identical: Int
+    private let fileBudget: Int?
+
+    init(data: Data, preview: TaskDeckImportPreview) throws {
+        guard preview.before.active == nil, preview.after.active == nil else { throw TaskDeckMergeError.timer }
+        // The old import path intentionally invents missing identifiers. Merging
+        // such a list more than once would create duplicates instead of a union.
+        struct Header: Decodable {
+            struct Task: Decodable { let id: UUID; let createdAt: String }
+            let schemaVersion: Int
+            let tasks: [Task]
+            let budgetMinutes: Int?
+        }
+        guard !preview.isLegacy, let header = try? JSONDecoder().decode(Header.self, from: data),
+              TaskDeckArchiveCodec.supportedSchemas.contains(header.schemaVersion), header.tasks.map(\.id) == preview.after.tasks.map(\.id),
+              (15...1440).contains(header.budgetMinutes ?? 480) else { throw TaskDeckMergeError.unstable }
+        self.preview = preview
+        fileBudget = header.budgetMinutes
+        var changes: [Conflict] = []
+        var matches = 0
+        var retained = 0
+        func compare<Record: Identifiable & Encodable>(
+            _ local: [Record], _ file: [Record], tasks: Bool, title: (Record) -> String, deleted: (Record) -> Bool
+        ) throws -> [Record] where Record.ID == UUID {
+            let byID = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0) })
+            var added: [Record] = []
+            for incoming in file {
+                guard let here = byID[incoming.id] else { added.append(incoming); continue }
+                let first = try TaskDeckArchiveCodec.mergeData(here)
+                let second = try TaskDeckArchiveCodec.mergeData(incoming)
+                guard first != second else { matches += 1; continue }
+                let left = try JSONSerialization.jsonObject(with: first) as? [String: Any] ?? [:]
+                let right = try JSONSerialization.jsonObject(with: second) as? [String: Any] ?? [:]
+                func format(_ value: Any?) throws -> String {
+                    guard let value else { return "—" }
+                    if let value = value as? String { return value }
+                    let raw = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed])
+                    return String(decoding: raw, as: UTF8.self)
+                }
+                let differences = try Set(left.keys).union(right.keys).sorted().compactMap { field -> Difference? in
+                    let a = try format(left[field])
+                    let b = try format(right[field])
+                    return a == b ? nil : Difference(field: field, local: a, file: b)
+                }
+                changes.append(Conflict(
+                    id: Self.key(tasks, incoming.id), isTask: tasks, localTitle: title(here), fileTitle: title(incoming),
+                    localDeleted: deleted(here), fileDeleted: deleted(incoming), differences: differences
+                ))
+            }
+            retained += local.count - (file.count - added.count)
+            return added
+        }
+        newTasks = try compare(preview.before.tasks, preview.after.tasks, tasks: true, title: { $0.title }, deleted: { $0.isDeleted })
+        newSessions = try compare(preview.before.sessions, preview.after.sessions, tasks: false, title: { $0.taskTitle }, deleted: { _ in false })
+        conflicts = changes
+        localOnly = retained
+        identical = matches
+    }
+
+    private static func key(_ task: Bool, _ id: UUID) -> String {
+        (task ? "task-" : "session-") + id.uuidString
+    }
+
+    func resolve(_ choices: [String: Choice]) throws -> TaskDeckImportPreview {
+        guard conflicts.allSatisfy({ choices[$0.id] != nil }) else { throw TaskDeckMergeError.unresolved }
+        func union<Record: Identifiable>(
+            _ local: [Record], _ incoming: [Record], _ additions: [Record], tasks: Bool
+        ) -> [Record] where Record.ID == UUID {
+            let selected = Dictionary(uniqueKeysWithValues: incoming.compactMap { record in
+                choices[Self.key(tasks, record.id)] == .file ? (record.id, record) : nil
+            })
+            return local.map { selected[$0.id] ?? $0 } + additions
+        }
+        let tasks = union(preview.before.tasks, preview.after.tasks, newTasks, tasks: true)
+        try checkSeries(tasks)
+        let steps = tasks.flatMap { $0.subtasks.map(\.id) }
+        guard Set(steps).count == steps.count else { throw TaskDeckMergeError.duplicateSteps }
+        let sessions = union(preview.before.sessions, preview.after.sessions, newSessions, tasks: false)
+        try checkIntervals(sessions)
+        let result = TaskDeckImportPreview(merging: preview.before, tasks: tasks, sessions: sessions)
+        // Validate the complete union, including the 50 MB limit, before committing.
+        _ = try TaskDeckArchiveCodec.decode(sharedData(result))
+        return result
+    }
+
+    // Independent completions of the same occurrence create different UUIDs.
+    // A record choice alone must not silently leave two live repeat chains.
+    private func checkSeries(_ merged: [TaskItem]) throws {
+        let local = Dictionary(uniqueKeysWithValues: preview.before.tasks.map { ($0.id, $0) })
+        let result = Dictionary(uniqueKeysWithValues: merged.map { ($0.id, $0) })
+        func openTask(_ id: UUID?) -> UUID? {
+            var next = id
+            var visited = Set<UUID>()
+            while let key = next, visited.insert(key).inserted, let item = result[key] {
+                if !item.isCompleted && !item.isDeleted { return key }
+                next = item.generatedNextTaskID
+            }
+            return nil
+        }
+        for incoming in preview.after.tasks {
+            guard let here = local[incoming.id], let parent = result[incoming.id],
+                  here.generatedNextTaskID != incoming.generatedNextTaskID else { continue }
+            let retained = parent.generatedNextTaskID
+            let other = retained == here.generatedNextTaskID ? incoming.generatedNextTaskID : here.generatedNextTaskID
+            guard let extra = openTask(other) else { continue }
+            if let current = openTask(retained), current != extra {
+                throw TaskDeckMergeError.splitSeries(parent.title)
+            }
+            if retained == nil && !parent.isDeleted && !parent.isCompleted && parent.recurrence != .none {
+                throw TaskDeckMergeError.splitSeries(parent.title)
+            }
+        }
+    }
+
+    // Accept intervals already present together in either archive. Reject a new
+    // overlap across devices, at the whole-second precision of portable backups.
+    private func checkIntervals(_ merged: [FocusSession]) throws {
+        func interval(_ row: FocusSession) -> DateInterval {
+            let start = Date(timeIntervalSince1970: floor(row.startedAt.timeIntervalSince1970))
+            let end = Date(timeIntervalSince1970: floor(row.endedAt.timeIntervalSince1970))
+            return DateInterval(start: start, end: end)
+        }
+        let local = Dictionary(uniqueKeysWithValues: preview.before.sessions.map { ($0.id, interval($0)) })
+        let file = Dictionary(uniqueKeysWithValues: preview.after.sessions.map { ($0.id, interval($0)) })
+        var ends = [Date.distantPast, Date.distantPast]
+        for row in merged.sorted(by: { $0.startedAt < $1.startedAt }) {
+            let range = interval(row)
+            guard range.duration > 0, local[row.id] != range || file[row.id] != range else { continue }
+            let side = local[row.id] == range ? 0 : 1
+            guard range.start >= ends[1 - side] else { throw TaskDeckMergeError.overlap }
+            ends[side] = max(ends[side], range.end)
+        }
+    }
+
+    func sharedData(_ result: TaskDeckImportPreview) throws -> Data {
+        let archive = TaskDeckArchive(tasks: result.after.tasks, focusSessions: result.after.sessions, activeFocus: nil)
+        let data = try TaskDeckArchiveCodec.encode(archive)
+        // The portable web preference belongs to the source, never to this Mac.
+        guard let fileBudget, var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
+        json["budgetMinutes"] = fileBudget
+        return try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+}
+
+// Access is scoped to a single user selection. A changed, missing or redirected
+// file never becomes a new destination. Coordinate with document providers too.
+enum TaskDeckSharedFile {
+    static func read(_ url: URL) throws -> Data {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.intValue <= 50 * 1024 * 1024 else {
+            throw TaskDeckMergeError.unstable
+        }
+        return try Data(contentsOf: url)
+    }
+
+    static func check(_ url: URL, expected: Data) throws {
+        guard try read(url) == expected else { throw TaskDeckMergeError.changed }
+    }
+
+    static func update(_ url: URL, expected: Data, data: Data) throws {
+        // Local files can be locked directly. Cloud document providers also
+        // need the system coordinator to arbitrate their replace operations.
+        guard try url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem == true else {
+            return try commit(url, expected: expected, data: data)
+        }
+        let coordinator = NSFileCoordinator()
+        var coordination: NSError?
+        var outcome: Result<Void, Error>?
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordination) { target in
+            outcome = Result {
+                guard target.standardizedFileURL == url.standardizedFileURL else { throw TaskDeckMergeError.changed }
+                try commit(target, expected: expected, data: data)
+            }
+        }
+        if let coordination { throw coordination }
+        guard let outcome else { throw TaskDeckMergeError.cannotWrite }
+        try outcome.get()
+    }
+
+    private static func commit(_ target: URL, expected: Data, data: Data) throws {
+        let fd = open(target.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw TaskDeckMergeError.cannotWrite }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw TaskDeckMergeError.cannotWrite }
+        try check(target, expected: expected)
+        let backup = target.deletingLastPathComponent()
+            .appendingPathComponent("TaskDeck-before-merge-" + UUID().uuidString + ".json")
+        try expected.write(to: backup, options: .withoutOverwriting)
+        try check(target, expected: expected)
+        try data.write(to: target, options: .atomic)
     }
 }

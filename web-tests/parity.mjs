@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { effectiveReminderAt, parseDeck, previewWorkspaceImport, saveTask, serializeDeck } from '../web/model.mjs';
+import { execFileSync } from 'node:child_process';
+import { previewFileMerge, resolveFileMerge, effectiveReminderAt, parseDeck, previewWorkspaceImport, saveTask, serializeDeck } from '../web/model.mjs';
 
 const [, , state, directory] = process.argv;
 const source = readFileSync(join(directory, 'native.json'), 'utf8');
@@ -66,3 +67,34 @@ deck.budgetMinutes = 330;
 const edited = serializeDeck(deck);
 assert.deepEqual(parseDeck(edited), deck);
 writeFileSync(join(directory, 'edited.json'), edited);
+
+// Pass a real Swift archive through browser edits, a native SQLite merge and
+// shared-file rewrite, then merge again on the web without duplicating rows.
+const transfer = parseDeck(source);
+transfer.activeFocus = null;
+delete transfer.focusGoalSeconds;
+transfer.budgetMinutes = 390;
+transfer.tasks[1].deletedAt = JSON.parse(source).exportedAt;
+transfer.focusSessions[0].note = 'Checked on web';
+const firstBlock = '2027-02-28T09:00:00Z';
+const fromWeb = saveTask(transfer, {title:'Web only',estimatedMinutes:30,
+  recurrence:'monthly',recurrenceAnchorDay:31,dueAt:firstBlock,scheduleLocked:true,
+  plannedBlocks:[{startAt:firstBlock,minutes:15},{startAt:'2027-02-28T11:00:00Z',minutes:15}]},now);
+transfer.focusSessions.push({...transfer.focusSessions[1], id: crypto.randomUUID(), taskID: fromWeb.id,
+  taskTitle: fromWeb.title, note:'Web zero'});
+const response = execFileSync(join(directory, 'archive-check'), ['merge', directory], {
+  encoding: 'utf8', input: serializeDeck(transfer)
+});
+assert.equal(parseDeck(response).budgetMinutes, 390);
+assert.deepEqual(parseDeck(response).tasks.find(t => t.id === fromWeb.id),fromWeb);
+const withoutAnchor = structuredClone(transfer);
+delete withoutAnchor.tasks.find(t => t.id === fromWeb.id).recurrenceAnchorDay;
+assert.equal(previewFileMerge({deck:withoutAnchor,samples:[]},response).conflicts.length,1);
+const local = {deck: transfer, samples: []};
+const incoming = previewFileMerge(local, response);
+assert.equal(incoming.conflicts.length, 0);
+assert.deepEqual(incoming.additions.tasks.map(item => item.title), ['Mac only']);
+const merged = resolveFileMerge(local, incoming, new Map());
+assert.equal(merged.replacement.deck.focusSessions.length, 3);
+assert.deepEqual(merged.replacement.deck.tasks.filter(item => item.deletedAt).map(item => item.id), [inbox.id]);
+assert.equal(previewFileMerge(merged.replacement, response).identical, 7);

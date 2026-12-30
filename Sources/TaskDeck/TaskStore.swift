@@ -914,6 +914,7 @@ final class TaskStore: ObservableObject {
             throw TaskDatabaseError(operation: "Import JSON", message: "Database is unavailable")
         }
         try database.applyImport(preview)
+        if preview.isMerge && preview.before == preview.after { return }
         focusStore.clearRecordUndo()
         lastSchedule = nil
         lastDeletedTask = nil

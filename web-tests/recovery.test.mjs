@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  previewFileMerge, resolveFileMerge, readSharedFile, updateSharedFile, differingMergeFields, toggleTask, trashTask,
   newDeck, saveTask, focusStart, focusPause, focusStop, serializeDeck,
   decodeWorkspace, encodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace,
   discardRecovery, workspaceUpdate, withStorageLock, saveWorkspace
@@ -184,4 +185,127 @@ test('IndexedDB fallback runs the critical section inside a readwrite transactio
     return request;
   }}};
   assert.equal(await withStorageLock(key, () => inside, assert.fail, platform), true);
+});
+
+function personalExample() {
+  const current = example('Personal');
+  current.samples = [];
+  focusStop(current.deck, at(10));
+  delete current.slotGoal;
+  return current;
+}
+
+test('file merge is explicit per conflict, preserves local-only records and keeps a reversible snapshot', () => {
+  const local = personalExample();
+  const file = structuredClone(local.deck);
+  file.budgetMinutes = 720;
+  file.tasks[0].deletedAt = '2026-04-12T12:25:00Z';
+  file.focusSessions[0].note = 'Remote version';
+  saveTask(file, {title:'Incoming'});
+  saveTask(local.deck, {title:'Only here'});
+  local.samples.push(saveTask(local.deck, {title:'Demo'}).id);
+  const source = serializeDeck(file);
+  const preview = previewFileMerge(local, source);
+  assert.equal(preview.localOnly, 1);
+  assert.deepEqual(preview.conflicts.map(row => row.differences), [['deletedAt'], ['note']]);
+  assert.throws(() => resolveFileMerge(local, preview, new Map()), /Choose a version/);
+  const choices = new Map(preview.conflicts.map(row => [row.key, row.field === 'tasks' ? 'file' : 'local']));
+  const merged = resolveFileMerge(local, preview, choices, true);
+  assert.equal(merged.updateFile, true);
+  assert.equal(merged.replacement.deck.budgetMinutes, 300);
+  assert.equal(merged.replacement.deck.tasks[0].deletedAt, file.tasks[0].deletedAt);
+  assert.equal(merged.replacement.deck.focusSessions[0].note, local.deck.focusSessions[0].note);
+  assert.equal(JSON.parse(merged.output).budgetMinutes, 720);
+  assert.doesNotMatch(merged.output, /Demo|Remote version|recovery/);
+  const persisted = decodeWorkspace(encodeWorkspace(merged.replacement));
+  assert.equal(persisted.recovery.originalFile, source);
+  assert.deepEqual(previewWorkspaceRestore(persisted).deck, local.deck);
+  const again = resolveFileMerge(persisted, previewFileMerge(persisted, merged.output), new Map(), true);
+  assert.equal(again.changed, false);
+  assert.equal(again.updateFile, false);
+  assert.deepEqual(again.replacement.recovery, persisted.recovery);
+  saveTask(local.deck, {title:'Another edit'});
+  assert.throws(() => resolveFileMerge(local, preview, choices), /workspace changed/);
+});
+
+test('file merge refuses timers, unstable IDs, demo collisions, duplicate steps and new history overlaps', () => {
+  const current = personalExample(), active = example('Active');
+  assert.throws(() => previewFileMerge(current, serializeDeck(active.deck)), /timers/);
+  assert.throws(() => previewFileMerge(active, serializeDeck(current.deck)), /timers/);
+  assert.throws(() => previewFileMerge(current, '[]'), /stable/);
+  const file = structuredClone(current.deck);
+  current.samples.push(file.tasks[0].id);
+  assert.throws(() => previewFileMerge(current, serializeDeck(file)), /sample data/);
+  current.samples = [];
+  const unstable = JSON.parse(serializeDeck(file));
+  delete unstable.tasks[0].id;
+  assert.throws(() => previewFileMerge(current, JSON.stringify(unstable)), /stable/);
+  file.focusSessions[0].id = crypto.randomUUID();
+  const overlap = previewFileMerge(current, serializeDeck(file));
+  assert.throws(() => resolveFileMerge(current, overlap, new Map()), /overlapping/);
+  file.focusSessions = [];
+  const step = {id:crypto.randomUUID(), title:'Child'};
+  saveTask(file, {title:'Second', subtasks:[step]});
+  saveTask(current.deck, {title:'Local', subtasks:[step]});
+  const duplicate = previewFileMerge(current, serializeDeck(file));
+  assert.throws(() => resolveFileMerge(current, duplicate, new Map()), /Duplicate/);
+});
+
+test('shared file writer aborts if another writer or workspace changes while staging', async () => {
+  let file = 'old', staged, aborts = 0, drift = true;
+  const handle = {
+    getFile: () => new Blob([file]),
+    createWritable: ({mode}) => {
+      assert.equal(mode, 'exclusive');
+      return {
+        write: value => { staged = value; if (drift) file = 'outside'; },
+        close: () => { file = staged; }, abort: () => { aborts++; }
+      };
+    }
+  };
+  await assert.rejects(() => updateSharedFile(handle, 'old', 'new', () => true), /shared file changed/);
+  assert.equal(file, 'outside');
+  drift = false;
+  await assert.rejects(() => updateSharedFile(handle, 'outside', 'new', () => false), /workspace changed/);
+  assert.equal(aborts, 2);
+  assert.equal(file, 'outside');
+  await updateSharedFile(handle, 'outside', 'new', () => true);
+  assert.equal(file, 'new');
+  await assert.rejects(() => readSharedFile({size:50*1024*1024+1}), /50 MB/);
+  await assert.rejects(() => readSharedFile(new Blob([new Uint8Array([255])])), TypeError);
+});
+
+
+test('file-only optional fields are conflicts in either comparison direction', () => {
+  const local = {title:'Monthly',dueAt:'2026-02-28T09:00:00Z'};
+  const file = {...local,recurrenceAnchorDay:31};
+  assert.deepEqual(differingMergeFields(local,file),['recurrenceAnchorDay']);
+  assert.deepEqual(differingMergeFields(file,local),['recurrenceAnchorDay']);
+  assert.deepEqual(differingMergeFields(file,{...file}),[]);
+  assert.deepEqual(differingMergeFields(local,{...local,scheduleLocked:true,plannedBlocks:[{startAt:local.dueAt,minutes:10}]}),
+    ['scheduleLocked','plannedBlocks']);
+});
+
+test('two independent completions cannot create duplicate repeat chains',()=>{
+  const local = personalExample();
+  const task = saveTask(local.deck,{title:'Recurring',dueAt:at(30),recurrence:'daily'},at(12));
+  const file = structuredClone(local.deck);
+  const remote = toggleTask(file,task.id,at(30)).generatedNextTaskID;
+  function resolve(choice) {
+    const preview = previewFileMerge(local,serializeDeck(file));
+    assert.equal(preview.conflicts.length,1);
+    return resolveFileMerge(local,preview,new Map([[preview.conflicts[0].key,choice]]),true);
+  }
+  assert.throws(()=>resolve('local'),/repeating task/);
+  assert.equal(resolve('file').replacement.deck.tasks.find(item=>item.id===task.id).generatedNextTaskID,remote);
+  const here = toggleTask(local.deck,task.id,at(30)).generatedNextTaskID;
+  assert.notEqual(here,remote);
+  for (const side of ['local','file']) assert.throws(()=>resolve(side),/repeating task/);
+  const next = toggleTask(file,remote,at(31)).generatedNextTaskID;
+  assert.throws(()=>resolve('local'),/repeating task/);
+  trashTask(file,next,at(32));
+  const merged = resolve('local');
+  assert.equal(merged.replacement.deck.tasks.filter(item=>item.recurrence==='daily'&&!item.deletedAt&&!item.completedAt).length,1);
+  assert.ok(merged.replacement.deck.tasks.find(item=>item.id===next).deletedAt);
+  assert.equal(previewFileMerge(merged.replacement,merged.output).conflicts.length,0);
 });

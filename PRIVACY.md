@@ -6,6 +6,10 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+专注栏的固定偏好保存在本机。自动收起根据指针位置与交互状态判断，不使用摄像头或视线追踪。
+
+合并由用户手动选择文件触发。JSON 为明文，可包含任务、备注、已删除任务和专注记录。共享目录由你选择的文件服务管理，TaskDeck 不运行后台同步。Mac 回写前保留旧文件，Web 保留本地恢复点，直接回写时一并保存原文件内容。
+
 周目标只留在当前工作区，汇总数据从本地记录计算，不上传统计信息。
 
 Mac 仅在点击授权后通过 EventKit 读取所选日历的忙时。macOS 14 及以上读取需要“完全访问”，TaskDeck 不写入系统日历。Web 在当前页面内解析 .ics，只保留忙时，刷新即清空。导出的 .ics 含计划时间，任务标题为可选。
@@ -24,9 +28,9 @@ Mac 仅在点击授权后通过 EventKit 读取所选日历的忙时。macOS 14 
 
 智能排期的工作时段仅保存在当前设备或浏览器中。撤销记录仅保留在内存里。
 
-网页在同一站点存储中保留一份导入或恢复前的工作区副本，可能包含已替换的任务、备注和专注记录。恢复副本不写入导出的 JSON。浏览器可使用本地锁协调多个标签页，协调机制不向服务器传输数据。空档专注目标只保存在本机。
+网页在同一站点存储中保留一份导入或恢复前的工作区副本，可能包含已替换的任务、备注和专注记录。恢复副本不写入导出的 JSON。浏览器可使用本地锁协调多个标签页，协调机制不向服务器传输数据。完整备份包含当前空档专注目标。
 
-Mac 和网页版的 Planner 仅用本地任务计算时间块和冲突。两端都不读取系统日历，不需要日历权限。
+默认仅根据本地任务计算时间块和冲突。你可以主动选择日历或导入忙时，忙时不随任务备份导出。
 
 自定义提醒时间随任务一起备份。网页在当前标签页的会话存储中暂存待提醒任务的编号和时间，用于恢复未读提醒。提醒仅在网页内显示，无需开启浏览器推送。Mac 系统通知可能显示任务标题和方向，预览可在系统设置中管理。
 
@@ -74,6 +78,10 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 
 ### Browser trial
 
+The focus bar pin preference stays on-device. Auto-hide uses pointer and control activity without camera access or gaze tracking.
+
+Manual merge reads a user-selected plain-text JSON file that can include notes, trashed tasks and focus records. Your chosen folder provider handles any transfer. TaskDeck has no background sync. Mac keeps a separate copy before overwriting. Web keeps a recovery point including original file contents for direct write-back.
+
 Weekly picks are local to the workspace. Summaries are computed from saved records without uploading analytics.
 
 On Mac, calendar access is opt-in. macOS 14 and later require Full Access for reading. TaskDeck reads selected calendars without writing events. Web imports retain only busy intervals in page memory until reload. Exports include scheduled times and optionally task titles.
@@ -92,9 +100,9 @@ Language is a local browser preference, separate from backups. Command searches 
 
 Smart scheduling stores work hours locally. The last scheduling undo is held in memory only.
 
-The browser stores one pre-import or pre-restore workspace locally. It can include replaced tasks, notes and focus records. JSON exports exclude this recovery copy. Browser locks coordinate tabs locally without sending data to a server. A suggested focus goal is local to the device.
+The browser stores one pre-import or pre-restore workspace locally. It can include replaced tasks, notes and focus records. JSON exports exclude this recovery copy. Browser locks coordinate tabs locally without sending data to a server. Full exports can include the current focus target.
 
-Planner calculates time blocks and overlaps from local tasks on both Mac and Web. Neither client reads system calendars or requests calendar access.
+Planner uses only local tasks by default. Optional calendar availability is excluded from task backups.
 
 Task backups include custom reminder times. The tab keeps task identifiers and timestamps in session storage for upcoming and undismissed reminders. Web reminders stay inside the page without push permission. Mac notifications may show task names and directions. Manage previews in System Settings.
 

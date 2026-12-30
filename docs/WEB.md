@@ -1,6 +1,12 @@
 # TaskDeck Web
 
-TaskDeck Web 3.9.0 (Build 40) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.10.0 (Build 41) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.10.0 · File merge and focus bar controls
+
+Use the pin on the focus bar to keep it expanded. When unpinned, it tucks into a small handle at the top after the pointer leaves for 1.2 seconds. Hover or click to reveal it. The handle hides the task title and the timer continues. Mac also supports Hidden in Focus settings. The web bar stays within the page.
+
+Choose a TaskDeck JSON file in Settings. Review additions and choose a version of each conflict before merging. On Mac you can choose a shared folder. On Web, download a merged copy or confirm write-back in a compatible browser. A backup precedes changes. Finish timers on both devices first. Keep Trash entries until merging. Permanently deleted items may return from another copy.
 
 ### 3.9.0 · Weekly goals and review
 
@@ -38,13 +44,21 @@ Open Commands with ⌘K on Mac or Ctrl+K on the web. Search in Chinese or Englis
 
 ### 3.2.0 · Smart scheduling
 
-Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Each task needs its full estimate in a free slot starting on a local quarter hour. Active and paused tasks stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
+Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Plans start on a local quarter hour. Choose full or remaining time, and enable splitting to use multiple openings. Locked tasks and active or paused timers stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
 
 ### 3.1.1 · Safer imports and scheduling
 
 Review the before and after counts before replacing data. Legacy lists replace tasks only and preserve focus history and budget. Finish any running or paused timer at the destination before importing or restoring. A full backup can still bring a timer from another device. Mac backs up locally. Web keeps one recovery point in Settings, serializes writes across supported tabs and rejects stale saves. If storage is full, replacement fails without overwriting the old workspace.
 
 Starting a time suggestion uses the remaining time as the session goal without editing the estimate. Budget moves warn about conflicts and late plans before saving.
+
+## Transfer between devices
+
+1. Finish running and paused timers. Export both workspaces separately and keep those original copies.
+2. In Settings choose **Merge a local copy** for a saved TaskDeck JSON. Use **Open a shared JSON file** if the browser supports writing files. On Mac you may select a shared folder.
+3. Check the incoming counts and choose a side for every conflict. New overlapping focus sessions and competing open successors of one repeating task must be reviewed on the original devices first. Keep one open successor and move its duplicate to Trash before retrying.
+4. Confirm merge. To update the other device, explicitly choose write-back or download the combined file and merge it there. If a file changes, reopen it and review again. A local merge can succeed even if file write-back fails.
+5. To recover, use the previous workspace in browser Settings or the Mac database backup from before the merge. A later import or merge can replace the browser recovery point. Keep independent copies.
 
 ## Try it locally
 
@@ -69,8 +83,8 @@ Open **Planner** above the task list. Pick **Day** or **Week**, use the arrows o
 
 - Drag the starting block to preview a move in 15-minute steps. On touch screens use the handle where available. For short or crowded blocks, select the task in **On the plan**. You can enter a date and time without dragging. Choose an **Inbox** task to schedule it directly.
 - Review the proposed start, finish and overlapping tasks. **Move anyway** accepts the listed overlaps. Adjacent tasks are allowed. If another tab has changed the workspace, reload and review the latest plan first. Cancel leaves the task unchanged.
-- The current estimate sets the block length. A task that spans midnight appears on each day but counts once in the weekly list. Its full budget stays on the start date. A move keeps the deadline, custom reminder, active timer and focus history. Plan-time reminders follow the new start.
-- Dates and times are local. A clock change can shorten or extend a day. Invalid local times are rejected and repeated minutes use the first occurrence for new placements. Enter meetings as tasks to include them. Planner has no access to external calendars.
+- A split task can have several blocks. A block spanning midnight appears on both days. The budget counts each block on its start date. A move keeps the deadline, custom reminder, active timer and focus history. Plan-time reminders follow the new start.
+- Dates and times are local. A clock change can shorten or extend a day. Invalid local times are rejected and repeated minutes use the first occurrence for new placements. Select Calendar to import local busy times for smart scheduling.
 
 Mac uses the **Planner** toolbar button or `⇧⌘L`. The Mac preview appears beside the timeline. Web uses a separate confirmation form. Both use the existing backup format.
 
@@ -112,7 +126,7 @@ Try `Draft @tomorrow/14:30 30m #Design !1`. Separate details with spaces and che
 | Direction | `#Design`, `#Work-2` | Start with a letter. Use the full editor for names containing spaces. |
 | Priority | `!1`, `!2`, `!3` | Urgent, important and normal respectively. |
 
-Repeated fields, impossible dates, nonexistent local times and unrecognized tokens stay in the title. If the line consists entirely of tokens, it becomes a literal title. Without a schedule, Mac Quick Capture and Web Inbox create an unscheduled task. Web Tomorrow selects tomorrow. Other web quick entries default to today. Quick entry leaves reminders off.
+Repeated fields, impossible dates, nonexistent local times and unrecognized tokens stay in the title. If the line consists entirely of tokens, it becomes a literal title. Without a schedule, Mac Quick Capture and Web Inbox create an unscheduled task. Web Tomorrow selects tomorrow. Other web quick entries default to today. Reminders are off unless the preview shows a recognized reminder.
 
 The optional Mac shortcut `Control-Option-Command-N` works while the app is running. If the shortcut is taken, use the menu bar. Web shortcuts work only with the page focused.
 

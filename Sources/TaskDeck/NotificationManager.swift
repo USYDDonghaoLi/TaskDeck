@@ -178,6 +178,60 @@ struct PomodoroBreak: Identifiable, Equatable, Sendable {
     }
 }
 
+@MainActor
+final class FocusHUDPresentationState: ObservableObject {
+    @Published private(set) var isExpanded = true
+    var isInteracting: () -> Bool = { false }
+    private var mode: FocusHUDVisibilityMode = .always
+    private var pending: DispatchWorkItem?
+    private let delay: TimeInterval
+
+    init(delay: TimeInterval = 1.2) { self.delay = delay }
+
+    func apply(mode: FocusHUDVisibilityMode) {
+        self.mode = mode
+        pending?.cancel()
+        pending = nil
+        isExpanded = mode != .hidden
+        if mode == .onHover { scheduleCollapse() }
+    }
+
+    func revealTemporarily() {
+        guard mode == .onHover else { return }
+        pending?.cancel()
+        isExpanded = true
+        scheduleCollapse()
+    }
+
+    func hoverChanged(_ inside: Bool) {
+        guard mode == .onHover else { return }
+        pending?.cancel()
+        pending = nil
+        if inside { isExpanded = true }
+        else if isExpanded { scheduleCollapse() }
+    }
+
+    // Recheck the actual panel and its open menus when the delay expires.
+    // Moving the mouse to a task switcher must not close it under the user.
+    func collapseIfIdle() {
+        guard mode == .onHover, isExpanded else { return }
+        if isInteracting() {
+            scheduleCollapse()
+        } else {
+            pending?.cancel()
+            pending = nil
+            isExpanded = false
+        }
+    }
+
+    private func scheduleCollapse() {
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.collapseIfIdle() }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+}
+
 enum FocusHUDVisibilityMode: String, CaseIterable, Identifiable, Sendable {
     case always
     case onHover
@@ -187,7 +241,7 @@ enum FocusHUDVisibilityMode: String, CaseIterable, Identifiable, Sendable {
 
     var symbol: String {
         switch self {
-        case .always: return "rectangle.fill.on.rectangle.fill"
+        case .always: return "pin.fill"
         case .onHover: return "rectangle.compress.vertical"
         case .hidden: return "eye.slash.fill"
         }
@@ -196,9 +250,9 @@ enum FocusHUDVisibilityMode: String, CaseIterable, Identifiable, Sendable {
     func title(in language: AppLanguage) -> String {
         switch self {
         case .always:
-            return language == .simplifiedChinese ? "始终显示" : "Always Show"
+            return language == .simplifiedChinese ? "固定展开" : "Pinned"
         case .onHover:
-            return language == .simplifiedChinese ? "划过时显示" : "Show on Hover"
+            return language == .simplifiedChinese ? "自动收起" : "Auto-hide"
         case .hidden:
             return language == .simplifiedChinese ? "不显示" : "Hidden"
         }
@@ -210,8 +264,8 @@ enum FocusHUDVisibilityMode: String, CaseIterable, Identifiable, Sendable {
             return language == .simplifiedChinese ? "专注期间保持展开" : "Stay expanded while focusing"
         case .onHover:
             return language == .simplifiedChinese
-                ? "收在屏幕顶部，鼠标划过后展开"
-                : "Tuck into the top edge and expand on hover"
+                ? "移开 1.2 秒后收至顶部，划过或点击展开"
+                : "Hide after 1.2s. Hover or click to reveal."
         case .hidden:
             return language == .simplifiedChinese ? "继续计时但隐藏悬浮窗" : "Keep timing without the HUD"
         }

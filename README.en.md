@@ -10,6 +10,12 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.10.0 updates
+
+Use the pin on the focus bar to keep it expanded. When unpinned, it tucks into a small handle at the top after the pointer leaves for 1.2 seconds. Hover or click to reveal it. The handle hides the task title and the timer continues. Mac also supports Hidden in Focus settings. The web bar stays within the page.
+
+Choose a TaskDeck JSON file in Settings. Review additions and choose a version of each conflict before merging. On Mac you can choose a shared folder. On Web, download a merged copy or confirm write-back in a compatible browser. A backup precedes changes. Finish timers on both devices first. Keep Trash entries until merging. Permanently deleted items may return from another copy.
+
 ## 3.9.0 updates
 
 Choose up to three weekly goals in Reports and carry unfinished ones forward. Review planned and tracked time by direction, focus by time of day, and four weeks of estimation error and late completions. Review open tasks without activity for 14 days. Weeks begin Monday. Trends compare completion with the current deadline or last planned day.
@@ -46,7 +52,7 @@ Open Commands with ⌘K on Mac or Ctrl+K on the web. Search in Chinese or Englis
 
 ## 3.2.0 updates
 
-Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Each task needs its full estimate in a free slot starting on a local quarter hour. Active and paused tasks stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
+Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Plans start on a local quarter hour. Choose full or remaining time, and enable splitting to use multiple openings. Locked tasks and active or paused timers stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
 
 ## 3.1.1 updates
 
@@ -58,7 +64,7 @@ Starting a time suggestion uses the remaining time as the session goal without e
 
 Both clients use a dark workspace with fine separators and monospaced timers. **Today** shows the completion count, planned time and remaining budget in one line. Click the summary for details. Start focus with the play button. The active row stays highlighted and shows a `+` when a countdown runs over.
 
-Upgrading reuses the local Mac database and the web workspace in the same browser at the same site. No reimport is needed. Data does not sync automatically. Pause the timer and back up both workspaces before moving data. Confirming an import replaces the destination workspace.
+Upgrading reuses the local Mac database and the web workspace in the same browser at the same site. No reimport is needed. Data does not sync automatically. Back up both workspaces before moving data. Finish timers before merging. Use Replace only to overwrite the destination.
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
@@ -68,7 +74,7 @@ Open **Planner** or press `⇧⌘L` on Mac. **Day** and **Week** show open tasks
 
 Drag a block on its starting day to snap to 15 minutes. Select a task to enter a precise time. Review the proposed interval and choose **Move anyway** to accept an overlap. Cancel to leave the original plan intact.
 
-Blocks use the current estimate and split at midnight. Daily budgets count the full estimate on the starting day. Moving a block preserves its deadline, custom reminder and active timer. Conflict checks cover tasks in TaskDeck, including meetings you enter manually. Neither client reads the system calendar.
+Each block counts toward its own starting day, including when it spans midnight. Moving a block preserves its deadline, custom reminder and active timer. Smart scheduling can use calendars selected on Mac or busy times imported on Web.
 
 ## Set a reminder independently
 
@@ -267,6 +273,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.9.0 (Build 40).
+The current version is TaskDeck 3.10.0 (Build 41).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

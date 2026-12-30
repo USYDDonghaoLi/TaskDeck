@@ -32,6 +32,7 @@ env SDKROOT="$SDK_PATH" CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
     "$PROJECT_ROOT/Sources/TaskDeck/Planner.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/TaskStore.swift" \
     "$PROJECT_ROOT/Sources/TaskDeck/FocusStore.swift" \
+    "$PROJECT_ROOT/Sources/TaskDeck/NotificationManager.swift" \
     "$PROJECT_ROOT/scripts/logic_check.swift" \
     -o "$CHECK_BINARY"
 

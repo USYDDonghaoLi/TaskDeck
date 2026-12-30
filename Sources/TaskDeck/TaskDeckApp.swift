@@ -632,7 +632,7 @@ private extension View {
 @MainActor
 private final class FocusHUDController: ObservableObject {
     private let expandedSize = NSSize(width: 640, height: 82)
-    private let collapsedSize = NSSize(width: 240, height: 20)
+    private let collapsedSize = NSSize(width: 88, height: 14)
     private let store: TaskStore
     private let notifications: NotificationManager
     private let focus: FocusStore
@@ -654,6 +654,13 @@ private final class FocusHUDController: ObservableObject {
         self.focus = focus
         self.language = language
         self.experience = experience
+        presentation.isInteracting = { [weak self] in
+            guard let panel = self?.panel, panel.isVisible else { return false }
+            return panel.frame.contains(NSEvent.mouseLocation) || panel.attachedSheet != nil
+                || NSApp.windows.contains { window in
+                    window.isVisible && String(describing: type(of: window)).localizedCaseInsensitiveContains("popover")
+                }
+        }
         presentation.apply(mode: experience.hudVisibilityMode)
 
         focus.$active
@@ -696,6 +703,7 @@ private final class FocusHUDController: ObservableObject {
 
         let panel = panel ?? makePanel()
         self.panel = panel
+        if !panel.isVisible { presentation.revealTemporarily() }
         positionPanel(animated: animated && panel.isVisible)
         panel.orderFrontRegardless()
     }
@@ -709,6 +717,7 @@ private final class FocusHUDController: ObservableObject {
             defer: false
         )
         panel.level = .statusBar
+        panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.hidesOnDeactivate = false
         panel.isFloatingPanel = true
@@ -746,19 +755,20 @@ private final class FocusHUDController: ObservableObject {
     private func positionPanel(animated: Bool) {
         guard let panel, panel.isVisible || focus.active != nil else { return }
         let mouseLocation = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouseLocation, $0.frame, false) }
+        let screen = (panel.isVisible ? panel.screen : nil)
+            ?? NSScreen.screens.first { NSMouseInRect(mouseLocation, $0.frame, false) }
             ?? NSScreen.main
             ?? NSScreen.screens.first
         guard let visibleFrame = screen?.visibleFrame else { return }
         let size = targetSize
-        let topInset: CGFloat = size == collapsedSize ? 2 : 10
+        let topInset: CGFloat = experience.hudVisibilityMode == .onHover ? 0 : 6
         let frame = NSRect(
             x: visibleFrame.midX - size.width / 2,
             y: visibleFrame.maxY - size.height - topInset,
             width: size.width,
             height: size.height
         )
-        if animated {
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -769,58 +779,6 @@ private final class FocusHUDController: ObservableObject {
         }
     }
 
-}
-
-@MainActor
-final class FocusHUDPresentationState: ObservableObject {
-    @Published private(set) var isExpanded = true
-    private var collapseWorkItem: DispatchWorkItem?
-
-    func apply(mode: FocusHUDVisibilityMode) {
-        collapseWorkItem?.cancel()
-        collapseWorkItem = nil
-        isExpanded = mode == .always
-    }
-
-    func reveal() {
-        collapseWorkItem?.cancel()
-        collapseWorkItem = nil
-        isExpanded = true
-    }
-
-    func revealTemporarily() {
-        reveal()
-        scheduleCollapse()
-    }
-
-    func hoverChanged(_ isInside: Bool, mode: FocusHUDVisibilityMode) {
-        guard mode == .onHover else { return }
-        if isInside {
-            reveal()
-        } else {
-            scheduleCollapse()
-        }
-    }
-
-    private func scheduleCollapse() {
-        collapseWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            if NSApp.windows.contains(where: Self.isVisiblePopover) {
-                self.scheduleCollapse()
-            } else {
-                self.isExpanded = false
-                self.collapseWorkItem = nil
-            }
-        }
-        collapseWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: workItem)
-    }
-
-    private static func isVisiblePopover(_ window: NSWindow) -> Bool {
-        window.isVisible
-            && String(describing: type(of: window)).localizedCaseInsensitiveContains("popover")
-    }
 }
 
 private final class FocusHUDPanel: NSPanel {
@@ -839,7 +797,7 @@ private struct FocusHUDView: View {
     @State private var switchSearch = ""
 
     var body: some View {
-        Group {
+        ZStack {
             if experience.hudVisibilityMode == .onHover, !presentation.isExpanded,
                let active = focus.active {
                 collapsedHUD(active)
@@ -853,9 +811,10 @@ private struct FocusHUDView: View {
                 Color.clear
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onHover { isInside in
-            presentation.hoverChanged(isInside, mode: experience.hudVisibilityMode)
+            presentation.hoverChanged(isInside)
         }
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckOpenFocusSwitcher)) { _ in
             guard focus.active != nil,
@@ -872,32 +831,49 @@ private struct FocusHUDView: View {
         }
     }
 
-    private func collapsedHUD(_ active: ActiveFocus) -> some View {
-        HStack(spacing: 7) {
-            Capsule()
-                .fill(active.isPaused ? DeckTheme.lime : DeckTheme.cyan)
-                .frame(width: 22, height: 3)
-                .shadow(color: active.isPaused ? DeckTheme.lime : DeckTheme.cyan, radius: 3)
-            Text(active.taskTitle)
-                .font(.system(size: 7, weight: .black))
-                .foregroundStyle(DeckTheme.muted)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 6, weight: .black))
-                .foregroundStyle(DeckTheme.cyan)
+    private var pinButton: some View {
+        let pinned = experience.hudVisibilityMode == .always
+        let action = pinned ? language.text("取消固定", "Unpin") : language.text("固定", "Pin")
+        return Button {
+            experience.hudVisibilityMode = pinned ? .onHover : .always
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(pinned ? language.text("已固定", "Pinned") : action)
+                    .font(.system(size: 9, weight: .medium))
+            }
+            .foregroundStyle(pinned ? DeckTheme.cyan : DeckTheme.text)
+            .frame(width: 46, height: 36)
+            .background(pinned ? DeckTheme.cyan.opacity(0.12) : DeckTheme.panelRaised)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DeckTheme.void.opacity(0.97))
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(DeckTheme.cyan.opacity(0.25), lineWidth: 1)
-        )
-        .accessibilityLabel(language.text(
-            "专注悬浮窗已收起，鼠标划过可展开",
-            "Focus controls collapsed; hover to expand"
-        ))
+        .buttonStyle(.plain)
+        .accessibilityLabel(action)
+        .accessibilityValue(pinned ? language.text("始终展开", "Always expanded")
+                                  : language.text("自动收起", "Auto-hide"))
+        .help(pinned ? language.text("取消固定，鼠标移开后收至屏幕顶部", "Unpin and tuck away when the pointer leaves")
+                     : language.text("固定在屏幕顶部", "Keep expanded at the top of the screen"))
+    }
+
+    private func collapsedHUD(_ active: ActiveFocus) -> some View {
+        Button { presentation.revealTemporarily() } label: {
+            HStack(spacing: 6) {
+                Capsule().fill(active.isPaused ? DeckTheme.lime : DeckTheme.cyan)
+                    .frame(width: 36, height: 3)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(DeckTheme.text)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DeckTheme.void.opacity(0.98))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(DeckTheme.cyan.opacity(0.32), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(language.text("展开专注悬浮栏", "Show focus controls"))
+        .help(language.text("划过或点击展开", "Hover or click to reveal"))
     }
 
     private func activeHUD(_ active: ActiveFocus) -> some View {
@@ -1023,6 +999,7 @@ private struct FocusHUDView: View {
                             .foregroundStyle(DeckTheme.muted)
                     }
 
+                    pinButton
                     FocusFinishButton(variant: .hud)
                 }
                 .padding(.horizontal, 14)
@@ -1067,6 +1044,7 @@ private struct FocusHUDView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            pinButton
             Button(language.text("排除并继续", "Exclude & Resume")) {
                 experience.resolveIdleReview(include: false)
             }
@@ -1111,6 +1089,7 @@ private struct FocusHUDView: View {
                     .font(.system(size: 18, weight: .black))
                     .monospacedDigit()
 
+                pinButton
                 Button(remaining > 0
                     ? language.text("结束休息", "End Break")
                     : language.text("继续专注", "Resume Focus")) {

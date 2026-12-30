@@ -953,6 +953,48 @@ export function startSlotFocus(deck, id, minutes, now = new Date()) {
   return {taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: choice.remainingSeconds};
 }
 
+// Only the pin preference is durable. Session keys and visibility never enter
+// the workspace, recovery point, calendar or portable task data.
+export const focusDockKey = 'taskdeck.focusDock.pinned.v1';
+
+export function createFocusDock(update, platform = globalThis) {
+  let pinned = false, open = false, hover = false, keyboard = false, run = '', timeout;
+  function publish() { update({active:!!run, open, pinned}); }
+  function display(request) {
+    platform.clearTimeout(timeout);
+    open = !!run && (pinned || request);
+    publish();
+    if (open && !pinned && !hover && !keyboard) {
+      timeout = platform.setTimeout(() => display(false), 1200);
+    }
+  }
+  function load() {
+    try { pinned = platform.localStorage.getItem(focusDockKey) === '1'; }
+    catch { /* Keep a session-only pin when storage is unavailable. */ }
+    display(open);
+  }
+  load();
+  return {
+    load,
+    session(key) {
+      if (key === run) { publish(); return; }
+      run = key;
+      if (!run) hover = keyboard = false;
+      display(!!run);
+    },
+    reveal() { display(true); },
+    pointer(inside) { hover = inside; display(open || inside); },
+    keyboard(inside) { keyboard = inside; display(open || inside); },
+    dismiss() { hover = keyboard = false; display(false); },
+    togglePin() {
+      pinned = !pinned;
+      display(true);
+      try { platform.localStorage.setItem(focusDockKey, pinned ? '1' : '0'); return true; }
+      catch { return false; }
+    }
+  };
+}
+
 export function focusTimerTarget(deck, slotGoal, mode, fixedMinutes, estimate) {
   const remaining = matchingSlotGoal(deck, slotGoal)?.seconds;
   if (remaining) return {limit: remaining, countdown: true};
@@ -1864,4 +1906,162 @@ export function weeklyReview(deck, current, now = new Date()) {
   const stale = tasksFor(deck,'all',now).filter(task=>task.id !== deck.activeFocus?.taskID && Date.parse(task.createdAt) < cutoff
     && (last.get(task.id) ?? -Infinity) < cutoff && (!task.dueAt || dayKey(lastPlanStart(task)) <= today));
   return {week, goals, upcoming, unfinished, directions, periods, trends, stale};
+}
+
+// Optional fields can be absent from either archive. Compare in both directions.
+export function differingMergeFields(local, incoming) {
+  return [...new Set([...Object.keys(local), ...Object.keys(incoming)])]
+    .filter(key => JSON.stringify(local[key]) !== JSON.stringify(incoming[key]));
+}
+
+// A shared file contains personal records only. A missing record is never a
+// deletion: only an explicit choice of a task with deletedAt moves it to Trash.
+export function previewFileMerge(current, source) {
+  const file = parseDeck(source);
+  const raw = JSON.parse(source);
+  check(!Array.isArray(raw) && raw.exportedAt && raw.tasks.every(task =>
+    task.id && task.createdAt && (task.subtasks ?? []).every(step => step.id && step.createdAt)),
+    'Use a TaskDeck export with stable task and step IDs and creation dates.');
+  iso(raw.exportedAt);
+  check(!current.deck.activeFocus && !file.activeFocus,
+    'Finish running or paused timers on both devices before sharing.');
+  const sampleIDs = new Set(current.samples);
+  const sampleHistory = new Set(current.deck.focusSessions.filter(s => sampleIDs.has(s.taskID)).map(s => s.id));
+  check(!file.tasks.some(t => sampleIDs.has(t.id)) &&
+    !file.focusSessions.some(s => sampleIDs.has(s.taskID) || sampleHistory.has(s.id)),
+    'This file shares an ID with sample data. Remove the samples before merging.');
+  const conflicts = [], additions = {};
+  let identical = 0, localOnly = 0;
+  // Parse both sides with the same defaults and precision. Property order in raw
+  // JSON and uppercase Swift UUIDs must not create artificial conflicts.
+  const local = parseDeck(serializeDeck(current.deck));
+  for (const field of ['tasks', 'focusSessions']) {
+    const records = local[field].filter(row => !sampleIDs.has(field === 'tasks' ? row.id : row.taskID));
+    const byID = new Map(records.map(row => [row.id, row]));
+    additions[field] = [];
+    for (const incoming of file[field]) {
+      const here = byID.get(incoming.id);
+      if (!here) { additions[field].push(incoming); continue; }
+      const differences = differingMergeFields(here, incoming);
+      if (!differences.length) { identical++; continue; }
+      conflicts.push({key: field + '-' + incoming.id, field, here, incoming, differences});
+    }
+    localOnly += records.length - (file[field].length - additions[field].length);
+  }
+  return {snapshot: JSON.stringify(current), file, source, additions, conflicts, identical, localOnly};
+}
+
+// Keep existing overlaps within either archive. A newly introduced overlap
+// across different devices would count the same time twice in daily totals.
+function checkMergedIntervals(local, file, merged) {
+  const intervals = rows => new Map(rows.map(row => [row.id, row.startedAt + '/' + row.endedAt]));
+  const here = intervals(local), incoming = intervals(file);
+  const ends = ['', ''];
+  for (const row of [...merged].sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
+    if (row.endedAt <= row.startedAt) continue;
+    const interval = row.startedAt + '/' + row.endedAt;
+    if (here.get(row.id) === interval && incoming.get(row.id) === interval) continue;
+    const side = here.get(row.id) === interval ? 0 : 1;
+    check(row.startedAt >= ends[1 - side],
+      'Two devices recorded overlapping time. Correct the records before merging.');
+    if (row.endedAt > ends[side]) ends[side] = row.endedAt;
+  }
+}
+
+// Two independently generated successors are additions, even when their
+// shared parent is resolved explicitly. Never discard a successor or its edits.
+function checkMergedSeries(local, file, merged) {
+  const byID = new Map(local.map(task=>[task.id,task]));
+  const result = new Map(merged.map(task=>[task.id,task]));
+  function openTask(id) {
+    const visited = new Set();
+    while (result.has(id) && !visited.has(id)) {
+      visited.add(id);
+      const item = result.get(id);
+      if (!item.deletedAt && !item.completedAt) return id;
+      id = item.generatedNextTaskID;
+    }
+    return null;
+  }
+  for (const incoming of file) {
+    const here = byID.get(incoming.id), parent = result.get(incoming.id);
+    if (!here || !parent || here.generatedNextTaskID === incoming.generatedNextTaskID) continue;
+    const retained = parent.generatedNextTaskID;
+    const other = retained === here.generatedNextTaskID ? incoming.generatedNextTaskID : here.generatedNextTaskID;
+    const extra = openTask(other);
+    if (!extra) continue;
+    const current = openTask(retained);
+    if ((current && current !== extra) ||
+        (!retained && !parent.deletedAt && !parent.completedAt && parent.recurrence !== 'none')) {
+      const error = new Error('Two open copies of a repeating task would remain. Keep the linked series or move the duplicate to Trash before merging.');
+      error.taskTitle = parent.title;
+      throw error;
+    }
+  }
+}
+
+export function resolveFileMerge(current, preview, choices, writeBack = false) {
+  check(preview.snapshot === JSON.stringify(current), 'The workspace changed. Review the shared file again.');
+  const {file, source, additions, conflicts, localOnly} = preview;
+  const deck = structuredClone(current.deck);
+  let fileChanged = localOnly > 0;
+  let changed = additions.tasks.length + additions.focusSessions.length > 0;
+  for (const field of ['tasks', 'focusSessions']) {
+    const edits = new Map();
+    for (const conflict of conflicts.filter(item => item.field === field)) {
+      const choice = choices.get(conflict.key);
+      check(choice === 'local' || choice === 'file', 'Choose a version of every conflicting record.');
+      if (choice === 'local') fileChanged = true;
+      else { edits.set(conflict.incoming.id, conflict.incoming); changed = true; }
+    }
+    deck[field] = deck[field].map(row => edits.get(row.id) ?? row).concat(additions[field]);
+  }
+  const ids = new Set(current.samples);
+  const tasks = deck.tasks.filter(t => !ids.has(t.id));
+  const focusSessions = deck.focusSessions.filter(s => !ids.has(s.taskID));
+  checkMergedIntervals(current.deck.focusSessions, file.focusSessions, focusSessions);
+  checkMergedSeries(current.deck.tasks, file.tasks, tasks);
+  // A step ID may only belong to one parent, including demo tasks.
+  unique(deck.tasks.flatMap(task => task.subtasks));
+  const shared = {...file, tasks, focusSessions};
+  if (!Object.hasOwn(JSON.parse(source), 'budgetMinutes')) delete shared.budgetMinutes;
+  const output = serializeDeck(shared);
+  parseDeck(output);
+  const updateFile = writeBack && fileChanged;
+  const replacement = changed || updateFile ? replaceWorkspace(current, {...current, deck}) : structuredClone(current);
+  if (updateFile) {
+    // Save the exact selected file before opening a writer, even if the local
+    // workspace is already up to date. Quota failure aborts both operations.
+    replacement.recovery.originalFile = source;
+  }
+  return {changed, updateFile, fileChanged, replacement, output};
+}
+
+export async function readSharedFile(file) {
+  check(file.size <= 50 * 1024 * 1024, 'Expected a JSON document no larger than 50 MB.');
+  return new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(await file.arrayBuffer());
+}
+
+export async function verifySharedFile(handle, expected) {
+  check(await readSharedFile(await handle.getFile()) === expected,
+    'The shared file changed. Select it again and review the latest contents.');
+}
+
+export async function updateSharedFile(handle, expected, data, isCurrent) {
+  let stream;
+  try {
+    await verifySharedFile(handle, expected);
+    stream = await handle.createWritable({mode: 'exclusive'});
+    await stream.write(data);
+    // File System Access stages changes until close(). Recheck both revisions
+    // after staging so a stale transfer can still be aborted without replacing.
+    await verifySharedFile(handle, expected);
+    check(isCurrent(), 'The workspace changed. Review the shared file again.');
+    await stream.close();
+  } catch (error) {
+    if (stream) {
+      try { await stream.abort(); } catch { /* The native stream may already be closed. */ }
+    }
+    throw error;
+  }
 }

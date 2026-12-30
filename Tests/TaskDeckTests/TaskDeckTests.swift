@@ -164,6 +164,29 @@ final class TaskDeckTests: XCTestCase {
     }
 
     @MainActor
+    func testFocusBarPinAndTemporaryReveal() {
+        let state = FocusHUDPresentationState()
+        state.apply(mode: .onHover)
+        state.isInteracting = { true }
+        state.collapseIfIdle()
+        XCTAssertTrue(state.isExpanded)
+        state.isInteracting = { false }
+        state.collapseIfIdle()
+        XCTAssertFalse(state.isExpanded)
+        state.hoverChanged(true)
+        XCTAssertTrue(state.isExpanded)
+        state.hoverChanged(false)
+        state.apply(mode: .always)
+        state.revealTemporarily()
+        state.collapseIfIdle()
+        XCTAssertTrue(state.isExpanded)
+        state.apply(mode: .hidden)
+        state.hoverChanged(true)
+        state.revealTemporarily()
+        XCTAssertFalse(state.isExpanded)
+    }
+
+    @MainActor
     func testFocusHUDVisibilityModeDefaultsAndPersists() throws {
         try withTemporaryDatabase { databaseURL in
             let suiteName = "TaskDeckHUDModeXCTest-\(UUID().uuidString)"

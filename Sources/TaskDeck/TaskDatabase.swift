@@ -504,7 +504,8 @@ final class TaskDatabase {
 
             // The writer lock freezes the reviewed workspace. Back up its committed
             // state through a second, read-only connection before replacing any rows.
-            let reason = preview.isLegacy ? "legacy-json-import" : "json-import"
+            if preview.isMerge && current == preview.after { return }
+            let reason = preview.isMerge ? "file-merge" : (preview.isLegacy ? "legacy-json-import" : "json-import")
             do {
                 let backup = try backupUnderWriteLock(reason: reason)
                 try validateDatabase(at: backup)
@@ -515,7 +516,8 @@ final class TaskDatabase {
             if preview.isLegacy {
                 try resetFocusWorkspace(database)
             } else {
-                try writeFocus(sessions: preview.after.sessions, active: preview.after.active, in: database)
+                try writeFocus(sessions: preview.after.sessions, active: preview.after.active, in: database,
+                               replacingWorkspace: !preview.isMerge)
             }
         }
     }
@@ -1041,9 +1043,11 @@ final class TaskDatabase {
     private func writeFocus(
         sessions: [FocusSession],
         active: ActiveFocus?,
-        in database: OpaquePointer
+        in database: OpaquePointer,
+        replacingWorkspace: Bool = true
     ) throws {
-        try resetFocusWorkspace(database)
+        // A merge retains local task IDs and device-local picks in this workspace.
+        if replacingWorkspace { try resetFocusWorkspace(database) }
         try execute(database, sql: "DELETE FROM focus_sessions; DELETE FROM focus_runtime;")
         for session in sessions {
             try insertFocusSession(session, in: database)

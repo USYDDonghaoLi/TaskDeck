@@ -38,6 +38,7 @@ struct LogicCheck {
         try checkSubtasksSearchAndFilters()
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
+        checkFocusBarPin()
         try checkFocusLifecycle()
         try checkFocusRecordEditing()
         try checkFocusRecordCoordination()
@@ -2056,6 +2057,34 @@ struct LogicCheck {
     }
 
     @MainActor
+    private static func checkFocusBarPin() {
+        let bar = FocusHUDPresentationState(delay: 0.025)
+        func waitForIdle() { RunLoop.main.run(until: Date().addingTimeInterval(0.12)) }
+        bar.apply(mode: .onHover)
+        bar.hoverChanged(true)
+        waitForIdle()
+        precondition(bar.isExpanded)
+        bar.hoverChanged(false)
+        waitForIdle()
+        precondition(!bar.isExpanded)
+        bar.hoverChanged(true)
+        bar.hoverChanged(false)
+        bar.apply(mode: .always)
+        waitForIdle()
+        precondition(bar.isExpanded)
+        bar.apply(mode: .onHover)
+        bar.isInteracting = { true }
+        waitForIdle()
+        precondition(bar.isExpanded)
+        bar.isInteracting = { false }
+        waitForIdle()
+        precondition(!bar.isExpanded)
+        bar.apply(mode: .hidden)
+        bar.revealTemporarily()
+        precondition(!bar.isExpanded)
+    }
+
+    @MainActor
     private static func checkSlotFocusGoal() throws {
         let root = temporaryRoot("TaskDeckSlotGoal")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2085,6 +2114,17 @@ struct LogicCheck {
         let resumed = FocusStore(databaseURL: url, goalDefaults: defaults)
         precondition(resumed.active?.isPaused == true && resumed.goalSeconds(for: resumed.active!) == 581)
         precondition(resumed.elapsed(at: at(3_300)) == 120)
+        let transferURL = root.appendingPathComponent("new-workspace.sqlite3")
+        let nextSuite = suite + "-transfer"
+        guard let isolated = UserDefaults(suiteName: nextSuite) else { preconditionFailure("Missing preferences") }
+        defer { isolated.removePersistentDomain(forName: nextSuite) }
+        let portable = try TaskStore(databaseURL: url).exportArchive(focusStore: resumed)
+        let destination = TaskStore(databaseURL: transferURL)
+        let imported = FocusStore(databaseURL: transferURL, goalDefaults: isolated)
+        try destination.importArchive(portable, focusStore: imported)
+        let restored = FocusStore(databaseURL: transferURL, goalDefaults: isolated)
+        precondition(restored.active?.isPaused == true && restored.portableGoalSeconds == 581)
+        precondition(restored.elapsed(at: at(3_300)) == 120)
         resumed.resume(now: at(3_300))
         let running = FocusStore(databaseURL: url, goalDefaults: defaults)
         precondition(running.goalSeconds(for: running.active!) == 581 && running.elapsed(at: at(3_765)) == 585)

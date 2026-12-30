@@ -10,6 +10,8 @@ struct WebArchiveCheck {
         case "export":
             let archive = fixture(paused: arguments[2] == "paused")
             FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(archive))
+        case "merge":
+            try verifyMerge(URL(fileURLWithPath: arguments[2], isDirectory: true))
         case "planning":
             try verifyPlanning(zone: arguments[2])
         case "records":
@@ -287,5 +289,137 @@ struct WebArchiveCheck {
             reminderAt: original.exportedAt.addingTimeInterval(123),
             plannedBlocks: [ScheduledPart(startAt: original.exportedAt, minutes: 10)], scheduleLocked: true
         ), "Web-created task did not import as expected")
+    }
+}
+
+private extension WebArchiveCheck {
+    static func verifyMerge(_ directory: URL) throws {
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let db = try TaskDatabase(url: folder.appendingPathComponent("test.sqlite3"))
+        let native = try load(directory.appendingPathComponent("native.json"))
+        let extra = TaskItem(direction: "", title: "Mac only", estimatedMinutes: 20,
+                             createdAt: native.exportedAt.addingTimeInterval(0.625))
+        let local = native.tasks + [extra]
+        try db.replaceAll(tasks: local, sessions: native.focusSessions, active: nil)
+        func preview(_ data: Data) throws -> TaskDeckFileMerge {
+            try TaskDeckFileMerge(data: data, preview: db.previewImport(data))
+        }
+        do {
+            _ = try preview(TaskDeckArchiveCodec.encode(native))
+            preconditionFailure("Imported an active or paused timer")
+        } catch TaskDeckMergeError.timer {}
+        let bytes = FileHandle.standardInput.readDataToEndOfFile()
+        let merge = try preview(bytes)
+        precondition(merge.newTasks.count == 1 && merge.newSessions.count == 1 && merge.localOnly == 1)
+        precondition(merge.conflicts.count == 2 && merge.identical == 2)
+        do {
+            _ = try merge.resolve([:])
+            preconditionFailure("Unresolved conflicts must prevent a merge")
+        } catch TaskDeckMergeError.unresolved {}
+        let choices = Dictionary(uniqueKeysWithValues: merge.conflicts.map { ($0.id, TaskDeckFileMerge.Choice.file) })
+        let applied = try merge.resolve(choices)
+        precondition(applied.after.tasks.contains(where: { $0.isDeleted && $0.id == native.tasks[1].id }))
+        precondition(applied.after.sessions.contains(where: { $0.note == "Checked on web" }))
+        precondition(applied.after.sessions.contains(where: { $0.durationSeconds == 0 }))
+        let beforeWorkspace = try db.loadScheduleState().workspace
+        try db.applyImport(applied)
+        let persisted = try db.loadTasks().first { $0.title == "Web only" }
+        precondition(persisted?.recurrenceAnchorDay == 31 && persisted?.scheduleLocked == true)
+        precondition(persisted?.plannedBlocks.map(\.minutes) == [15,15])
+        let afterWorkspace = try db.loadScheduleState().workspace
+        precondition(beforeWorkspace != nil && beforeWorkspace == afterWorkspace, "Merge invalidated local goals")
+        let backups = try db.listBackups()
+        guard let backup = backups.first(where: { $0.url.lastPathComponent.contains("-file-merge-") }) else {
+            preconditionFailure("Expected a pre-merge backup")
+        }
+        precondition(backup.isValid && backup.taskCount == 3 && backup.focusSessionCount == 2)
+        do {
+            try db.applyImport(applied)
+            preconditionFailure("Stale preview accepted")
+        } catch TaskDeckImportError.stalePreview {}
+        let output = try merge.sharedData(applied)
+        let repeatMerge = try preview(output)
+        let unchanged = try repeatMerge.resolve([:])
+        precondition(unchanged.before == unchanged.after && repeatMerge.identical == 7)
+        precondition(unchanged.after.tasks.contains(extra), "Native timestamp precision was lost")
+        try db.applyImport(unchanged)
+        let repeated = try db.listBackups()
+        precondition(repeated.count == backups.count, "No-op import displaced a useful backup")
+
+        let url = folder.appendingPathComponent("shared.json")
+        try bytes.write(to: url)
+        do {
+            try TaskDeckSharedFile.update(url, expected: output, data: output)
+            preconditionFailure("Changed shared file was overwritten")
+        } catch TaskDeckMergeError.changed {}
+        try TaskDeckSharedFile.check(url, expected: bytes)
+        try TaskDeckSharedFile.update(url, expected: bytes, data: output)
+        try TaskDeckSharedFile.check(url, expected: output)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let originals = files.filter { $0.lastPathComponent.hasPrefix("TaskDeck-before-merge-") }
+        precondition(originals.count == 1)
+        try TaskDeckSharedFile.check(originals[0], expected: bytes)
+        try verifyMergeGuards(db, original: native)
+        FileHandle.standardOutput.write(output)
+    }
+}
+
+
+private extension WebArchiveCheck {
+    static func verifyMergeGuards(_ db: TaskDatabase, original: TaskDeckArchive) throws {
+        for version in [0, 1, 2, 3, 4, 5, 6] {
+            let bytes = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+                schemaVersion: version, tasks: original.tasks, focusSessions: [], activeFocus: nil
+            ))
+            do {
+                _ = try db.previewImport(bytes)
+                precondition((1...5).contains(version), "Unknown archive schema accepted")
+            } catch TaskDeckImportError.unsupportedSchema {
+                precondition(!(1...5).contains(version), "Supported archive rejected")
+            }
+        }
+
+        let date = original.exportedAt
+        var parent = TaskItem(direction: "", title: "Recurring", estimatedMinutes: 10,
+                              dueAt: date, recurrence: .daily, createdAt: date)
+        let left = TaskItem(direction: "", title: "First next", estimatedMinutes: 10,
+                            dueAt: date.addingTimeInterval(86400), recurrence: .daily, createdAt: date)
+        var right = TaskItem(direction: "", title: "Second next", estimatedMinutes: 10,
+                             dueAt: left.dueAt, recurrence: .daily, createdAt: date)
+        var incoming = parent
+        incoming.completedAt = date
+        incoming.generatedNextTaskID = right.id
+        func preview() throws -> TaskDeckFileMerge {
+            let data = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+                tasks: [incoming, right], focusSessions: [], activeFocus: nil
+            ))
+            return try TaskDeckFileMerge(data: data, preview: db.previewImport(data))
+        }
+        let initial = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [parent], focusSessions: [], activeFocus: nil))
+        let oldWorkspace = try db.loadScheduleState().workspace
+        try db.applyImport(db.previewImport(initial))
+        let newWorkspace = try db.loadScheduleState().workspace
+        precondition(oldWorkspace != newWorkspace, "Replacement must invalidate local goals")
+        let single = try preview()
+        _ = try single.resolve([single.conflicts[0].id: .file])
+        do {
+            _ = try single.resolve([single.conflicts[0].id: .local])
+            preconditionFailure("Orphaned repeat branch accepted")
+        } catch TaskDeckMergeError.splitSeries {}
+        parent.generatedNextTaskID = left.id
+        parent.completedAt = date
+        try db.replaceTasks([parent, left])
+        let split = try preview()
+        for side in [TaskDeckFileMerge.Choice.local, .file] {
+            do {
+                _ = try split.resolve([split.conflicts[0].id: side])
+                preconditionFailure("Two live successors accepted")
+            } catch TaskDeckMergeError.splitSeries {}
+        }
+        right.deletedAt = date
+        let corrected = try preview()
+        let result = try corrected.resolve([corrected.conflicts[0].id: .local])
+        precondition(result.after.tasks.count == 3)
+        precondition(result.after.tasks.filter { !$0.isDeleted && !$0.isCompleted }.map(\.id) == [left.id])
     }
 }

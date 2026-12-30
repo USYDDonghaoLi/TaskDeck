@@ -12,6 +12,7 @@ struct SettingsView: View {
 
     @State private var statusMessage = ""
     @State private var statusIsError = false
+    @State private var sharedFile: SharedFileSelection?
     @State private var backups: [DatabaseBackupInfo] = []
     @State private var showAllBackups = false
 
@@ -50,6 +51,12 @@ struct SettingsView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.current.locale)
         .onAppear(perform: refreshBackups)
+        .sheet(item: $sharedFile) { selection in
+            SharedFileReview(selection: selection, message: importErrorMessage) {
+                notifications.reconcileTaskReminders()
+                refreshBackups()
+            }
+        }
     }
 
     private var header: some View {
@@ -154,6 +161,20 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                Divider()
+                Button(action: chooseSharedFile) {
+                    Label(language.text("跨设备合并", "Merge across devices"), systemImage: "arrow.triangle.merge")
+                        .settingsAction(accented: true)
+                }
+                .buttonStyle(.plain)
+                Text(language.text(
+                    "选择 JSON 或文件夹以打开或创建 TaskDeck-shared.json。手动核对后再合并，文件不会上传。",
+                    "Choose JSON or a folder to open or create TaskDeck-shared.json. Review each transfer locally. No upload."
+                ))
+                .font(.system(size: 12))
+                .foregroundStyle(DeckTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -482,6 +503,51 @@ struct SettingsView: View {
         }
     }
 
+    private func chooseSharedFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json, .folder]
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = language.text("选择 TaskDeck JSON 或共享文件夹", "Select a TaskDeck JSON file or shared folder")
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        let url = selected.hasDirectoryPath ? selected.appendingPathComponent("TaskDeck-shared.json") : selected
+        do {
+            if selected.hasDirectoryPath && !FileManager.default.fileExists(atPath: url.path) {
+                let alert = NSAlert()
+                alert.messageText = language.text("创建 TaskDeck-shared.json？", "Create TaskDeck-shared.json?")
+                alert.informativeText = language.text(
+                    "任务、回收站和专注记录会以明文保存在此文件夹。请仅使用受信任的位置。",
+                    "Tasks, Trash and focus history will be readable in this folder. Use a trusted location."
+                ) + "\n" + url.path
+                alert.addButton(withTitle: language.text("创建", "Create"))
+                alert.addButton(withTitle: language.text("取消", "Cancel"))
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                // Take a consistent SQLite snapshot after the user confirms creation.
+                let empty = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: [], focusSessions: [], activeFocus: nil))
+                let snapshot = try store.previewImport(empty).before
+                guard snapshot.active == nil else { throw TaskDeckMergeError.timer }
+                let data = try TaskDeckArchiveCodec.encode(TaskDeckArchive(
+                    tasks: snapshot.tasks, focusSessions: snapshot.sessions, activeFocus: nil
+                ))
+                _ = try TaskDeckArchiveCodec.decode(data)
+                try data.write(to: url, options: .withoutOverwriting)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                return
+            }
+            let bytes = try TaskDeckSharedFile.read(url)
+            let merge = try TaskDeckFileMerge(data: bytes, preview: store.previewImport(bytes))
+            sharedFile = SharedFileSelection(url: url, bytes: bytes, merge: merge)
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = language.text("未合并，工作区保持不变", "No merge. The workspace is unchanged.")
+            alert.informativeText = importErrorMessage(error)
+            alert.runModal()
+        }
+    }
+
     private func importJSON() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -513,8 +579,24 @@ struct SettingsView: View {
     }
 
     private func importErrorMessage(_ error: Error) -> String {
+        if let problem = error as? TaskDeckMergeError {
+            let chinese: String
+            switch problem {
+            case .unstable: chinese = "请选择带固定任务及步骤 ID 和创建日期的 TaskDeck 导出文件。"
+            case .timer: chinese = "请先结束两端运行或暂停的计时，再共享文件。"
+            case .unresolved: chinese = "请选择每条冲突记录要保留的版本。"
+            case .changed: chinese = "共享文件已变化，请重新选择并核对最新内容。"
+            case .splitSeries(let title): chinese = "重复任务会出现两条待办。请保留已关联的版本，或将多余的一条移到回收站后再合并。\(title)"
+            case .duplicateSteps: chinese = "合并后包含重复的步骤 ID，请核对两份文件。"
+            case .overlap: chinese = "两端记录的专注时段有重叠，请先核对并修正记录。"
+            case .cannotWrite: chinese = "无法安全更新共享文件，请另行导出新的 JSON。"
+            }
+            return language.text(chinese, problem.localizedDescription)
+        }
         guard let failure = error as? TaskDeckImportError else { return error.localizedDescription }
         switch failure {
+        case .unsupportedSchema:
+            return language.text("不支持此备份格式，请先更新 TaskDeck。", failure.localizedDescription)
         case .destinationTimer:
             return language.text("请先结束本机正在运行或暂停的专注，再导入或恢复。", failure.localizedDescription)
         case .invalidTimerTask:
@@ -638,7 +720,8 @@ struct SettingsView: View {
             return language.text("备份无效：", "Invalid backup: ") + error
         }
         let size = ByteCountFormatter.string(fromByteCount: backup.size, countStyle: .file)
-        return language.format(
+        let reason = backup.url.lastPathComponent.contains("-file-merge-") ? language.text("合并前 · ", "Before merge · ") : ""
+        return reason + language.format(
             "%d 个任务 · %d 条专注 · %@",
             "%d tasks · %d focus sessions · %@",
             backup.taskCount ?? 0,
@@ -674,5 +757,154 @@ private extension View {
                     RoundedRectangle(cornerRadius: 8).stroke(DeckTheme.border)
                 }
             }
+    }
+}
+
+private struct SharedFileSelection: Identifiable {
+    let id = UUID()
+    let url: URL
+    let bytes: Data
+    let merge: TaskDeckFileMerge
+}
+
+private struct SharedFileReview: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var language: LanguageStore
+    @Environment(\.dismiss) private var dismiss
+    let selection: SharedFileSelection
+    let message: (Error) -> String
+    let applied: () -> Void
+
+    @State private var choices: [String: TaskDeckFileMerge.Choice] = [:]
+    @State private var updateFile = false
+    @State private var feedback = ""
+    @State private var completed = false
+    @State private var warning = false
+
+    private var merge: TaskDeckFileMerge { selection.merge }
+    private var outbound: Bool { merge.localOnly > 0 || choices.values.contains(.local) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(language.text("核对合并内容", "Review merge")).font(.title2.bold())
+            Text(selection.url.path).lineLimit(2).textSelection(.enabled).font(.caption.monospaced())
+            if !completed {
+                Text(language.format(
+                    "新增 %d 个任务、%d 条专注  ·  本机独有 %d  ·  相同 %d  ·  冲突 %d",
+                    "+%d tasks, +%d focus records  ·  %d local only  ·  %d identical  ·  %d conflicts",
+                    merge.newTasks.count, merge.newSessions.count, merge.localOnly, merge.identical, merge.conflicts.count
+                )).font(.headline)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        additions
+                        ForEach(merge.conflicts) { item in conflict(item) }
+                        Text(language.text(
+                            "仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。合并前自动备份本机数据库，预算各自保留。",
+                            "Only a Trash marker carries a deletion. Permanently removed records may return from another copy. A database backup precedes local changes. Budgets stay separate."
+                        )).foregroundStyle(DeckTheme.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if merge.localOnly > 0 || !merge.conflicts.isEmpty {
+                    Toggle(language.text(
+                        "如有本机变更，一并更新共享文件。原 JSON 将另存到同一文件夹。",
+                        "Also update the shared file if needed. Save the original JSON in the same folder."
+                    ), isOn: $updateFile)
+                }
+            }
+            if !feedback.isEmpty {
+                Text(feedback).foregroundStyle(warning ? DeckTheme.warning : DeckTheme.lime).textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button(completed ? language.text("完成", "Done") : language.text("取消", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                if !completed {
+                    Button(updateFile && outbound ? language.text("合并并写回", "Merge and update") : language.text("仅本机合并", "Merge locally")) {
+                        commit()
+                    }
+                    .disabled(choices.count < merge.conflicts.count)
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 570, height: completed ? nil : min(520, max(360, (NSScreen.main?.visibleFrame.height ?? 750) - 180)))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder private var additions: some View {
+        if !merge.newTasks.isEmpty || !merge.newSessions.isEmpty {
+            DisclosureGroup(language.text("查看新增记录", "Show additions")) {
+                ForEach(merge.newTasks) { item in
+                    Text((item.isDeleted ? language.text("回收站 · ", "Trash · ") : "") + item.title)
+                }
+                ForEach(merge.newSessions) { row in
+                    Text(row.taskTitle + " · " + row.startedAt.formatted())
+                }
+            }
+        }
+    }
+
+    private func conflict(_ item: TaskDeckFileMerge.Conflict) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Divider()
+            let local = language.text("本机", "This device")
+            let remote = language.text("文件", "File")
+            let trash = language.text("回收站 · ", "Trash · ")
+            Text(item.isTask ? language.text("任务", "Task") : language.text("专注记录", "Focus record")).font(.headline)
+            Text(local + " · " + (item.localDeleted ? trash : "") + item.localTitle)
+            Text(remote + " · " + (item.fileDeleted ? trash : "") + item.fileTitle)
+            DisclosureGroup(language.text("变更字段", "Changed fields") + " · " + item.differences.map(\.field).joined(separator: ", ")) {
+                ForEach(item.differences, id: \.field) { change in
+                    VStack(alignment: .leading) {
+                        Text(change.field).font(.caption.monospaced()).foregroundStyle(DeckTheme.cyan)
+                        Text(local + " · " + change.local)
+                        Text(remote + " · " + change.file)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                }
+            }
+            Picker(language.text("保留", "Keep"), selection: $choices[item.id]) {
+                Text(language.text("选择版本", "Choose a version")).tag(TaskDeckFileMerge.Choice?.none)
+                Text(local).tag(TaskDeckFileMerge.Choice?.some(.local))
+                Text(remote).tag(TaskDeckFileMerge.Choice?.some(.file))
+            }.pickerStyle(.segmented)
+        }
+    }
+
+    private func commit() {
+        do {
+            let result = try merge.resolve(choices)
+            try TaskDeckSharedFile.check(selection.url, expected: selection.bytes)
+            try store.importArchive(result, focusStore: focus)
+            let changed = result.before != result.after
+            if changed { applied() }
+            completed = true
+            warning = false
+            if updateFile && outbound {
+                do {
+                    try TaskDeckSharedFile.update(selection.url, expected: selection.bytes, data: merge.sharedData(result))
+                    feedback = language.text("已合并并更新共享文件。", "Merged and updated the shared file.")
+                } catch {
+                    warning = true
+                    feedback = language.text(
+                        "本机数据已保存，共享文件未更新。请重新核对后再试。\n",
+                        "Local data was saved. The shared file was not updated. Review it again before retrying.\n"
+                    ) + message(error)
+                }
+            } else {
+                feedback = changed
+                    ? language.text("已合并。可从「数据库备份」恢复原工作区。", "Merged. Restore the previous workspace from Database backups.")
+                    : language.text("本机内容无变化。", "No changes on this device.")
+            }
+        } catch {
+            warning = true
+            feedback = message(error)
+        }
     }
 }
