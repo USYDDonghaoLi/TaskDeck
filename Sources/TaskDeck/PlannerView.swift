@@ -294,7 +294,7 @@ struct PlannerView: View {
     }
 
     private func taskRow(_ task: TaskItem, conflict: Bool) -> some View {
-        let late = task.dueAt.map { $0 < Date() } ?? false
+        let late = task.lastPlanStart.map { $0 < Date() } ?? false
         return Button { select(task) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -511,6 +511,7 @@ struct DailyReviewView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.current.locale)
         .onReceive(store.$tasks) { _ in refreshPicks() }
+        .onReceive(NotificationCenter.default.publisher(for: DailyTopPicks.didChange)) { _ in refreshPicks() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refreshPicks() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in refreshPicks() }
         .sheet(item: $tomorrow) { selected in
@@ -585,17 +586,33 @@ struct DailyReviewView: View {
                         .accessibilityLabel(task.isCompleted ? language.text("已完成", "Completed") : language.text("待办", "Open"))
                     Text(task.title).lineLimit(1).help(task.title)
                     Spacer(minLength: 0)
+                    if evening && !task.isCompleted {
+                        let carried = picks?.tomorrow?.ids.contains(task.id) == true
+                        Button { toggle(task, carry: true) } label: {
+                            Image(systemName: carried ? "checkmark.circle.fill" : "arrow.right.circle")
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(carried ? DeckTheme.lime : DeckTheme.cyan)
+                        .help(carried ? language.text("取消带到明天", "Remove from tomorrow")
+                              : language.text("带到明天，计划不变", "Carry to tomorrow without rescheduling"))
+                        .accessibilityLabel((carried ? language.text("取消带到明天 ", "Remove from tomorrow ")
+                                             : language.text("带到明天 ", "Carry to tomorrow ")) + task.title)
+                    } else if !evening {
                     Button { toggle(task) } label: {
                         Image(systemName: "xmark").frame(width: 22, height: 22)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(DeckTheme.muted)
                     .accessibilityLabel(language.text("移出今日重点 ", "Remove from top 3 ") + task.title)
+                    }
                 }
             }
             Divider()
             if evening {
-                pending(review)
+                Text(language.text("点箭头把重点带到明天，计划不变。", "Use the arrow to keep a pick tomorrow without changing its plan."))
+                    .font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+                ScrollView { pending(review).frame(maxWidth: .infinity, alignment: .leading) }
             } else if review.top.count < DailyTopPicks.limit {
                 TextField(language.text("搜索待办或方向", "Search tasks or directions"), text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -621,8 +638,8 @@ struct DailyReviewView: View {
                     }
                 }
             } else {
-                Text(language.text("移出一项后可重新选择。明天会自动重置。",
-                                   "Remove a pick to choose another. Your list resets tomorrow."))
+                Text(language.text("移出一项后可重新选择，也会取消带到明天。",
+                                   "Removing a pick also removes it from tomorrow."))
                     .font(.system(size: 12))
                     .foregroundStyle(DeckTheme.muted)
             }
@@ -658,7 +675,7 @@ struct DailyReviewView: View {
                 HStack(spacing: 8) {
                     Text(task.title).lineLimit(1).help(task.title)
                     Spacer(minLength: 4)
-                    Text(task.dueAt.map { PlannerText.stamp($0, calendar: calendar) }
+                    Text(task.visibleStart(on: Date(), calendar: calendar).map { PlannerText.stamp($0, calendar: calendar) }
                          ?? TaskFilter.inbox.title(in: language.current))
                         .font(.system(size: 12)).monospacedDigit().foregroundStyle(DeckTheme.muted)
                 }
@@ -756,11 +773,11 @@ struct DailyReviewView: View {
         }
     }
 
-    private func toggle(_ task: TaskItem) {
+    private func toggle(_ task: TaskItem, carry: Bool = false) {
         do {
             var (current, tasks) = try currentPicks()
             guard current == picks, let latest = tasks.first(where: { $0.id == task.id }),
-                  current.toggle(latest) else {
+                  (carry ? current.toggleCarry(latest, calendar: calendar) : current.toggle(latest)) else {
                 picks = current
                 selectionError = true
                 return
@@ -1029,7 +1046,7 @@ struct SmartScheduleView: View {
             }
             HStack(spacing: 8) {
                 Text(task.priority.title(in: language.current)).foregroundStyle(PlannerText.color(task))
-                Text(task.dueAt.map { PlannerText.stamp($0, calendar: calendar) }
+                Text(task.visibleStart(on: Date(), calendar: calendar).map { PlannerText.stamp($0, calendar: calendar) }
                      ?? TaskFilter.inbox.title(in: language.current))
                     .monospacedDigit().foregroundStyle(DeckTheme.muted)
             }

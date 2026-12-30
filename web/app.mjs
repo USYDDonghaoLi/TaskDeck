@@ -1,11 +1,12 @@
 import {newDeck, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
-  workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities,
+  workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startSlotFocus, matchingSlotGoal, focusTimerTarget,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
+  visibleStart, displayMinutes, deadlineReference,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
@@ -297,10 +298,11 @@ function deadlineWarning(deadline, plan) {
 function row(t) {
   const done = !!t.completedAt, active = t.id===state.deck.activeFocus?.taskID;
   const group = t.direction || ui('Uncategorized');
-  const planDay = t.dueAt && dayKey(t.dueAt);
+  const shown = visibleStart(t,view === 'tomorrow' ? dayKey(dateAt(1)) : today);
+  const planDay = shown && dayKey(shown);
   const overdue = !done && !t.deletedAt && planDay && planDay < today;
-  const plan = t.dueAt ? ui('Plan ') + (planDay===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : ui('Inbox');
-  const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, planDay);
+  const plan = t.dueAt ? ui('Plan ') + (planDay===today ? time(shown) : fmt(shown,{month:'short',day:'numeric'})) : ui('Inbox');
+  const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, deadlineReference(t));
   const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
   const past = !done && t.reminderAt && Date.parse(t.reminderAt) <= Date.now();
   const reminder = t.reminderAt ? `<span class="customReminder${past ? ' past' : ''}" data-reminder-at="${esc(t.reminderAt)}">
@@ -321,7 +323,7 @@ function row(t) {
     </button>
     ${t.deletedAt?`<button data-action="restore" class="small">${ui('Restore')}</button>`:`
     ${!done&&!t.dueAt?`<button data-action="schedule" class="small">${ui('Today')}</button>`:skip}
-    ${active ? `<span class="length" id="rowClock"></span>` : `<span class="length">${minutes(t.estimatedMinutes)}</span>`}
+    ${active ? `<span class="length" id="rowClock"></span>` : `<span class="length">${minutes(displayMinutes(t,planDay))}</span>`}
     ${done?button('reopenEdit','edit',ui('Edit completed task')):button(playing?'pause':'play',playing?'pause':'play',playing?ui('Pause focus'):ui('Start focus'),'playTask')}`}
     </article>`;
 }
@@ -337,6 +339,8 @@ function emptyList(filtering) {
   return `<div class="empty">${icon(filtering?'search':view==='trash'?'trash':view==='overdue'?'completed':'inbox')}
     <strong>${title}</strong><span>${detail}</span></div>`;
 }
+let batchCandidates = [];
+
 function renderList() {
   const q = query();
   $('#title').textContent = q?ui('Search results'):direction||ui(labels[view]);
@@ -364,6 +368,26 @@ function renderList() {
   $('#listHeading').setAttribute('aria-label', `${summary}, ${shown.length}`);
   $('#sort').value = sort;
   renderSlots();
+  batchCandidates = shown.filter(task => !task.completedAt && !task.deletedAt && task.id !== state.deck.activeFocus?.taskID);
+  $('#batchButton').hidden = !batchCandidates.length;
+  const pins = (dailyPreferences(state.deck, state.daily)?.ids ?? []).map(taskByID);
+  $('#dailyPins').hidden = !pins.length || !!applied.length;
+  $('#dailyPins').innerHTML = pins.length ? `
+    <div class="dailyHeading">
+      <h3>${tr("Today's top 3", '今日重点')}</h3>
+      <span>${pins.filter(task => task.completedAt).length}/${pins.length} ${tr('done', '已完成')}</span>
+    </div>` + pins.map((task,index) => {
+      const active = state.deck.activeFocus?.taskID === task.id;
+      const running = active && !!state.deck.activeFocus.runningSince;
+      const action = active ? tr('Resume focus','继续专注') : state.deck.activeFocus ? tr('Switch focus','切换专注') : ui('Start focus');
+      return `<div class="dailyChoice${task.completedAt ? ' isDone' : ''}" data-id="${task.id}">
+        <span>${task.completedAt ? icon('check') : '0' + (index + 1)}</span>
+        <strong title="${esc(task.title)}">${esc(task.title)}</strong>
+        <time>${minutes(task.estimatedMinutes)}</time>
+        ${task.completedAt ? '' : running ? button('pause','pause',ui('Pause focus')) :
+          button('play','play',esc(action + ' · ' + task.title))}
+      </div>`;
+    }).join('') : '';
   $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} ${ui('Completed')} <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
     (tasks.length?'':emptyList(q || applied.length));
   // Partial renders from search and sorting also replace the paused timer.
@@ -406,7 +430,7 @@ function renderSlots() {
   const hadFocus = results.contains(document.activeElement);
   results.innerHTML = suggestions.length ? suggestions.map(({task, remainingSeconds}) => {
     const remaining = ui('{0}m left', Math.ceil(remainingSeconds / 60));
-    const when = !task.dueAt ? ui('Inbox') : dayKey(task.dueAt) === today ? ui('Today') : ui('Overdue');
+    const when = !task.dueAt ? ui('Inbox') : dayKey(visibleStart(task,today)) === today ? ui('Today') : ui('Overdue');
     const label = `${action} ${task.title} · ${when} · ${remaining}`;
     return `<button type="button" class="slotMatch" data-id="${task.id}" data-action="play"
         title="${esc(label)}" aria-label="${esc(label)}">
@@ -773,6 +797,7 @@ document.addEventListener('click',async e=>{
     case 'filters': filterEditor();break;
     case 'planner': planner();break;
     case 'daily': openDailyReview();break;
+    case 'batch': openBatchEditor();break;
     case 'smart': openSmartPlan();break;
     case 'clearFilters': priorityFilter = dateFilter = 'all';slotMinutes = null;renderList();break;
     case 'nav': navigate(el.dataset.view);break;
@@ -2367,6 +2392,97 @@ function installCommands() {
 installCommands();
 
 
+function openBatchEditor() {
+  const candidates = [...batchCandidates];
+  if (!candidates.length) return;
+  const fields = {dueAt:tr('Reschedule', '改期'), direction:ui('Direction'), priority:ui('Priority')};
+  const form = dialog(ui('Batch edit'), `
+    <label>${tr('Edit field', '修改字段')}
+      <select id="batchField" name="field">${Object.entries(fields).map(([key,label])=>option(key,label,'dueAt')).join('')}</select>
+    </label>
+    <div data-field="dueAt">
+      <label>${tr('Plan date','计划日期')}<input type="date" name="dueAt" value="${dayKey(dateAt(1))}" min="1583-01-01" max="9999-12-31" required></label>
+      <p>${tr('Keep times, or use 09:00 for Inbox. Deadlines and custom reminders stay fixed.',
+         '保留原计划时间，无计划设为 09:00。截止日期和自定义提醒不变。')}</p>
+    </div>
+    <div data-field="direction" hidden>
+      <label>${ui('Direction')}<input name="direction" required disabled list="batchDirections" maxlength="512"></label>
+      <datalist id="batchDirections">${[...new Set(state.deck.tasks.filter(task=>!task.deletedAt).map(task=>task.direction).filter(Boolean))]
+        .map(name=>option(name,name,'')).join('')}</datalist>
+    </div>
+    <div data-field="priority" hidden>
+      <label>${ui('Priority')}<select name="priority" disabled>${['normal','important','urgent']
+        .map(key=>option(key,ui(key),'important')).join('')}</select></label>
+    </div>
+    <div class="sectionTitle">
+      <p>${tr('Listed open tasks only, excluding running or paused tasks.', '只显示列表内待办，排除专注中或暂停的任务。')}</p>
+      <button type="button" class="small" id="batchAll"></button>
+    </div>
+    <div class="batchRows" id="batchList">${candidates.map(task=>`
+      <label class="inline"><input type="checkbox" name="ids" value="${task.id}"><span>${esc(task.title)}</span><small></small></label>`).join('')}
+    </div>
+    <div class="batchRows" id="batchPreview" hidden></div>
+    `, tr('Preview changes','预览修改'), async data => {
+      if (pendingRefresh) { error(draftWarning); return false; }
+      if (preview) {
+        const ok = await change(deck=>applyBatchEdit(deck,preview));
+        if (ok) {
+          scheduleUndo = null;
+          toast(tr('Changes saved.', '修改已保存。'));
+        }
+        return ok;
+      }
+      try {
+        const field = data.get('field');
+        const result = previewBatchEdit(state.deck,data.getAll('ids'),field,data.get(field));
+        $('#batchPreview').innerHTML = result.edits.map(({task,before,overlap,late})=>`
+          <div>
+            <strong>${esc(task.title)}</strong>
+            <span>${esc(display(before))} → ${esc(display(task[field]))}</span>
+            ${overlap ? `<span class="isLate">${tr('Overlapping plans','计划重叠')}</span>` : ''}
+            ${late ? `<span class="isLate">${ui('Planned after deadline')}</span>` : ''}
+          </div>`).join('');
+        preview = result;
+        update();
+        submit.focus();
+      } catch (err) { error(err.message); }
+      return false;
+    }, `<button type="button" class="small" id="batchBack" hidden>${tr('Back', '返回')}</button>`);
+  const submit = form.querySelector('[type=submit]');
+  const checkboxes = [...form.querySelectorAll('[name=ids]')];
+  const field = $('#batchField');
+  let preview;
+  function display(value) {
+    if (field.value === 'priority') return ui(value);
+    if (field.value === 'direction') return value || ui('Uncategorized');
+    return value ? dayKey(value) + ' ' + time(value) : ui('Inbox');
+  }
+  function update() {
+    const total = checkboxes.filter(input=>input.checked).length;
+    $('#formError').textContent = '';
+    $('#batchAll').textContent = total === candidates.length ? tr('Clear','清空') : tr('Select all','全选');
+    $('#batchList').hidden = $('#batchAll').parentElement.hidden = field.parentElement.hidden = !!preview;
+    $('#batchPreview').hidden = $('#batchBack').hidden = !preview;
+    for (const group of form.querySelectorAll('[data-field]')) {
+      group.hidden = !!preview || group.dataset.field !== field.value;
+      group.querySelector('input, select').disabled = group.hidden;
+    }
+    if (!preview) form.querySelectorAll('#batchList small').forEach((el,i)=>el.textContent = display(candidates[i][field.value]));
+    submit.disabled = !total;
+    submit.textContent = preview
+      ? tr(preview.edits.length === 1 ? 'Apply to 1 task' : `Apply to ${preview.edits.length} tasks`, `确认修改 ${preview.edits.length} 项`)
+      : tr(`Preview changes (${total})`, `预览修改（${total}）`);
+  }
+  $('#batchBack').onclick = () => { preview = undefined; update(); field.focus(); };
+  $('#batchAll').onclick = () => {
+    const all = checkboxes.every(input=>input.checked);
+    checkboxes.forEach(input=>input.checked = !all);
+    update();
+  };
+  form.onchange = update;
+  update();
+}
+
 function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morning') {
   const form = dialog(tr('Daily review', '每日回顾'), `
     <div id="dailyReview">
@@ -2391,6 +2507,14 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
 
   function paintTop() {
     const count = review.top.filter(task => task.completedAt).length;
+    const carried = dailyPreferences(state.deck, state.daily)?.tomorrow?.ids ?? [];
+    const carryButton = task => {
+      if (task.completedAt) return '';
+      const enabled = carried.includes(task.id);
+      const label = enabled ? tr('Remove from tomorrow','取消带到明天') : tr('Carry to tomorrow','带到明天');
+      return `<button type="button" class="icon" data-daily-carry="${task.id}" title="${label}"
+          aria-pressed="${enabled}" aria-label="${label} · ${esc(task.title)}">${icon(enabled ? 'check' : 'arrow')}</button>`;
+    };
     $('#dailyTop').innerHTML = heading(tr("Today's top 3", '今天最重要的三项'),
       `${count}/${review.top.length} ${tr('done', '已完成')}`) +
       (review.top.length ? review.top.map((task, index) => `
@@ -2398,10 +2522,13 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
           <span>${task.completedAt ? icon('check') : '0' + (index + 1)}</span>
           <strong>${esc(task.title)}</strong><time>${minutes(task.estimatedMinutes)}</time>
           ${mode === 'morning' ? `<button type="button" class="icon" data-daily-remove="${task.id}"
-            aria-label="${tr('Remove from top 3', '从重点中移除')} · ${esc(task.title)}">${icon('close')}</button>` : ''}
+            aria-label="${tr('Remove from top 3', '从重点中移除')} · ${esc(task.title)}">${icon('close')}</button>` : carryButton(task)}
         </div>`).join('') : empty(mode === 'morning'
-          ? tr('Pick up to three open tasks below. Your choices reset tomorrow.', '从下方选择最多三项待办，次日自动重置。')
+          ? tr('Choose up to three. Removing a pick also removes it from tomorrow.', '最多选择三项。移出重点也会取消带到明天。')
           : tr('No priorities chosen today.', '今天未设置重点任务。')));
+    if (mode === 'evening' && review.top.length > count) {
+      $('#dailyTop').insertAdjacentHTML('beforeend', `<p>${tr('Use the arrow to keep a pick tomorrow without changing its plan.', '点箭头把重点带到明天，计划不变。')}</p>`);
+    }
   }
 
   function morning() {
@@ -2436,8 +2563,9 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
     const selected = new Set(review.top.map(task => task.id));
     $('#dailyList').innerHTML = tasks.length ? tasks.slice(0, limit).map(task => {
       const chosen = selected.has(task.id);
-      const day = task.dueAt && dayKey(task.dueAt);
-      const plan = !day ? tr('Inbox', '收件箱') : day === review.day ? time(task.dueAt) : day;
+      const shown = visibleStart(task,review.day);
+      const day = shown && dayKey(shown);
+      const plan = !day ? tr('Inbox', '收件箱') : day === review.day ? time(shown) : day;
       const deadline = task.deadlineDay ? tr('Deadline ', '截止 ') + task.deadlineDay : '';
       const info = [task.direction, plan, deadline, task.completedAt && tr('Done', '已完成')].filter(Boolean).join(' · ');
       return `<button type="button" class="dailyCandidate" data-daily-pick="${task.id}" aria-pressed="${chosen}"
@@ -2512,15 +2640,16 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
     } else if (data.dailyTomorrow !== undefined) {
       if (pendingRefresh) return error(draftWarning);
       if (review.tomorrowIDs.length) openSmartPlan(review.tomorrowIDs);
-    } else if (data.dailyPick || data.dailyRemove) {
-      const id = data.dailyPick || data.dailyRemove;
+    } else if (data.dailyPick || data.dailyRemove || data.dailyCarry) {
+      const id = data.dailyPick || data.dailyRemove || data.dailyCarry;
       const ids = review.top.map(task => task.id);
       const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id];
       form.inert = true;
       let ok;
       try {
         ok = await change((deck, copy) => {
-          const result = setDailyPriorities(deck, copy.daily, next, review.day);
+          const result = data.dailyCarry ? toggleDailyCarry(deck, copy.daily, id, review.day)
+            : setDailyPriorities(deck, copy.daily, next, review.day);
           if (result === null) throw new Error(tr('Tasks or date changed. Reopen the daily review.', '任务或日期已变更，请重新打开每日回顾。'));
           copy.daily = result;
         });
@@ -2528,8 +2657,8 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
       if (!ok || !form.isConnected || !modal.open) return;
       const scroll = modal.scrollTop;
       draw();
-      const focus = data.dailyRemove ? form.querySelector('[data-daily-remove]') : form.querySelector(`[data-daily-pick="${id}"]`);
-      (focus || $('#dailySearch')).focus({preventScroll:true});
+      const focus = data.dailyCarry ? form.querySelector(`[data-daily-carry="${id}"]`) : data.dailyRemove ? form.querySelector('[data-daily-remove]') : form.querySelector(`[data-daily-pick="${id}"]`);
+      (focus || $('#dailySearch') || form.querySelector('[data-daily-mode]')).focus({preventScroll:true});
       modal.scrollTop = scroll;
     }
   });

@@ -568,6 +568,17 @@ struct LogicCheck {
         let saved = try TaskDatabase(url: url).loadScheduleState().tasks
         precondition(saved.count == 2 && saved.contains { $0.id == lock.id && $0.scheduleLocked })
         let split = saved.first { $0.id == task.id }!
+        let monday = at(3 * 1440 + 480)
+        let review = DailyReview(tasks: [split], sessions: [], active: nil, now: monday, calendar: calendar)
+        precondition(review.carryover.isEmpty && review.plan.tasks.count == 1 && review.plan.plannedMinutes == 60)
+        precondition(review.tomorrowIDs == [split.id] && split.visibleStart(on: monday, calendar: calendar) == parts[2].startAt)
+        precondition(!store.tasks(for: .overdue, reference: monday).contains { $0.id == split.id })
+        precondition(store.tasks(for: .overdue, reference: at(4 * 1440 + 480)).contains { $0.id == split.id })
+        let friday = DailyReview(tasks: [split], sessions: [], active: nil, now: day, calendar: calendar)
+        precondition(friday.tomorrowIDs.isEmpty && friday.plan.plannedMinutes == 90 && friday.plan.tasks.count == 1)
+        let widget = LocalWidgetSnapshot(tasks: [split], language: .english, now: day, calendar: calendar)
+        precondition(widget.day(at: day, calendar: calendar)?.rows.first?.estimatedMinutes == 90)
+        precondition(split.deadlineReference == parts[2].end.addingTimeInterval(-1))
         precondition(split.plannedBlocks == parts && split.estimatedMinutes == 150)
         precondition(Planner.blocks(tasks: saved, on: day, calendar: calendar).count == 3)
         precondition(!Planner.canPlace(split, at: at(700), calendar: calendar))
@@ -836,6 +847,43 @@ struct LogicCheck {
         let nextDay = DailyTopPicks(day: DayStamp.string(next, calendar: calendar), workspace: original.workspace,
                                    tasks: tasks, defaults: defaults)
         precondition(nextDay.ids.isEmpty)
+        precondition(!saved.toggleCarry(early, defaults: defaults, calendar: calendar))
+        precondition(saved.toggleCarry(late, defaults: defaults, calendar: calendar))
+        precondition(saved.toggleCarry(inbox, defaults: defaults, calendar: calendar))
+        precondition(saved.toggleCarry(late, defaults: defaults, calendar: calendar))
+        let carried = DailyTopPicks(day: DayStamp.string(next, calendar: calendar), workspace: original.workspace,
+                                    tasks: tasks, defaults: defaults, calendar: calendar)
+        precondition(carried.ids == [inbox.id] && carried.tomorrow == nil)
+        let widget = LocalWidgetSnapshot(tasks: tasks, language: .english, now: now, calendar: calendar,
+                                         workspace: original.workspace, defaults: defaults)
+        precondition(widget.day(at: day, calendar: calendar)?.rows.map(\.id) == [late.id, inbox.id])
+        precondition(widget.day(at: next, calendar: calendar)?.isTop == true)
+        precondition(widget.day(at: next, calendar: calendar)?.rows.map(\.id) == [inbox.id])
+        let afterCarry = try db.loadScheduleState()
+        precondition(original == afterCarry)
+        let pausedTasks = TaskDatabase.ScheduleState(tasks: tasks, sessions: original.sessions, active: timer, workspace: original.workspace)
+        var locked = open
+        locked.scheduleLocked = true
+        let lockedState = TaskDatabase.ScheduleState(tasks: [locked], sessions: [], active: nil, workspace: original.workspace)
+        precondition((try? BatchEdit(state: lockedState, ids: [locked.id], action: .reschedule(next), calendar: calendar)) == nil)
+        for excluded in [live.id, done.id, removed.id, UUID()] {
+            precondition((try? BatchEdit(state: pausedTasks, ids: [inbox.id, excluded],
+                                         action: .priority(.urgent), calendar: calendar)) == nil)
+        }
+        let ids: Set<UUID> = [inbox.id, open.id]
+        let batch = try BatchEdit(state: original, ids: ids, action: .reschedule(next), calendar: calendar)
+        precondition(batch.changed.count == 2 && batch.afterDeadline == [inbox.id])
+        precondition(batch.changed.first { $0.id == inbox.id }?.dueAt == next.addingTimeInterval(9 * 3_600))
+        let priority = try BatchEdit(state: original, ids: ids, action: .priority(.urgent), calendar: calendar)
+        let applied = try db.applyBatch(expected: original, replacements: priority.changed)
+        precondition(applied.filter { ids.contains($0.id) }.allSatisfy { $0.priority == .urgent })
+        precondition((try? db.applyBatch(expected: original, replacements: batch.changed)) == nil)
+        let latest = try db.loadScheduleState()
+        precondition(latest.tasks == applied)
+        let direction = try BatchEdit(state: latest, ids: ids, action: .direction(" Work "), calendar: calendar)
+        let moved = try db.applyBatch(expected: latest, replacements: direction.changed)
+        precondition(moved.filter { ids.contains($0.id) }.allSatisfy { $0.direction == "Work" && $0.priority == .urgent })
+
         let imported = try db.previewImport(encodeLegacyTasks(tasks))
         try db.applyImport(imported)
         let replaced = try db.loadScheduleState()

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {newDeck, saveTask, smartPreview, applySmartPlan, undoSmartPlan, focusStart, focusPause,
-  budget, planBlocks, tasksFor, plannerConflicts, movePlan, parseDeck, serializeDeck, scheduleMoves} from '../web/model.mjs';
+  dailyReview, visibleStart, displayMinutes, deadlineReference, budget, planBlocks, tasksFor, plannerConflicts, movePlan, parseDeck, serializeDeck, scheduleMoves} from '../web/model.mjs';
 
 const day = '2027-05-12';
 const at = (h,m=0) => new Date(2027,4,12,h,m);
@@ -100,6 +100,15 @@ test('split across lunch and a weekend, honor busy intervals, persist and undo t
   assert.equal(deck.tasks.length,2);
   assert.equal(planBlocks(deck,target).length,3);
   assert.equal(budget(deck,friday(9)).planned,120);
+  assert.equal(budget(deck,friday(9)).total,2);
+  assert.equal(displayMinutes(task,'2027-05-14'),90);
+  assert.equal(displayMinutes(task,'2027-05-17'),60);
+  assert.equal(visibleStart(task,'2027-05-17'),iso(monday(9)));
+  assert.equal(deadlineReference(task),'2027-05-17');
+  assert.equal(dailyReview(deck,null,friday(10)).tomorrowIDs.length,0);
+  assert.ok(!dailyReview(deck,null,monday(8)).overdue.includes(task));
+  assert.ok(!tasksFor(deck,'overdue',monday(8)).includes(task));
+  assert.ok(tasksFor(deck,'overdue',new Date(2027,4,18,8)).includes(task));
   assert.equal(budget(deck,monday(9)).planned,60);
   assert.deepEqual(tasksFor(deck,'today',monday(9)),[task]);
   assert.deepEqual(plannerConflicts(deck,locked,monday(9,30)),[task]);

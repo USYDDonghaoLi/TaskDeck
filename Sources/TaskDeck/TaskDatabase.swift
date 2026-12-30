@@ -235,6 +235,29 @@ final class TaskDatabase {
         }
     }
 
+    func applyBatch(expected: ScheduleState, replacements: [TaskItem]) throws -> [TaskItem] {
+        try requireWritable()
+        return try modify(reason: nil) { database in
+            let snapshot = try readScheduleState(database)
+            guard snapshot == expected, !replacements.isEmpty,
+                  Set(replacements.map(\.id)).count == replacements.count else {
+                throw TaskDatabaseError(operation: "Batch edit", message: "Review the latest tasks before editing")
+            }
+            let changes = Dictionary(uniqueKeysWithValues: replacements.map { ($0.id, $0) })
+            let eligible = Set(snapshot.tasks.filter {
+                !$0.isDeleted && !$0.isCompleted && $0.id != snapshot.active?.taskID
+            }.map(\.id))
+            guard eligible.isSuperset(of: changes.keys),
+                  replacements.allSatisfy({ !$0.isDeleted && !$0.isCompleted && $0.hasValidScheduleFields }) else {
+                throw TaskDatabaseError(operation: "Batch edit", message: "Selection changed")
+            }
+            let backup = try backupUnderWriteLock(reason: "batch-edit")
+            try validateDatabase(at: backup)
+            try syncTasks(snapshot.tasks.map { changes[$0.id] ?? $0 }, in: database, replacingAll: false)
+            return try readTasks(database)
+        }
+    }
+
     // Validate the preview or undo under the same lock that updates the dates.
     // Neither a failed validation nor a partial batch can change the plan.
     func updateSchedule(reason: String, changes: (ScheduleState) throws -> [TaskItem]) throws -> [TaskItem] {

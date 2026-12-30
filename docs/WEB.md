@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.5.0 (Build 36) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.6.0 (Build 37) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.6.0 · Daily priorities and batch edits
+
+Pin today's priorities and start focus directly. Carry chosen items into tomorrow's priorities without changing their dates. The Mac menu bar and widget prioritize today's picks. Preview dates, direction and priority changes in batches. Active timers, split blocks and locks are protected. Carryover uses the last planned day. Budgets and widgets total each day’s parts. Deadline warnings use the last occupied second.
 
 ### 3.5.0 · Multi-day smart scheduling
 

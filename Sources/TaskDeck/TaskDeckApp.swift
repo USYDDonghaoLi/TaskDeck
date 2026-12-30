@@ -3,9 +3,7 @@ import Carbon.HIToolbox
 import Combine
 import QuartzCore
 import SwiftUI
-#if TASKDECK_LOCAL_WIDGET
 import WidgetKit
-#endif
 
 @main
 @MainActor
@@ -17,9 +15,7 @@ struct TaskDeckApp: App {
     @StateObject private var focusExperience: FocusExperienceController
     @StateObject private var focusHUD: FocusHUDController
     @StateObject private var quickCapture: QuickCaptureController
-    #if TASKDECK_LOCAL_WIDGET
     private let widgetUpdates: AnyCancellable
-    #endif
 
     init() {
         let store = TaskStore()
@@ -29,13 +25,15 @@ struct TaskDeckApp: App {
         #if TASKDECK_LOCAL_WIDGET
         let dates = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
             .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange),
-                   NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification))
+                   NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification),
+                   NotificationCenter.default.publisher(for: DailyTopPicks.didChange))
             .map { _ in Date() }
             .prepend(Date())
         widgetUpdates = store.$tasks.combineLatest(language.$current, store.$persistenceError, dates)
             .map { tasks, language, error, _ -> LocalWidgetSnapshot? in
                 guard error == nil else { return nil }
-                return LocalWidgetSnapshot(tasks: tasks, language: language, now: Date())
+                return LocalWidgetSnapshot(tasks: tasks, language: language, now: Date(),
+                                           workspace: store.dailyWorkspace, defaults: .standard)
             }
             .removeDuplicates()
             .sink { snapshot in
@@ -49,6 +47,13 @@ struct TaskDeckApp: App {
                 } catch {
                     NSLog("TaskDeck could not publish the local widget snapshot.")
                 }
+                WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+            }
+        #else
+        widgetUpdates = NotificationCenter.default.publisher(for: DailyTopPicks.didChange)
+            .map { _ in () }.prepend(()).sink { _ in
+                let shared = UserDefaults(suiteName: TaskDeckShared.appGroupIdentifier)
+                shared?.set(UserDefaults.standard.data(forKey: DailyTopPicks.key), forKey: DailyTopPicks.key)
                 WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
             }
         #endif
@@ -400,6 +405,16 @@ private struct MenuBarQuickAddView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(language.text("关闭并保留草稿", "Close and keep draft"))
                 }
+            }
+            if close == nil, !store.dailyTop.isEmpty {
+                let picks = store.dailyTop
+                HStack {
+                    Label(language.text("今日重点", "Today's top 3"), systemImage: "star.fill")
+                    Spacer()
+                    Text(language.format("已完成 %d/%d", "%d/%d done", picks.filter(\.isCompleted).count, picks.count))
+                }
+                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(DeckTheme.cyan)
             }
             VStack(alignment: .leading, spacing: 6) {
                 TextField(language.text("输入任务", "Enter a task"), text: $draft.raw)

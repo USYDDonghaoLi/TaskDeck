@@ -373,6 +373,23 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         return true
     }
 
+    var lastPlanStart: Date? { plannedBlocks.last?.startAt ?? dueAt }
+    var deadlineReference: Date? { plannedBlocks.last?.end.addingTimeInterval(-1) ?? dueAt }
+
+    // Labels prefer the first block on the displayed day, then the next booking.
+    // Only tasks with no remaining bookings display their final past start.
+    func visibleStart(on day: Date, calendar: Calendar = .current) -> Date? {
+        guard !plannedBlocks.isEmpty else { return dueAt }
+        let lower = calendar.startOfDay(for: day)
+        return plannedBlocks.first { $0.startAt >= lower }?.startAt ?? lastPlanStart
+    }
+
+    func displayMinutes(on day: Date, calendar: Calendar = .current) -> Int {
+        guard !plannedBlocks.isEmpty else { return estimatedMinutes }
+        let minutes = plannedMinutes(on: day, calendar: calendar)
+        return minutes > 0 ? minutes : estimatedMinutes
+    }
+
     func plannedMinutes(on day: Date, calendar: Calendar) -> Int {
         scheduleParts.reduce(0) { $0 + (calendar.isDate($1.startAt, inSameDayAs: day) ? $1.minutes : 0) }
     }
@@ -685,4 +702,94 @@ struct ReportSnapshot: Equatable {
 
     var completedCount: Int { completed.count }
     var estimatedMinutes: Int { completed.reduce(0) { $0 + $1.estimatedMinutes } }
+}
+
+// Keep daily choices out of task archives. Older v1 records omit tomorrow.
+struct DailyTopPicks: Codable, Equatable, Sendable {
+    struct Carry: Codable, Equatable, Sendable {
+        let day: String
+        var ids: [UUID]
+    }
+
+    static let key = "TaskDeck.dailyTopPicks.v1"
+    static let didChange = Notification.Name("TaskDeck.dailyPicksDidChange")
+    static let limit = 3
+    let day: String
+    let workspace: String?
+    private(set) var ids: [UUID] = []
+    private(set) var tomorrow: Carry?
+
+    init(day: String, workspace: String?, tasks: [TaskItem], defaults: UserDefaults = .standard,
+         calendar: Calendar = .current) {
+        self.day = day
+        self.workspace = workspace
+        guard let data = defaults.data(forKey: Self.key),
+              let saved = try? JSONDecoder().decode(Self.self, from: data),
+              saved.workspace == workspace else { return }
+        let visible = Set(tasks.lazy.filter { !$0.isDeleted }.map(\.id))
+        let open = Set(tasks.lazy.filter { !$0.isDeleted && !$0.isCompleted }.map(\.id))
+        let carried = saved.tomorrow?.day == day && saved.day != day
+        guard saved.day == day || carried else { return }
+        let selected = carried ? saved.tomorrow?.ids ?? [] : saved.ids
+        for id in selected where visible.contains(id) && !ids.contains(id) {
+            if carried, let done = tasks.first(where: { $0.id == id })?.completedAt,
+               DayStamp.string(done, calendar: calendar) != day { continue }
+            ids.append(id)
+            if ids.count == Self.limit { break }
+        }
+        if let next = saved.tomorrow, next.day == nextDay(calendar) {
+            let retained = next.ids.filter { open.contains($0) }
+            if !retained.isEmpty && retained.count <= Self.limit && Set(retained).count == retained.count {
+                tomorrow = Carry(day: next.day, ids: retained)
+            }
+        }
+    }
+
+    private func nextDay(_ calendar: Calendar) -> String? {
+        guard let today = DayStamp.date(day, calendar: calendar),
+              let next = calendar.date(byAdding: .day, value: 1, to: today) else { return nil }
+        return DayStamp.string(next, calendar: calendar)
+    }
+
+    @discardableResult
+    mutating func toggle(_ task: TaskItem, defaults: UserDefaults = .standard) -> Bool {
+        var next = self
+        if let index = ids.firstIndex(of: task.id) {
+            next.ids.remove(at: index)
+            next.tomorrow?.ids.removeAll { $0 == task.id }
+            if next.tomorrow?.ids.isEmpty == true { next.tomorrow = nil }
+        } else {
+            guard !task.isCompleted, !task.isDeleted, ids.count < Self.limit else { return false }
+            next.ids.append(task.id)
+        }
+        return save(next, defaults: defaults)
+    }
+
+    @discardableResult
+    mutating func toggleCarry(_ task: TaskItem, defaults: UserDefaults = .standard,
+                              calendar: Calendar = .current) -> Bool {
+        guard ids.contains(task.id), !task.isCompleted, !task.isDeleted,
+              let day = nextDay(calendar) else { return false }
+        var next = self
+        var selected = tomorrow?.ids ?? []
+        if selected.contains(task.id) { selected.removeAll { $0 == task.id } }
+        else { selected.append(task.id) }
+        guard selected.count <= Self.limit else { return false }
+        next.tomorrow = selected.isEmpty ? nil : Carry(day: day, ids: selected)
+        return save(next, defaults: defaults)
+    }
+
+    private mutating func save(_ next: Self, defaults: UserDefaults) -> Bool {
+        guard let data = try? JSONEncoder().encode(next) else { return false }
+        defaults.set(data, forKey: Self.key)
+        self = next
+        if defaults === UserDefaults.standard {
+            NotificationCenter.default.post(name: Self.didChange, object: nil)
+        }
+        return true
+    }
+
+    func orderedTasks(in tasks: [TaskItem]) -> [TaskItem] {
+        ids.compactMap { id in tasks.first { $0.id == id && !$0.isDeleted } }
+    }
 }

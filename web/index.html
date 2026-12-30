@@ -54,12 +54,14 @@
             <button type="button" class="icon" data-action="budget" data-icon="edit" aria-label="Edit daily budget" title="Edit daily budget"></button>
           </div>
           <div id="planDetails" hidden></div>
+          <div id="dailyPins" hidden></div>
         </section>
         <div id="listHead">
           <div id="listSummary">
             <h2 id="listHeading"><span id="listName"></span><span class="badge"></span></h2>
             <button id="clearFilters" type="button" class="icon" data-action="clearFilters" aria-label="Clear filters" title="Clear filters" data-icon="close" hidden></button>
           </div>
+          <button class="small" id="batchButton" type="button" data-action="batch" aria-haspopup="dialog" aria-label="Batch edit" title="Batch edit" hidden><span data-icon="steps"></span><span class="toolText">Batch edit</span></button>
           <button class="small" id="plannerButton" type="button" data-action="planner" aria-haspopup="dialog" aria-label="Planner" title="Planner"><span data-icon="week"></span><span class="toolText">Planner</span></button>
           <div id="slotPicker" hidden>
             <button type="button" id="slotToggle" class="small" aria-expanded="false" aria-controls="slotOptions" title="Available time">

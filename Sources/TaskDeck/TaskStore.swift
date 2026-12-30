@@ -153,7 +153,7 @@ struct SlotSuggestion: Equatable, Sendable {
         }
         return tasks.compactMap { task -> SlotSuggestion? in
             guard !task.isCompleted, !task.isDeleted, task.id != activeID,
-                  task.dueAt.map({ $0 < tomorrow }) ?? true else { return nil }
+                  task.visibleStart(on: now, calendar: calendar).map({ $0 < tomorrow }) ?? true else { return nil }
             let remaining = task.estimatedMinutes * 60 - recorded[task.id, default: 0]
             guard remaining > 0, remaining <= limit else { return nil }
             return SlotSuggestion(task: task, remainingSeconds: remaining)
@@ -191,6 +191,71 @@ struct SmartSchedulePreview {
     }
 }
 
+struct BatchEdit {
+    enum Action {
+        case reschedule(Date), direction(String), priority(TaskPriority)
+    }
+
+    let original: TaskDatabase.ScheduleState
+    let changed: [TaskItem]
+    let overlaps: Set<UUID>
+    let afterDeadline: Set<UUID>
+    let zone: String
+
+    private static func reschedule(_ item: inout TaskItem, to day: Date, calendar: Calendar) throws {
+        guard item.dueAt.map({ !calendar.isDate($0, inSameDayAs: day) }) ?? true else { return }
+        let clock = item.dueAt.map { calendar.dateComponents([.hour, .minute, .second], from: $0) }
+        guard let slot = Planner.slot(on: day, minute: (clock?.hour ?? 9) * 60 + (clock?.minute ?? 0),
+                                      calendar: calendar) else { throw SmartScheduleError.invalidSelection }
+        let date = slot.addingTimeInterval(Double(clock?.second ?? 0))
+        guard Planner.canPlace(item, at: date, calendar: calendar) else { throw SmartScheduleError.invalidSelection }
+        item.dueAt = date
+    }
+
+    init(state: TaskDatabase.ScheduleState, ids: Set<UUID>, action: Action, calendar: Calendar = .current) throws {
+        guard !ids.isEmpty, state.active.map({ !ids.contains($0.taskID) }) ?? true else {
+            throw SmartScheduleError.invalidSelection
+        }
+        let local = DayStamp.gregorian(calendar.timeZone)
+        var updated = state.tasks
+        var edits: [TaskItem] = []
+        var selected = 0
+        for index in updated.indices where ids.contains(updated[index].id) {
+            var item = updated[index]
+            guard !item.isCompleted, !item.isDeleted else { throw SmartScheduleError.invalidSelection }
+            selected += 1
+            switch action {
+            case .reschedule(let day):
+                try Self.reschedule(&item, to: day, calendar: local)
+            case .direction(let value):
+                let direction = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard TaskItem.hasTitle(direction) else { throw SmartScheduleError.invalidSelection }
+                item.direction = direction
+            case .priority(let priority):
+                item.priority = priority
+            }
+            if item != updated[index] {
+                edits.append(item)
+                updated[index] = item
+            }
+        }
+        guard selected == ids.count else { throw SmartScheduleError.stale }
+        var conflicts = Set<UUID>(), late = Set<UUID>()
+        if case .reschedule = action {
+            for item in edits {
+                guard let start = item.dueAt else { continue }
+                if !Planner.conflicts(for: item, at: start, tasks: updated).isEmpty { conflicts.insert(item.id) }
+                if let day = item.deadlineDay, DayStamp.string(start, calendar: local) > day { late.insert(item.id) }
+            }
+        }
+        original = state
+        changed = edits
+        overlaps = conflicts
+        afterDeadline = late
+        zone = local.timeZone.identifier
+    }
+}
+
 @MainActor
 final class TaskStore: ObservableObject {
     @Published private(set) var tasks: [TaskItem] = []
@@ -204,6 +269,11 @@ final class TaskStore: ObservableObject {
     private let calendar: Calendar
     private var database: TaskDatabase?
     private var loadFailed = false
+    private(set) var dailyWorkspace: String?
+    var dailyTop: [TaskItem] {
+        DailyTopPicks(day: DayStamp.string(Date(), calendar: calendar), workspace: dailyWorkspace,
+                      tasks: tasks, calendar: calendar).orderedTasks(in: tasks)
+    }
     private var calendarObserver: AnyCancellable?
     private var sharedChangeObserver: NSObjectProtocol?
 
@@ -220,14 +290,17 @@ final class TaskStore: ObservableObject {
                 legacyTaskURL: legacyTaskURL
             )
             self.database = database
-            tasks = try database.loadTasks()
+            let state = try database.loadScheduleState()
+            dailyWorkspace = state.workspace
+            tasks = state.tasks
         } catch {
             loadFailed = true
             persistenceError = "任务数据库读取失败，旧 JSON 与数据库文件均已保留。"
             NSLog("TaskDeck could not initialize task database: %@", error.localizedDescription)
         }
         calendarObserver = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
-            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange),
+                   NotificationCenter.default.publisher(for: DailyTopPicks.didChange))
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
         sharedChangeObserver = DistributedNotificationCenter.default().addObserver(
@@ -265,7 +338,7 @@ final class TaskStore: ObservableObject {
             return activeTasks.filter { !$0.isCompleted && $0.dueAt == nil }
         case .overdue:
             let start = calendar.startOfDay(for: reference)
-            return activeTasks.filter { !$0.isCompleted && ($0.dueAt ?? .distantFuture) < start }
+            return activeTasks.filter { !$0.isCompleted && ($0.lastPlanStart ?? .distantFuture) < start }
         case .tomorrow, .nextSevenDays:
             let start = calendar.startOfDay(for: reference)
             let from = filter == .tomorrow ? calendar.date(byAdding: .day, value: 1, to: start) ?? start : start
@@ -495,6 +568,28 @@ final class TaskStore: ObservableObject {
                                     placements: placements, budget: budget, otherDays: otherDays)
     }
 
+    func batchState() throws -> TaskDatabase.ScheduleState {
+        guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
+        return try database.loadScheduleState()
+    }
+
+    func applyBatch(_ edit: BatchEdit) throws {
+        guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
+        guard !edit.changed.isEmpty, calendar.timeZone.identifier == edit.zone else { throw SmartScheduleError.stale }
+        do {
+            tasks = try database.applyBatch(expected: edit.original, replacements: edit.changed)
+        } catch {
+            refreshFromDisk()
+            throw error
+        }
+        persistenceError = nil
+        lastSchedule = nil
+        #if !TASKDECK_LOCAL_WIDGET
+        WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+        #endif
+        TaskDeckShared.notifyDataChanged()
+    }
+
     func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date()) throws {
         let moved = preview.movedTasks
         guard !moved.isEmpty else { throw SmartScheduleError.noMoves }
@@ -565,6 +660,7 @@ final class TaskStore: ObservableObject {
               current.notes == expected.notes, current.priority == expected.priority,
               current.estimatedMinutes == expected.estimatedMinutes,
               current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
+              current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
               current.plannedBlocks == expected.plannedBlocks, current.scheduleLocked == expected.scheduleLocked,
               current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
               current.recurrenceFromCompletion == expected.recurrenceFromCompletion,
@@ -595,6 +691,7 @@ final class TaskStore: ObservableObject {
                   current.reminderAt?.timeIntervalSince1970 == task.reminderAt?.timeIntervalSince1970,
                   current.priority == task.priority,
                   current.estimatedMinutes == task.estimatedMinutes,
+                  current.recurrenceAnchorDay == task.recurrenceAnchorDay,
                   current.plannedBlocks == task.plannedBlocks, current.scheduleLocked == task.scheduleLocked,
                   current.recurrence == task.recurrence, current.recurrenceInterval == task.recurrenceInterval,
                   current.recurrenceFromCompletion == task.recurrenceFromCompletion,
@@ -756,7 +853,9 @@ final class TaskStore: ObservableObject {
     func refreshFromDisk() {
         guard let database else { return }
         do {
-            tasks = try database.loadTasks()
+            let state = try database.loadScheduleState()
+            dailyWorkspace = state.workspace
+            tasks = state.tasks
             loadFailed = false
             persistenceError = nil
         } catch {
@@ -861,7 +960,7 @@ final class TaskStore: ObservableObject {
         case .all:
             return true
         case .overdue:
-            guard let dueAt = task.dueAt else { return false }
+            guard let dueAt = task.lastPlanStart else { return false }
             return !task.isCompleted && dueAt < reference
         case .today:
             return task.plannedMinutes(on: reference, calendar: calendar) > 0

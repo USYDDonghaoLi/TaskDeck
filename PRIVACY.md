@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+每日重点和顺延选项只保存在本机。Mac 小组件快照可包含重点任务标题和进度。
+
 时间块和计划锁定状态会跟随任务写入本地数据库或浏览器存储及 JSON 备份。
 
 完整 JSON 备份可包含当前专注目标秒数。网页示例转为个人任务后，其专注历史会一并导出。
@@ -65,6 +67,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Daily picks and carryover choices stay local. The Mac widget snapshot can contain priority titles and progress.
 
 Plan blocks and schedule locks are stored with each task and included in JSON backups.
 

@@ -166,8 +166,8 @@ private struct DesktopTaskRow: View {
                     }
                     Text(task.displayDirection(in: language.current))
                         .lineLimit(1)
-                    Label(DailyPlan.duration(task.estimatedMinutes), systemImage: "timer")
-                    if let dueAt = task.dueAt {
+                    Label(DailyPlan.duration(task.displayMinutes(on: Date())), systemImage: "timer")
+                    if let dueAt = task.visibleStart(on: Date()) {
                         Label(dueAt.formatted(.dateTime.hour().minute().locale(language.current.locale)),
                               systemImage: task.reminderEnabled && task.reminderAt == nil ? "bell.fill" : "clock")
                     }

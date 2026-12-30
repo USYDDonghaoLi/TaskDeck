@@ -26,20 +26,22 @@ struct TaskDeckWidgetEntry: TimelineEntry {
     let pending: [TaskItem]
     let totalCount: Int
     let completedCount: Int
+    let isTop: Bool
     let unavailable: Bool
 
     var openCount: Int { totalCount - completedCount }
     var progress: Double { totalCount == 0 ? 0 : Double(completedCount) / Double(totalCount) }
     var completionPercent: Int { totalCount == 0 ? 0 : Int(100.0 * Double(completedCount) / Double(totalCount)) }
 
-    init(date: Date, tasks: [TaskItem], language: AppLanguage, unavailable: Bool = false) {
+    init(date: Date, tasks: [TaskItem], language: AppLanguage, unavailable: Bool = false, top: [TaskItem] = []) {
         let plan = DailyPlan(tasks: tasks, on: date)
         self.date = date
         self.language = language
         self.unavailable = unavailable
-        pending = Array(plan.pending.prefix(6))
-        totalCount = plan.tasks.count
-        completedCount = plan.completedCount
+        isTop = !top.isEmpty
+        pending = top.isEmpty ? Array(plan.pending.prefix(6)) : top.filter { !$0.isCompleted }
+        totalCount = top.isEmpty ? plan.tasks.count : top.count
+        completedCount = top.isEmpty ? plan.completedCount : top.count - pending.count
     }
 
     #if TASKDECK_LOCAL_WIDGET
@@ -47,6 +49,7 @@ struct TaskDeckWidgetEntry: TimelineEntry {
         self.date = date
         self.language = language
         unavailable = false
+        isTop = day.isTop == true
         pending = day.rows.map {
             TaskItem(id: $0.id, direction: $0.direction, title: $0.title, estimatedMinutes: $0.estimatedMinutes)
         }
@@ -83,9 +86,16 @@ private enum WidgetData {
             }
             #else
             guard let url = sharedURL else { throw CocoaError(.fileReadNoPermission) }
-            let tasks = try TaskDatabase(url: url, readOnly: true).loadTasks()
+            let state = try TaskDatabase(url: url, readOnly: true).loadScheduleState()
+            let defaults = UserDefaults(suiteName: TaskDeckShared.appGroupIdentifier)
             let language = TaskDeckShared.storedLanguage()
-            return dates.map { TaskDeckWidgetEntry(date: $0, tasks: tasks, language: language) }
+            return dates.map { date in
+                let top = defaults.map {
+                    DailyTopPicks(day: DayStamp.string(date), workspace: state.workspace, tasks: state.tasks,
+                                  defaults: $0).orderedTasks(in: state.tasks)
+                } ?? []
+                return TaskDeckWidgetEntry(date: date, tasks: state.tasks, language: language, top: top)
+            }
             #endif
         } catch {
             log.error("Widget data unavailable (code: \((error as NSError).code, privacy: .public))")
@@ -265,7 +275,7 @@ private struct SmallProgressView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(width: 58)
-                    Text(text("今日", "TODAY"))
+                    Text(entry.isTop ? text("重点", "TOP 3") : text("今日", "TODAY"))
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.5)
                         .foregroundStyle(ink.secondary)
@@ -305,7 +315,7 @@ private struct TaskListWidgetView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(ink.cyan)
                     .widgetAccentable()
-                Text("TASKDECK // TODAY")
+                Text(entry.isTop ? text("TASKDECK // 重点", "TASKDECK // TOP 3") : "TASKDECK // TODAY")
                     .font(.system(size: 13, weight: .black, design: .rounded))
                     .tracking(0.6)
                     .foregroundStyle(ink.cyan)
@@ -326,13 +336,14 @@ private struct TaskListWidgetView: View {
 
             Rectangle().fill(ink.rule).frame(height: 1)
             if visibleTasks.isEmpty {
-                Label(text("今日队列已清空", "TODAY'S QUEUE IS CLEAR"), systemImage: "checkmark.seal.fill")
+                Label(entry.isTop ? text("重点已完成", "TOP TASKS COMPLETE")
+                      : text("今日队列已清空", "TODAY'S QUEUE IS CLEAR"), systemImage: "checkmark.seal.fill")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(ink.lime)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ForEach(visibleTasks) { task in
-                    WidgetTaskRow(task: task, language: entry.language, showsDirection: showsDirection,
+                    WidgetTaskRow(task: task, date: entry.date, language: entry.language, showsDirection: showsDirection,
                                   isSingle: visibleTasks.count == 1)
                         .frame(maxHeight: visibleTasks.count == limit ? .infinity : (showsDirection ? 60 : 52))
                     if task.id != visibleTasks.last?.id {
@@ -355,6 +366,7 @@ private struct TaskListWidgetView: View {
 private struct WidgetTaskRow: View {
     var ink = WidgetInk()
     let task: TaskItem
+    let date: Date
     let language: AppLanguage
     let showsDirection: Bool
     let isSingle: Bool
@@ -409,9 +421,8 @@ private struct WidgetTaskRow: View {
     }
 
     private var durationText: String {
-        task.estimatedMinutes >= 60
-            ? String(format: "%.1fH", Double(task.estimatedMinutes) / 60)
-            : "\(task.estimatedMinutes)M"
+        let minutes = task.displayMinutes(on: date)
+        return minutes >= 60 ? String(format: "%.1fH", Double(minutes) / 60) : "\(minutes)M"
     }
 
     private func text(_ chinese: String, _ english: String) -> String {

@@ -25,10 +25,11 @@ struct TaskBoardView: View {
     private var groupedTasks: [(String, [TaskItem])] {
         if filter == .nextSevenDays && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let calendar = Calendar.current
-            let days = Dictionary(grouping: tasks) { calendar.startOfDay(for: $0.dueAt ?? .distantFuture) }
+            let today = Date()
+            let days = Dictionary(grouping: tasks) { calendar.startOfDay(for: $0.visibleStart(on: today) ?? .distantFuture) }
             return days.sorted { $0.key < $1.key }.map { date, items in
                 let title = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().locale(language.current.locale))
-                return (title, items.sorted { ($0.dueAt ?? .distantFuture) < ($1.dueAt ?? .distantFuture) })
+                return (title, items.sorted { ($0.visibleStart(on: today) ?? .distantFuture) < ($1.visibleStart(on: today) ?? .distantFuture) })
             }
         }
         return Dictionary(grouping: tasks, by: \.normalizedDirection)
@@ -44,6 +45,9 @@ struct TaskBoardView: View {
                     if filter == .today || filter == .inbox || filter == .overdue {
                         TodayPulse()
                     }
+                    let showPicks = filter == .today && priorityFilter == .all && dateFilter == .all &&
+                        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    DailyActions(showPicks: showPicks, visible: groups.flatMap { $0.1 }.filter { !$0.isDeleted && !$0.isCompleted })
                     if slotMinutes != nil && (filter == .today || (filter == .allTasks && direction != nil))
                         && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         TimeSlotSuggestions(minutes: $slotMinutes, direction: direction,
@@ -79,6 +83,7 @@ struct TaskBoardView: View {
                                 ForEach(group.1) { task in
                                     TaskRow(
                                         task: task,
+                                        showTomorrow: filter == .tomorrow,
                                         isHighlighted: task.id == highlightedTaskID,
                                         onEdit: onEdit
                                     )
@@ -98,6 +103,240 @@ struct TaskBoardView: View {
                     proxy.scrollTo(target, anchor: .center)
                 }
             }
+        }
+    }
+}
+
+private struct DailyActions: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var experience: FocusExperienceController
+    @EnvironmentObject private var language: LanguageStore
+    let showPicks: Bool
+    let visible: [TaskItem]
+    @State private var reviewing = false
+    @State private var editing = false
+    @State private var failed = false
+
+    var body: some View {
+        let picks = showPicks ? store.dailyTop : []
+        if showPicks || !visible.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    if showPicks {
+                        Button { reviewing = true } label: {
+                            Label(language.text("今日重点", "Today's top 3"), systemImage: "star.fill")
+                        }
+                        .foregroundStyle(DeckTheme.cyan)
+                        Text(language.format("已完成 %d/%d", "%d/%d done", picks.filter(\.isCompleted).count, picks.count))
+                            .monospacedDigit().foregroundStyle(DeckTheme.muted)
+                            .opacity(picks.isEmpty ? 0 : 1)
+                    }
+                    Spacer()
+                    if !visible.isEmpty {
+                        Button { editing = true } label: {
+                            Label(language.text("批量编辑", "Batch edit"), systemImage: "checklist")
+                                .frame(minHeight: 24)
+                        }
+                        .foregroundStyle(DeckTheme.muted)
+                    }
+                }
+                ForEach(picks) { task in
+                    HStack(spacing: 8) {
+                        Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(task.isCompleted ? DeckTheme.lime : DeckTheme.cyan)
+                        Text(task.title).lineLimit(1).help(task.title).strikethrough(task.isCompleted)
+                        Spacer(minLength: 0)
+                        if !task.isCompleted {
+                            let active = focus.active?.taskID == task.id
+                            let running = active && focus.active?.isPaused == false
+                            let title = active ? (running ? language.text("专注中", "Running") : language.text("继续", "Resume"))
+                                : (focus.active == nil ? language.text("开始", "Start") : language.text("切换", "Switch"))
+                            Button { start(task.id) } label: {
+                                Label(title, systemImage: running ? "waveform" : "play.fill")
+                                    .frame(minWidth: 68, minHeight: 26)
+                            }
+                            .foregroundStyle(DeckTheme.cyan)
+                            .disabled(running)
+                            .accessibilityLabel(title + " " + task.title)
+                        }
+                    }
+                    .frame(minHeight: 26)
+                }
+                if failed {
+                    Text(language.text("无法开始，请检查专注计时和休息状态。", "Check the timer and break status before starting."))
+                        .foregroundStyle(DeckTheme.warning)
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .buttonStyle(.plain)
+            .sheet(isPresented: $reviewing) { DailyReviewView() }
+            .sheet(isPresented: $editing) { BatchEditor(visible: visible) }
+        }
+    }
+
+    private func start(_ id: UUID) {
+        let previous = focus.active
+        store.refreshFromDisk()
+        focus.refreshFromDatabase()
+        guard experience.pendingIdleReview == nil, experience.pomodoroBreak == nil, focus.active == previous,
+              store.persistenceError == nil, focus.persistenceError == nil,
+              let task = store.dailyTop.first(where: { $0.id == id && !$0.isCompleted }),
+              (previous?.taskID == id ? previous?.isPaused == true && focus.beginOrToggle(task) : focus.switchTo(task))
+        else { failed = true; return }
+        experience.recordRecentTask(id)
+        failed = false
+    }
+}
+
+private struct BatchEditor: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var notifications: NotificationManager
+    @EnvironmentObject private var language: LanguageStore
+    @Environment(\.dismiss) private var dismiss
+    let visible: [TaskItem]
+    @State private var snapshot: TaskDatabase.ScheduleState?
+    @State private var choices: [TaskItem] = []
+    @State private var selected = Set<UUID>()
+    @State private var field = 0
+    @State private var day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+    @State private var direction = ""
+    @State private var priority = TaskPriority.important
+    @State private var preview: BatchEdit?
+    @State private var issue = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(language.text("批量编辑", "Batch edit")).font(.headline)
+                Spacer()
+                Text(language.format("已选 %d 项", "%d selected", selected.count)).monospacedDigit()
+            }
+            if let preview {
+                confirmation(preview)
+            } else {
+                controls
+            }
+            if !issue.isEmpty { Text(issue).foregroundStyle(DeckTheme.warning) }
+            HStack {
+                Button(language.text("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if let preview {
+                    Button(language.text("返回", "Back")) { self.preview = nil; issue = "" }
+                    Button(language.format("确认修改 %d 项", "Apply to %d tasks", preview.changed.count)) {
+                        do {
+                            try store.applyBatch(preview)
+                            notifications.reconcileTaskReminders()
+                            dismiss()
+                        } catch { issue = language.text("任务已更改或保存失败，请重新打开批量编辑。", "Tasks changed or save failed. Reopen Batch edit.") }
+                    }
+                    .disabled(!issue.isEmpty)
+                } else {
+                    Button(language.text("预览修改", "Preview changes")) { review() }
+                        .disabled(selected.isEmpty || (field == 1 && !TaskItem.hasTitle(direction)))
+                }
+            }
+        }
+        .font(.system(size: 13))
+        .padding(20)
+        .frame(width: 568, height: min(514, (NSScreen.main?.visibleFrame.height ?? 650) - 105))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+        .onAppear {
+            do {
+                let state = try store.batchState()
+                snapshot = state
+                let tasks = Dictionary(uniqueKeysWithValues: state.tasks.map { ($0.id, $0) })
+                choices = visible.compactMap { tasks[$0.id] }.filter {
+                    $0.id != state.active?.taskID && !$0.isDeleted && !$0.isCompleted
+                }
+            } catch { issue = language.text("无法加载任务。", "Could not load tasks.") }
+        }
+    }
+
+    private var controls: some View {
+        Group {
+            Picker(language.text("修改字段", "Edit field"), selection: $field) {
+                Text(language.text("改期", "Reschedule")).tag(0)
+                Text(language.text("方向", "Direction")).tag(1)
+                Text(language.text("优先级", "Priority")).tag(2)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            if field == 0 {
+                DatePicker(language.text("计划日期", "Plan date"), selection: $day, displayedComponents: .date)
+                Text(language.text("保留原计划时间，无计划设为 09:00。截止日期和自定义提醒不变。",
+                                   "Keep times, or use 09:00 for Inbox. Deadlines and custom reminders stay fixed."))
+            } else if field == 1 {
+                DirectionInputField(direction: $direction, directions: store.directions, compact: true)
+            } else {
+                Picker(language.text("优先级", "Priority"), selection: $priority) {
+                    ForEach(TaskPriority.allCases) { value in Text(value.title(in: language.current)).tag(value) }
+                }
+            }
+            HStack {
+                Text(language.text("只显示列表内待办，排除专注中或暂停的任务。", "Listed open tasks only, excluding running or paused tasks."))
+                    .foregroundStyle(DeckTheme.muted)
+                Spacer()
+                Button(selected.count == choices.count ? language.text("清空", "Clear") : language.text("全选", "Select all")) {
+                    selected = selected.count == choices.count ? [] : Set(choices.map(\.id))
+                }.disabled(choices.isEmpty)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading) {
+                    ForEach(choices) { task in
+                        Toggle(isOn: Binding(get: { selected.contains(task.id) }, set: { on in
+                            if on { selected.insert(task.id) } else { selected.remove(task.id) }
+                        })) {
+                            HStack {
+                                Text(task.title).lineLimit(1).help(task.title)
+                                Spacer()
+                                Text(value(task)).foregroundStyle(DeckTheme.muted).lineLimit(1)
+                            }
+                        }
+                        .toggleStyle(.checkbox).frame(minHeight: 26)
+                    }
+                }
+            }
+        }
+    }
+
+    private func value(_ task: TaskItem) -> String {
+        if field == 1 { return task.displayDirection(in: language.current) }
+        if field == 2 { return task.priority.title(in: language.current) }
+        return task.dueAt.map { $0.formatted(.dateTime.year().month().day().hour().minute().locale(language.current.locale)) } ?? TaskFilter.inbox.title(in: language.current)
+    }
+
+    private func confirmation(_ edit: BatchEdit) -> some View {
+        let originals = Dictionary(uniqueKeysWithValues: edit.original.tasks.map { ($0.id, $0) })
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 9) {
+                ForEach(edit.changed) { updated in
+                    Text(updated.title).fontWeight(.medium)
+                    Text((originals[updated.id].map(value) ?? "") + " → " + value(updated))
+                        .foregroundStyle(DeckTheme.muted)
+                    if edit.overlaps.contains(updated.id) {
+                        Text(language.text("计划重叠", "Overlapping plans")).foregroundStyle(DeckTheme.warning)
+                    }
+                    if edit.afterDeadline.contains(updated.id) {
+                        Text(language.text("计划晚于截止日期", "Planned after deadline")).foregroundStyle(DeckTheme.warning)
+                    }
+                    Divider()
+                }
+            }
+        }
+    }
+
+    private func review() {
+        guard let snapshot else { return }
+        let action: BatchEdit.Action = field == 0 ? .reschedule(day) : field == 1 ? .direction(direction) : .priority(priority)
+        do {
+            let edit = try BatchEdit(state: snapshot, ids: selected, action: action)
+            guard !edit.changed.isEmpty else { issue = language.text("没有需要修改的任务。", "No changes to apply."); return }
+            preview = edit
+            issue = ""
+        } catch {
+            issue = language.text("无法应用本次选择，请检查任务和计划时间。", "Check your selection and plan times.")
         }
     }
 }
@@ -174,7 +413,7 @@ private struct TimeSlotSuggestions: View {
         let task = suggestion.task
         let remaining = (suggestion.remainingSeconds + 59) / 60
         let action = focus.active == nil ? language.text("开始", "Start") : language.text("切换", "Switch")
-        let list: TaskFilter = task.dueAt.map { Calendar.current.isDateInToday($0) ? .today : .overdue } ?? .inbox
+        let list: TaskFilter = task.visibleStart(on: Date()).map { Calendar.current.isDateInToday($0) ? .today : .overdue } ?? .inbox
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(task.title)
@@ -501,7 +740,7 @@ struct TaskDeadlineLabel: View {
 
     var body: some View {
         if let day = task.deadlineDay {
-            let warning = DeadlineWarning.check(day, planned: task.dueAt, completed: task.isCompleted)
+            let warning = DeadlineWarning.check(day, planned: task.deadlineReference, completed: task.isCompleted)
             let label = language.text("截止 \(day)", "Deadline \(day)")
             TaskMetadataLayout {
                 Label(label, systemImage: warning == nil ? "flag" : "exclamationmark.triangle.fill")
@@ -574,6 +813,10 @@ private struct TaskRow: View {
     @EnvironmentObject private var language: LanguageStore
     @State private var skipFailed = false
     let task: TaskItem
+    let showTomorrow: Bool
+    private var displayedStart: Date? {
+        task.visibleStart(on: showTomorrow ? TaskSchedule.tomorrowMorning() : Date())
+    }
     let isHighlighted: Bool
     let onEdit: (TaskItem) -> Void
 
@@ -649,7 +892,7 @@ private struct TaskRow: View {
                 }
 
                 TaskMetadataLayout {
-                    Label(DailyPlan.duration(task.estimatedMinutes), systemImage: "timer")
+                    Label(DailyPlan.duration(task.displayMinutes(on: displayedStart ?? Date())), systemImage: "timer")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .frame(minWidth: 60, alignment: .leading)
                     planDetails
@@ -663,7 +906,8 @@ private struct TaskRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !task.isCompleted && (task.dueAt ?? .distantPast) < Calendar.current.startOfDay(for: Date()) {
+            if !task.isCompleted && !task.scheduleLocked && task.plannedBlocks.isEmpty
+                && (task.dueAt ?? .distantPast) < Calendar.current.startOfDay(for: Date()) {
                 Button {
                     reschedule(to: TaskSchedule.today())
                 } label: {
@@ -807,7 +1051,7 @@ private struct TaskRow: View {
 
     @ViewBuilder
     private var planDetails: some View {
-        if let dueAt = task.dueAt {
+        if let dueAt = displayedStart {
             let late = !task.isCompleted && dueAt < Calendar.current.startOfDay(for: Date())
             let prefix = late ? language.text("逾期 ", "Overdue ") : language.text("计划 ", "Planned ")
             Label(prefix + dueText(dueAt),

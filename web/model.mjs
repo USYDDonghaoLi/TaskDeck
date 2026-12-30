@@ -173,6 +173,24 @@ export function scheduleParts(task) {
   return task.dueAt ? [{startAt:task.dueAt, minutes:task.estimatedMinutes}] : [];
 }
 
+function lastPlanStart(task) {
+  return task.plannedBlocks?.at(-1)?.startAt ?? task.dueAt;
+}
+
+export function visibleStart(task, day) {
+  return task.plannedBlocks?.find(p => dayKey(p.startAt) >= day)?.startAt ?? lastPlanStart(task);
+}
+
+export function displayMinutes(task, day) {
+  return task.plannedBlocks?.reduce((n,p) => n + (dayKey(p.startAt) === day ? p.minutes : 0), 0) || task.estimatedMinutes;
+}
+
+export function deadlineReference(task) {
+  const last = task.plannedBlocks?.at(-1);
+  return last ? dayKey(new Date(Date.parse(last.startAt) + last.minutes * 60000 - 1000))
+    : task.dueAt && dayKey(task.dueAt);
+}
+
 function readSchedule(input, previous, dueAt, estimate) {
   // An explicit date or estimate edit replaces the split. Other edits preserve it.
   const reset = previous && (previous.dueAt !== dueAt || previous.estimatedMinutes !== estimate);
@@ -319,7 +337,7 @@ export function matchesTaskFilters(task, priority, filter, now = new Date()) {
   if (priority !== 'all' && task.priority !== priority) return false;
   switch (filter) {
     case 'all': return true;
-    case 'overdue': return !task.completedAt && !!task.dueAt && date(task.dueAt) < now;
+    case 'overdue': return !task.completedAt && !!task.dueAt && date(lastPlanStart(task)) < now;
     case 'today': return scheduleParts(task).some(p => dayKey(p.startAt) === dayKey(now));
     case 'upcoming': return !task.completedAt && scheduleParts(task).some(p => dayKey(p.startAt) > dayKey(now));
     case 'unscheduled': return !task.dueAt;
@@ -361,14 +379,14 @@ export function tasksFor(deck, view, now = new Date()) {
     if (task.completedAt) return false;
     switch (view) {
       case 'inbox': return !due;
-      case 'overdue': return !!due && due < today;
+      case 'overdue': return !!due && dayKey(lastPlanStart(task)) < today;
       case 'tomorrow': return scheduleParts(task).some(p => dayKey(p.startAt) === tomorrow);
       case 'week': return scheduleParts(task).some(p => dayKey(p.startAt) >= today && dayKey(p.startAt) < end);
       case 'all': return true;
       default: return false;
     }
   });
-  if (view === 'week') return tasks.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  if (view === 'week') return tasks.sort((a, b) => visibleStart(a,today).localeCompare(visibleStart(b,today)));
   if (view === 'trash') return tasks.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
   if (view === 'completed') return tasks.sort((a, b) => b.completedAt.localeCompare(a.completedAt));
   return tasks.sort((a, b) => Number(!!a.completedAt) - Number(!!b.completedAt)
@@ -402,7 +420,7 @@ export function slotSuggestions(deck, minutes, now = new Date()) {
   const matches = [];
   for (const task of deck.tasks) {
     if (task.deletedAt || task.completedAt || task.id === deck.activeFocus?.taskID) continue;
-    if (task.dueAt && dayKey(task.dueAt) > today) continue;
+    if (task.dueAt && dayKey(visibleStart(task,today)) > today) continue;
     const remainingSeconds = task.estimatedMinutes * 60 - (seconds.get(task.id) ?? 0);
     if (remainingSeconds > 0 && remainingSeconds <= minutes * 60) matches.push({task, remainingSeconds});
   }
@@ -1290,24 +1308,97 @@ export function undoSmartPlan(deck, undo) {
 // Priorities are a local workspace preference, separate from portable tasks and snapshots.
 export function dailyPreferences(deck, daily, now = new Date()) {
   const day = dayKey(now);
-  if (daily?.day !== day || !Array.isArray(daily.ids) || daily.ids.length > 3) return undefined;
+  const selection = daily?.day === day ? daily : daily?.tomorrow;
+  if (selection?.day !== day || !Array.isArray(selection.ids) || selection.ids.length > 3) return undefined;
   const tasks = new Map(deck.tasks.map(task => [task.id, task]));
-  const ids = [...new Set(daily.ids)].filter(id => {
+  const ids = [...new Set(selection.ids)].filter(id => {
     const task = tasks.get(id);
     return task && !task.deletedAt && (!task.completedAt || dayKey(task.completedAt) === day);
   });
-  return ids.length ? {day, ids} : undefined;
+  if (!ids.length) return undefined;
+  const next = selection.tomorrow;
+  if (next?.day === dayKey(plusDays(day, 1)) && Array.isArray(next.ids) && next.ids.length <= 3) {
+    const retained = [...new Set(next.ids)].filter(id => ids.includes(id) && !tasks.get(id).completedAt);
+    if (retained.length) return {day, ids, tomorrow:{day:next.day, ids:retained}};
+  }
+  return {day, ids};
 }
 
 // null rejects a stale or invalid edit. undefined explicitly clears the selection.
 export function setDailyPriorities(deck, current, ids, expectedDay, now = new Date()) {
   if (expectedDay !== dayKey(now) || !Array.isArray(ids) || ids.length > 3 || new Set(ids).size !== ids.length) return null;
   if (!ids.length) return undefined;
-  const previous = new Set(dailyPreferences(deck, current, now)?.ids);
-  const next = dailyPreferences(deck, {day: expectedDay, ids}, now);
+  const previous = dailyPreferences(deck, current, now);
+  const next = dailyPreferences(deck, {day: expectedDay, ids, tomorrow:previous?.tomorrow}, now);
   if (!next || next.ids.length !== ids.length) return null;
-  if (deck.tasks.some(task => task.completedAt && ids.includes(task.id) && !previous.has(task.id))) return null;
+  if (deck.tasks.some(task => task.completedAt && ids.includes(task.id) && !previous?.ids.includes(task.id))) return null;
   return next;
+}
+
+export function toggleDailyCarry(deck, current, id, expectedDay, now = new Date()) {
+  const daily = dailyPreferences(deck, current, now);
+  if (!daily || daily.day !== expectedDay || !daily.ids.includes(id)
+      || !deck.tasks.some(task => task.id === id && !task.completedAt && !task.deletedAt)) return null;
+  const previous = daily.tomorrow?.ids ?? [];
+  const ids = previous.includes(id) ? previous.filter(pick => pick !== id) : [...previous, id];
+  if (ids.length) daily.tomorrow = {day:dayKey(plusDays(daily.day, 1)), ids};
+  else delete daily.tomorrow;
+  return daily;
+}
+
+function rescheduleBatchTask(task, day) {
+  const previous = task.dueAt && date(task.dueAt);
+  if (previous && dayKey(previous) === day) return;
+  check(!task.scheduleLocked && !task.plannedBlocks.length, 'Use Smart schedule to unlock or reschedule blocks.');
+  delete task.recurrenceAnchorDay;
+  const clock = previous ? [previous.getHours(), previous.getMinutes(), previous.getSeconds()].map(pad).join(':') : '09:00';
+  const dueAt = plannerInstant(day, clock);
+  check(dueAt && plannerFits(task, dueAt), 'Check the plan date and local time.');
+  task.dueAt = dueAt;
+}
+
+function batchState(deck) {
+  return JSON.stringify([deck.tasks, deck.activeFocus, Intl.DateTimeFormat().resolvedOptions().timeZone]);
+}
+
+export function previewBatchEdit(deck, selection, field, value) {
+  const stale = 'Check your selection and reopen Batch edit.';
+  check(Array.isArray(selection) && selection.length && new Set(selection).size === selection.length, stale);
+  check(['dueAt','direction','priority'].includes(field) && typeof value === 'string', stale);
+  if (field === 'priority') check(priorities.includes(value), stale);
+  if (field === 'direction') {
+    value = value.trim();
+    check(value.replaceAll('\u200b','').trim(), 'Enter a direction.');
+  }
+  const ids = new Set(selection);
+  const projected = structuredClone(deck);
+  const edits = [];
+  for (let index = 0; index < projected.tasks.length; index++) {
+    const task = projected.tasks[index];
+    if (!ids.delete(task.id)) continue;
+    check(!task.completedAt && !task.deletedAt && deck.activeFocus?.taskID !== task.id, stale);
+    if (field === 'dueAt') rescheduleBatchTask(task, value);
+    else task[field] = value;
+    const before = deck.tasks[index][field];
+    if (task[field] !== before) edits.push({task, before});
+  }
+  check(!ids.size, stale);
+  check(edits.length, 'No changes to apply.');
+  if (field === 'dueAt') for (const edit of edits) {
+    const {task} = edit;
+    edit.overlap = plannerConflicts(projected, task, task.dueAt).length > 0;
+    edit.late = !!task.deadlineDay && dayKey(task.dueAt) > task.deadlineDay;
+  }
+  return {original:batchState(deck), selection:[...selection], field, value, edits};
+}
+
+export function applyBatchEdit(deck, preview) {
+  const stale = 'Check your selection and reopen Batch edit.';
+  check(preview?.original === batchState(deck), stale);
+  const verified = previewBatchEdit(deck, preview.selection, preview.field, preview.value);
+  check(JSON.stringify(verified.edits) === JSON.stringify(preview.edits), stale);
+  const replacements = new Map(verified.edits.map(edit => [edit.task.id, edit.task]));
+  deck.tasks = deck.tasks.map(task => replacements.get(task.id) ?? task);
 }
 
 export function dailyReview(deck, daily, now = new Date()) {
@@ -1316,11 +1407,11 @@ export function dailyReview(deck, daily, now = new Date()) {
   const tasks = new Map(deck.tasks.map(task => [task.id, task]));
   const top = (dailyPreferences(deck, daily, now)?.ids ?? []).map(id => tasks.get(id));
   const open = tasksFor(deck, 'all', now);
-  const overdue = open.filter(task => task.dueAt && dayKey(task.dueAt) < day);
+  const overdue = open.filter(task => task.dueAt && dayKey(lastPlanStart(task)) < day);
   const pastDeadline = open.filter(task => task.deadlineDay && task.deadlineDay < day);
   const deadlines = open.filter(task => task.deadlineDay === day);
   const planned = tasksFor(deck, 'today', now);
-  const tomorrowIDs = open.filter(task => !task.scheduleLocked && task.dueAt && dayKey(task.dueAt) <= day && task.id !== deck.activeFocus?.taskID)
+  const tomorrowIDs = open.filter(task => !task.scheduleLocked && task.dueAt && dayKey(lastPlanStart(task)) <= day && task.id !== deck.activeFocus?.taskID)
     .map(task => task.id);
   const completed = tasksFor(deck, 'completed', now).filter(task => dayKey(task.completedAt) === day);
 

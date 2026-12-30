@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   newDeck, saveTask, toggleTask, trashTask, focusStart, focusPause, focusStop, focusedSeconds,
-  dayKey, dailyPreferences, setDailyPriorities, dailyReview, encodeWorkspace, decodeWorkspace,
+  dayKey, dailyPreferences, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit, dailyReview, encodeWorkspace, decodeWorkspace,
   serializeDeck, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace
 } from '../web/model.mjs';
 
@@ -123,4 +123,74 @@ test('preview excludes active or paused tasks, never moves plans, and retains de
     assert.equal(review.seconds, pause ? 3900 : 4500);
     assert.deepEqual(deck, original);
   }
+});
+
+test('only explicitly retained open priorities roll over and plans are untouched', () => {
+  const deck = newDeck();
+  const a = add(deck, 'A', {dueAt:local(7,12)}), b = add(deck, 'B'), c = add(deck, 'C');
+  const original = structuredClone(deck);
+  const daily = setDailyPriorities(deck, undefined, [a.id,b.id], key, today);
+  const keep = (current,id) => toggleDailyCarry(deck,current,id,key,today);
+  assert.equal(keep(daily,c.id),null);
+  const carried = keep(keep(daily,a.id),b.id);
+  assert.deepEqual(dailyPreferences(deck,carried,local(9)), {day:dayKey(local(9)), ids:[a.id,b.id]});
+  assert.deepEqual(dailyPreferences(deck,keep(carried,a.id),local(9)).ids, [b.id]);
+  assert.equal(dailyPreferences(deck,carried,local(10)), undefined);
+  assert.equal(toggleDailyCarry(deck,carried,a.id,key,local(9)),null);
+  assert.deepEqual(deck,original);
+  assert.deepEqual(setDailyPriorities(deck,carried,[b.id],key,today).tomorrow.ids,[b.id]);
+  toggleTask(deck,a.id,today);
+  assert.deepEqual(dailyPreferences(deck,carried,local(9)).ids,[b.id]);
+  assert.equal(keep(carried,a.id),null);
+});
+
+test('Batch edits preserve blocks and prevent accidental moves', () => {
+  const deck = newDeck();
+  const a = saveTask(deck,{title:'Pinned',dueAt:today,estimatedMinutes:30});
+  a.scheduleLocked = true;
+  const move = () => previewBatchEdit(deck,[a.id],'dueAt',dayKey(local(9)));
+  assert.throws(move,/Smart schedule/);
+  a.scheduleLocked = false;
+  a.plannedBlocks = [{startAt:a.dueAt,minutes:15}];
+  assert.throws(move,/Smart schedule/);
+  applyBatchEdit(deck,previewBatchEdit(deck,[a.id],'priority','important'));
+  assert.deepEqual(deck.tasks[0].plannedBlocks,a.plannedBlocks);
+});
+
+test('batch scheduling previews conflicts and deadlines, protects custom reminders and keeps wall time', () => {
+  const deck = newDeck();
+  const a = add(deck,'A',{dueAt:local(7,9), deadlineDay:key, reminderAt:local(7,8)});
+  const b = add(deck,'B');
+  const original = structuredClone(deck);
+  const preview = previewBatchEdit(deck,[a.id,b.id],'dueAt',dayKey(local(9)));
+  assert.deepEqual(deck,original);
+  assert.ok(preview.edits.every(edit=>edit.overlap));
+  assert.equal(preview.edits.find(edit=>edit.task.id === a.id).late,true);
+  applyBatchEdit(deck,preview);
+  for (const task of deck.tasks) assert.equal(Date.parse(task.dueAt), +local(9,9));
+  const moved = deck.tasks.find(task=>task.id === a.id);
+  assert.equal(moved.deadlineDay,key);
+  assert.equal(moved.reminderAt,a.reminderAt);
+  assert.throws(()=>applyBatchEdit(deck,preview));
+});
+
+test('batch edits are all-or-nothing for stale, missing, duplicate, deleted, completed or active selections', () => {
+  const deck = newDeck();
+  const [a,b,c,d] = ['A','B','C','D'].map(title=>add(deck,title));
+  const ids = [a.id,b.id];
+  const stale = previewBatchEdit(deck,ids,'priority','urgent');
+  toggleTask(deck,c.id,today);
+  trashTask(deck,d.id,today);
+  const before = structuredClone(deck);
+  assert.throws(()=>applyBatchEdit(deck,stale));
+  for (const id of [a.id,c.id,d.id,'missing']) assert.throws(()=>previewBatchEdit(deck,[a.id,id],'priority','urgent'));
+  assert.throws(()=>previewBatchEdit(deck,ids,'direction','   '));
+  assert.deepEqual(deck,before);
+  applyBatchEdit(deck,previewBatchEdit(deck,ids,'direction',' Work '));
+  applyBatchEdit(deck,previewBatchEdit(deck,ids,'priority','urgent'));
+  assert.ok(deck.tasks.filter(task=>ids.includes(task.id)).every(task=>task.direction==='Work' && task.priority==='urgent'));
+  focusStart(deck,b.id,today);
+  assert.throws(()=>previewBatchEdit(deck,ids,'priority','normal'));
+  focusPause(deck,local(8,18));
+  assert.throws(()=>previewBatchEdit(deck,ids,'priority','normal'));
 });

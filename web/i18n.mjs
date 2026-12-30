@@ -51,6 +51,11 @@ export function bindShell(root) {
 }
 
 const zh = {
+  "Batch edit": "批量编辑",
+  "Check your selection and reopen Batch edit.": "任务有变动，请重新打开批量编辑并检查选择。",
+  "Check the plan date and local time.": "请检查计划日期和当地时间。",
+  "Enter a direction.": "请输入方向。",
+  "No changes to apply.": "没有需要修改的任务。",
   "TaskDeck · Daily planner": "TaskDeck · 每日计划",
   "Workspace": "工作区",
   "Build {0}": "构建版本 {0}",

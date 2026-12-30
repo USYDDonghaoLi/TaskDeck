@@ -15,22 +15,31 @@ struct LocalWidgetSnapshot: Codable, Equatable, Sendable {
         let completedCount: Int
         let totalCount: Int
         let rows: [Row]
+        let isTop: Bool?
     }
 
     let languageCode: String
     private let days: [Day]
 
-    init(tasks: [TaskItem], language: AppLanguage, now: Date, calendar: Calendar = .current) {
+    init(tasks: [TaskItem], language: AppLanguage, now: Date, calendar: Calendar = .current,
+         workspace: String? = nil, defaults: UserDefaults? = nil) {
         languageCode = language.rawValue
         let today = calendar.startOfDay(for: now)
         days = (0...1).compactMap { offset -> Day? in
             guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
             let start = calendar.startOfDay(for: day)
             let plan = DailyPlan(tasks: tasks, on: start, calendar: calendar)
-            let rows = plan.pending.prefix(6).map {
-                Row(id: $0.id, title: $0.title, direction: $0.direction, estimatedMinutes: $0.estimatedMinutes)
+            let top = defaults.map {
+                DailyTopPicks(day: DayStamp.string(start, calendar: calendar), workspace: workspace, tasks: tasks,
+                              defaults: $0, calendar: calendar).orderedTasks(in: tasks)
+            } ?? []
+            let pending = top.isEmpty ? plan.pending : top.filter { !$0.isCompleted }
+            let rows = pending.prefix(6).map {
+                Row(id: $0.id, title: $0.title, direction: $0.direction, estimatedMinutes: $0.displayMinutes(on: start, calendar: calendar))
             }
-            return Day(start: start, completedCount: plan.completedCount, totalCount: plan.tasks.count, rows: rows)
+            let count = top.isEmpty ? plan.tasks.count : top.count
+            return Day(start: start, completedCount: count - pending.count, totalCount: count, rows: rows,
+                       isTop: !top.isEmpty)
         }
     }
 
@@ -63,6 +72,7 @@ struct LocalWidgetSnapshot: Codable, Equatable, Sendable {
     static func read(from url: URL) throws -> Self {
         let snapshot = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
         guard snapshot.days.count <= 2, snapshot.days.allSatisfy({ day in
+            (day.isTop != true || day.totalCount <= DailyTopPicks.limit) &&
             day.totalCount >= day.completedCount && day.completedCount >= 0 &&
             day.rows.count == min(6, day.totalCount - day.completedCount) &&
             Set(day.rows.map(\.id)).count == day.rows.count
