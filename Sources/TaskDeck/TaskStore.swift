@@ -205,6 +205,8 @@ struct BatchEdit {
     let original: TaskDatabase.ScheduleState
     let changed: [TaskItem]
     let overlaps: Set<UUID>
+    let reviews: [UUID: Planner.RepeatReview]
+    let focusUntil: Date?
     let repeatHits: [UUID: [RepeatReservation]]
     let repeatAlternatives: [UUID: Date]
     let afterDeadline: Set<UUID>
@@ -230,7 +232,7 @@ struct BatchEdit {
         item.moveOccurrence(to: date)
     }
 
-    init(state: TaskDatabase.ScheduleState, ids: Set<UUID>, action: Action, calendar: Calendar = .current, now: Date = Date(), busy: [DateInterval] = []) throws {
+    init(state: TaskDatabase.ScheduleState, ids: Set<UUID>, action: Action, calendar: Calendar = .current, now: Date = Date(), busy: [DateInterval] = [], focusUntil: Date? = nil) throws {
         guard !ids.isEmpty, state.active.map({ !ids.contains($0.taskID) }) ?? true else {
             throw SmartScheduleError.invalidSelection
         }
@@ -259,6 +261,8 @@ struct BatchEdit {
         }
         guard selected == ids.count else { throw SmartScheduleError.stale }
         var conflicts = Set<UUID>(), late = Set<UUID>()
+        var reviews = [UUID: Planner.RepeatReview]()
+        self.focusUntil = focusUntil
         var hits = [UUID: [RepeatReservation]]()
         var alternatives = [UUID: Date]()
         if case .reschedule = action {
@@ -271,7 +275,9 @@ struct BatchEdit {
             for item in edits {
                 guard let start = item.dueAt else { continue }
                 if !Planner.conflicts(for: item, at: start, tasks: updated).isEmpty { conflicts.insert(item.id) }
-                let review = Planner.repeatReview(for: item, at: start, tasks: updated, busy: busy, now: now, calendar: local)
+                let review = Planner.repeatReview(for: item, at: start, tasks: updated, busy: busy, now: now, calendar: local,
+                                                  activeID: state.active?.runningSince == nil ? nil : state.active?.taskID, focusUntil: focusUntil)
+                reviews[item.id] = review
                 if !review.hits.isEmpty { hits[item.id] = review.hits }
                 alternatives[item.id] = review.alternative
                 if item.runsPastDeadline(startingAt: start, calendar: local) { late.insert(item.id) }
@@ -280,6 +286,7 @@ struct BatchEdit {
         original = state
         changed = edits
         overlaps = conflicts
+        self.reviews = reviews
         repeatHits = hits
         repeatAlternatives = alternatives
         afterDeadline = late
@@ -623,7 +630,8 @@ final class TaskStore: ObservableObject {
         return try database.loadScheduleState()
     }
 
-    func applyBatch(_ edit: BatchEdit) throws {
+    func applyBatch(_ edit: BatchEdit, focusUntil: Date? = nil) throws {
+        guard edit.calendarBounds == nil || edit.focusUntil == focusUntil else { throw SmartScheduleError.stale }
         guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
         guard !edit.changed.isEmpty, calendar.timeZone.identifier == edit.zone else { throw SmartScheduleError.stale }
         do {

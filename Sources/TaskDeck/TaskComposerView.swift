@@ -63,6 +63,7 @@ struct TaskComposerView: View {
     @State private var subtasks: [Subtask]
     @State private var newSubtaskTitle = ""
     @State private var saveFailed = false
+    @State private var bookingReview: Planner.RepeatReview?
 
     init(editingTask: TaskItem? = nil, filter: TaskFilter = .today, selectedDirection: String? = nil) {
         self.editingTask = editingTask
@@ -133,6 +134,14 @@ struct TaskComposerView: View {
         .foregroundStyle(DeckTheme.text)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.current.locale)
+        .alert(language.text("核对计划", "Review plan"), isPresented: Binding(
+            get: { bookingReview != nil }, set: { if !$0 { bookingReview = nil } }
+        ), presenting: bookingReview) { review in
+            Button(language.text("取消", "Cancel"), role: .cancel) {}
+            Button(language.text("仍然保存", "Save anyway")) { saveTask(accepting: review) }
+        } message: { review in
+            Text(review.summary(language))
+        }
         .onChange(of: recurrence) { value in
             if value != .none { hasDueDate = true }
             if !value.supportsInterval { recurrenceInterval = 1 }
@@ -647,7 +656,7 @@ struct TaskComposerView: View {
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
 
-            Button(action: saveTask) {
+            Button(action: { saveTask() }) {
                 Label(saveLabel, systemImage: editingTask == nil ? "plus" : "checkmark")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(canSave ? DeckTheme.void : DeckTheme.muted)
@@ -719,8 +728,25 @@ struct TaskComposerView: View {
         )
     }
 
-    private func saveTask() {
+    private func saveTask(accepting approved: Planner.RepeatReview? = nil) {
         guard canSave else { return }
+        if hasDueDate, editingTask?.isCompleted != true, editingTask?.dueAt != dueAt
+            || editingTask?.estimatedMinutes != estimatedMinutes || editingTask?.availableAt != availableAt {
+            store.refreshFromDisk()
+            let keepBlocks = editingTask?.dueAt == dueAt && editingTask?.estimatedMinutes == estimatedMinutes
+            let minutes = keepBlocks ? editingTask?.plannedBlocks.first?.minutes ?? estimatedMinutes : estimatedMinutes
+            let booking = TaskItem(id: editingTask?.id ?? UUID(), direction: direction, title: title,
+                                   estimatedMinutes: minutes, dueAt: dueAt, availableAt: availableAt)
+            let current = CalendarAvailability.shared.review(booking, at: dueAt, tasks: store.tasks, focus: focus)
+            if let approved, approved != current {
+                saveFailed = true
+                return
+            }
+            if approved == nil && current.requiresApproval {
+                bookingReview = current
+                return
+            }
+        }
         guard let savedTask = persistDraft() else {
             saveFailed = true
             return

@@ -203,6 +203,59 @@ final class CalendarAvailability: ObservableObject {
     }
 }
 
+extension CalendarAvailability {
+    func review(_ task: TaskItem, at start: Date, tasks: [TaskItem], focus: FocusStore,
+                calendar: Calendar = .current, fresh: Bool = true) -> Planner.RepeatReview {
+        let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
+        let dayEnd = calendar.dateInterval(of: .day, for: start)?.end ?? end
+        let spans = intervals(in: DateInterval(start: start, end: max(end, dayEnd)), fresh: fresh)
+        var result = Planner.repeatReview(for: task, at: start, tasks: tasks, busy: spans ?? [], calendar: calendar,
+                                          activeID: focus.active?.taskID, focusUntil: focus.runningGoalEnd)
+        if spans == nil {
+            result.calendarUnavailable = true
+            result.alternative = nil
+        }
+        return result
+    }
+
+    func scope(_ language: LanguageStore) -> String {
+        selected.isEmpty ? language.text("未选择日历，仅检查 TaskDeck。", "No calendars selected. Checking TaskDeck only.")
+            : language.text("检查 TaskDeck 和所选日历。", "Checking TaskDeck and selected calendars.")
+    }
+}
+
+extension Planner.RepeatReview {
+    @MainActor func summary(_ language: LanguageStore, calendar: Calendar = .current,
+                            showScope: Bool = true, showAlternative: Bool = true) -> String {
+        var lines = [String]()
+        if calendarUnavailable {
+            lines.append(language.text("无法核对所选日历，仅检查了 TaskDeck。", "Selected calendars unavailable. Checked TaskDeck only."))
+        } else if showScope {
+            lines.append(CalendarAvailability.shared.scope(language))
+        }
+        if waiting {
+            lines.append(language.text("计划早于最早可开始时间。", "Plan is before the earliest start."))
+        }
+        for item in details {
+            let name: String
+            switch item.source {
+            case let .task(_, title): name = title
+            case .calendar: name = language.text("日历忙时", "Calendar busy time")
+            case .focus: name = language.text("运行中计时", "Running timer")
+            }
+            lines.append(name + language.format(" · 重叠 %d 分钟", " · %d min overlap", item.minutes))
+        }
+        for hit in hits {
+            lines.append(hit.summary(language, calendar: calendar) +
+                         language.format(" · 重叠 %d 分钟", " · %d min overlap", minutes(for: hit)))
+        }
+        if showAlternative, let alternative {
+            lines.append(language.text("下个空档 · ", "Next open time · ") + PlannerText.localTime(alternative, calendar: calendar))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 private struct CalendarSettings: View {
     @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var store: TaskStore
@@ -567,12 +620,10 @@ struct PlannerView: View {
     }
 
     private func projection(_ task: TaskItem, at start: Date?, tasks: [TaskItem]) -> Planner.RepeatReview {
-        guard let start, Planner.canPlace(task, at: start, calendar: calendar),
-              let bounds = calendar.dateInterval(of: .day, for: start) else {
+        guard let start, Planner.canPlace(task, at: start, calendar: calendar) else {
             return Planner.RepeatReview(hits: [], alternative: nil)
         }
-        let busy = availability.intervals(in: bounds) ?? [bounds]
-        return Planner.repeatReview(for: task, at: start, tasks: tasks, busy: busy, calendar: calendar)
+        return availability.review(task, at: start, tasks: tasks, focus: focus, calendar: calendar, fresh: false)
     }
 
     private func repeatMove(_ task: TaskItem, to start: Date) -> some View {
@@ -602,7 +653,7 @@ struct PlannerView: View {
         let conflicts = start.map { Planner.conflicts(for: task, at: $0, tasks: tasks) } ?? []
         let valid = start.map { $0 == task.dueAt || Planner.canPlace(task, at: $0, calendar: calendar) } ?? false
         let forecast = projection(task, at: start, tasks: tasks)
-        let clear = conflicts.isEmpty && forecast.firm.isEmpty
+        let clear = conflicts.isEmpty && !forecast.requiresApproval
         let canApply = valid && !stale && start != task.dueAt
         return VStack(alignment: .leading, spacing: 12) {
             ScrollView {
@@ -646,11 +697,10 @@ struct PlannerView: View {
                             Text(language.text("遇到重复的本地时间时，采用第一次出现的时间。", "New times use the first occurrence of a repeated hour."))
                                 .foregroundStyle(DeckTheme.muted)
                         }
-                        if availability.intervals(in: DateInterval(start: start, end: end))?.isEmpty == false {
-                            notice(language.text("与日历忙时重叠。", "Overlaps calendar busy time."))
-                        }
-                        ForEach(forecast.hits) { hit in
-                            notice(hit.summary(language, calendar: calendar))
+                        if forecast.requiresApproval || !forecast.hits.isEmpty {
+                            notice(forecast.summary(language, calendar: calendar, showAlternative: false))
+                        } else {
+                            Text(availability.scope(language)).foregroundStyle(DeckTheme.muted)
                         }
                         if let slot = forecast.alternative {
                             Button(language.text("下个空档 · ", "Next open time · ") + PlannerText.localTime(slot, calendar: calendar)) {
@@ -709,7 +759,7 @@ struct PlannerView: View {
                 Spacer()
                 Button {
                     guard let start else { return }
-                    apply(task, start: start, conflicts: conflicts, repeats: forecast.firm)
+                    apply(task, start: start, conflicts: conflicts, forecast: forecast)
                 } label: {
                     Text(clear || !canApply
                          ? language.text("应用", "Apply")
@@ -738,8 +788,9 @@ struct PlannerView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func apply(_ task: TaskItem, start: Date, conflicts: [TaskItem], repeats: [RepeatReservation]) {
-        guard let updated = store.moveBlock(task, to: start, accepting: conflicts, repeats: repeats, onlyThis: onlyThis) else {
+    private func apply(_ task: TaskItem, start: Date, conflicts: [TaskItem], forecast: Planner.RepeatReview) {
+        guard forecast == availability.review(task, at: start, tasks: store.tasks, focus: focus, calendar: calendar),
+              let updated = store.moveBlock(task, to: start, accepting: conflicts, repeats: forecast.firm, onlyThis: onlyThis) else {
             store.refreshFromDisk()
             failed = true
             feedback = language.text("计划已变更，请重新核对任务和冲突后再试。", "The plan changed. Review current tasks and overlaps, then try again.")

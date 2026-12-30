@@ -55,30 +55,73 @@ enum Planner {
         return result
     }
 
-    struct RepeatReview {
-        let hits: [RepeatReservation]
-        let alternative: Date?
-        var firm: [RepeatReservation] { hits.filter { !$0.task.recurrenceFromCompletion } }
+    struct Overlap: Equatable {
+        enum Source: Equatable {
+            case task(UUID, String)
+            case calendar
+            case focus(UUID, Date)
+        }
+        let source: Source
+        let minutes: Int
     }
 
-    // A suggestion is only a same-day alternative, never an automatic move.
+    struct RepeatReview: Equatable {
+        let hits: [RepeatReservation]
+        var alternative: Date?
+        var details: [Overlap] = []
+        var waiting = false
+        var calendarUnavailable = false
+        var proposed: DateInterval?
+        var calendarSpans: [DateInterval] = []
+        var firm: [RepeatReservation] { hits.filter { !$0.task.recurrenceFromCompletion } }
+        var requiresApproval: Bool { !firm.isEmpty || !details.isEmpty || waiting || calendarUnavailable }
+
+        func minutes(for hit: RepeatReservation) -> Int {
+            guard let proposed else { return 0 }
+            return Int(ceil(min(hit.end, proposed.end).timeIntervalSince(max(hit.start, proposed.start)) / 60))
+        }
+    }
+
+    // Suggestions and warnings use the same half-open intervals. Only the
+    // remaining time of another running countdown reserves an extra span.
     static func repeatReview(for task: TaskItem, at start: Date, tasks: [TaskItem], busy: [DateInterval] = [],
-                             now: Date = Date(), calendar: Calendar = .current) -> RepeatReview {
+                             now: Date = Date(), calendar: Calendar = .current, activeID: UUID? = nil,
+                             focusUntil: Date? = nil) -> RepeatReview {
         let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
         let dayEnd = calendar.dateInterval(of: .day, for: start)?.end ?? end
         let bounds = DateInterval(start: start, end: max(end, dayEnd))
         let others = tasks.filter { $0.id != task.id && !$0.isDeleted && !$0.isCompleted }
         let holds = repeats(others, in: bounds, now: now, calendar: calendar)
         let hits = holds.filter { $0.start < end && $0.end > start }
-        guard hits.contains(where: { !$0.task.recurrenceFromCompletion }), end <= dayEnd else {
-            return RepeatReview(hits: hits, alternative: nil)
+        var review = RepeatReview(hits: hits, waiting: task.isWaiting(at: start), proposed: DateInterval(start: start, end: end))
+        func overlap(_ from: Date, _ to: Date) -> TimeInterval {
+            max(0, min(end, to).timeIntervalSince(max(start, from)))
+        }
+        func record(_ source: Overlap.Source, _ seconds: TimeInterval) {
+            guard seconds > 0 else { return }
+            review.details.append(Overlap(source: source, minutes: Int(ceil(seconds / 60))))
         }
         var obstacles = busy
         for other in others {
-            for part in other.scheduleParts where part.end > start && part.startAt < dayEnd {
+            var seconds: TimeInterval = 0
+            for part in other.scheduleParts where part.end > start && part.startAt < bounds.end {
                 obstacles.append(DateInterval(start: part.startAt, end: part.end))
+                seconds += overlap(part.startAt, part.end)
             }
+            record(.task(other.id, other.title), seconds)
         }
+        var cursor = start, occupied: TimeInterval = 0
+        for span in busy.sorted(by: { $0.start < $1.start }) where span.start < end && span.end > start {
+            occupied += overlap(max(cursor,span.start),span.end)
+            cursor = max(cursor,span.end)
+            review.calendarSpans.append(span)
+        }
+        record(.calendar, occupied)
+        if let activeID, activeID != task.id, let focusUntil, focusUntil > now {
+            obstacles.append(DateInterval(start: now, end: focusUntil))
+            record(.focus(activeID, focusUntil), overlap(now,focusUntil))
+        }
+        guard review.requiresApproval, end <= dayEnd else { return review }
         for hold in holds where !hold.task.recurrenceFromCompletion {
             obstacles.append(DateInterval(start: hold.start, end: hold.end))
         }
@@ -88,10 +131,11 @@ enum Planner {
             let finish = candidate.addingTimeInterval(Double(task.estimatedMinutes) * 60)
             guard finish <= dayEnd else { break }
             if !obstacles.contains(where: { $0.start < finish && $0.end > candidate }) {
-                return RepeatReview(hits: hits, alternative: candidate)
+                review.alternative = candidate
+                break
             }
         }
-        return RepeatReview(hits: hits, alternative: nil)
+        return review
     }
 
     private static let utc = DayStamp.gregorian(.gmt)

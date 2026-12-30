@@ -29,6 +29,7 @@ struct LogicCheck {
         checkSmartScheduleSlots()
         try checkDeadlineRescue()
         checkProjectedRepeats()
+        try checkManualReviews()
         try checkRepeatMoves()
         try checkSplitSchedule()
         checkCalendarExchange()
@@ -3168,6 +3169,40 @@ extension LogicCheck {
         let following = load(stamp(9))
         precondition(following.current == [b.id] && following.unfinished == [a.id, c.id])
         precondition(load(stamp(23)).picks.isEmpty)
+    }
+
+    private static func checkManualReviews() throws {
+        let cal = DayStamp.gregorian(.gmt)
+        let start = ISO8601DateFormatter().date(from: "2027-03-01T09:00:00Z")!
+        let now = start.addingTimeInterval(58 * 60)
+        let target = start.addingTimeInterval(3600)
+        let until = target.addingTimeInterval(300)
+        let writing = TaskItem(direction: "", title: "Writing", estimatedMinutes: 60, dueAt: start)
+        let follow = TaskItem(direction: "", title: "Follow up", estimatedMinutes: 20, dueAt: target.addingTimeInterval(-86400))
+        let tasks = [writing, follow]
+        let plan = Planner.repeatReview(for: follow, at: target, tasks: tasks, now: now, calendar: cal,
+                                        activeID: writing.id, focusUntil: until)
+        precondition(plan.requiresApproval && plan.alternative == target.addingTimeInterval(900))
+        precondition(plan.details == [.init(source: .focus(writing.id,until), minutes: 5)])
+        let active = ActiveFocus(taskID: writing.id, taskTitle: writing.title, direction: "", initiatedAt: start,
+                                 estimatedMinutes: 60, runningSince: start, accumulatedSeconds: 0)
+        let state = TaskDatabase.ScheduleState(tasks: tasks, sessions: [], active: active, workspace: nil)
+        let batch = try BatchEdit(state: state, ids: [follow.id], action: .reschedule(target),
+                                  calendar: cal, now: now, focusUntil: until)
+        precondition(batch.reviews[follow.id] == plan)
+        let boundary = Planner.repeatReview(for: follow, at: until, tasks: tasks, now: now, calendar: cal,
+                                            activeID: writing.id, focusUntil: until)
+        precondition(!boundary.requiresApproval)
+        let paused = Planner.repeatReview(for: follow, at: target, tasks: tasks, now: now, calendar: cal,
+                                          activeID: writing.id)
+        precondition(!paused.requiresApproval)
+        let own = Planner.repeatReview(for: writing, at: target, tasks: tasks, now: now, calendar: cal,
+                                       activeID: writing.id, focusUntil: until)
+        precondition(!own.requiresApproval)
+        let busy = [DateInterval(start: target, duration: 600), DateInterval(start: until, duration: 900)]
+        let calendar = Planner.repeatReview(for: follow, at: target, tasks: tasks, busy: busy, now: now, calendar: cal)
+        precondition(calendar.details == [.init(source: .calendar, minutes: 20)])
+        precondition(calendar.alternative == target.addingTimeInterval(1800))
     }
 
     private static func checkRepeatMoves() throws {

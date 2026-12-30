@@ -202,6 +202,7 @@ private struct DailyActions: View {
 }
 
 private struct BatchEditor: View {
+    @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var notifications: NotificationManager
     @EnvironmentObject private var language: LanguageStore
@@ -252,7 +253,7 @@ private struct BatchEditor: View {
                                 issue = language.text("日历忙时已变化，请返回重新预览。", "Calendar changed. Go back and preview again.")
                                 return
                             }
-                            try store.applyBatch(preview)
+                            try store.applyBatch(preview, focusUntil: focus.runningGoalEnd)
                             notifications.reconcileTaskReminders()
                             dismiss()
                         } catch { issue = language.text("无法确认日历或任务已更改，未保存。请重新检查。", "Calendar unavailable, task changed or save failed. Review again.") }
@@ -345,7 +346,6 @@ private struct BatchEditor: View {
 
     private func confirmation(_ edit: BatchEdit) -> some View {
         let originals = Dictionary(uniqueKeysWithValues: edit.original.tasks.map { ($0.id, $0) })
-        let calendarConflicts = edit.calendarOverlaps(in: previewBusy ?? [])
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 9) {
                 if edit.calendarBounds != nil {
@@ -358,21 +358,8 @@ private struct BatchEditor: View {
                     Text(updated.title).fontWeight(.medium)
                     Text((originals[updated.id].map(value) ?? "") + " → " + value(updated))
                         .foregroundStyle(DeckTheme.muted)
-                    if edit.overlaps.contains(updated.id) {
-                        Text(language.text("计划重叠", "Overlapping plans")).foregroundStyle(DeckTheme.warning)
-                    }
-                    ForEach(edit.repeatHits[updated.id] ?? []) { hit in
-                        Text(hit.summary(language)).foregroundStyle(DeckTheme.warning)
-                    }
-                    if let slot = edit.repeatAlternatives[updated.id] {
-                        Text(language.text("下个空档 · ", "Next open time · ") + slot.formatted(date: .omitted, time: .shortened))
-                    }
-                    if calendarConflicts.contains(updated.id) {
-                        Text(language.text("与日历忙时重叠", "Overlaps calendar busy time")).foregroundStyle(DeckTheme.warning)
-                    }
-                    if field == 0, let date = updated.dueAt, updated.isWaiting(at: date) {
-                        Text(language.text("计划早于最早可开始时间", "Plan is before the earliest start"))
-                            .foregroundStyle(DeckTheme.warning)
+                    if let review = edit.reviews[updated.id], review.requiresApproval || !review.hits.isEmpty {
+                        Text(review.summary(language, showScope: false)).foregroundStyle(DeckTheme.warning)
                     }
                     if edit.afterDeadline.contains(updated.id) {
                         Text(language.text("计划晚于截止日期", "Planned after deadline")).foregroundStyle(DeckTheme.warning)
@@ -387,15 +374,15 @@ private struct BatchEditor: View {
         guard let snapshot else { return }
         let action: BatchEdit.Action = field == 0 ? .reschedule(day) : field == 1 ? .direction(direction) : .priority(priority)
         do {
-            var edit = try BatchEdit(state: snapshot, ids: selected, action: action)
+            var edit = try BatchEdit(state: snapshot, ids: selected, action: action, focusUntil: focus.runningGoalEnd)
             guard !edit.changed.isEmpty else { issue = language.text("没有需要修改的任务。", "No changes to apply."); return }
             do { previewBusy = try calendarCheck(edit) }
             catch {
                 issue = language.text("无法读取所选日历，请检查权限或取消选择后重试。", "Cannot read selected calendars. Check access or deselect them and retry.")
                 return
             }
-            if let busy = previewBusy, !busy.isEmpty, !edit.repeatHits.isEmpty {
-                edit = try BatchEdit(state: snapshot, ids: selected, action: action, busy: busy)
+            if let busy = previewBusy, !busy.isEmpty {
+                edit = try BatchEdit(state: snapshot, ids: selected, action: action, busy: busy, focusUntil: focus.runningGoalEnd)
             }
             preview = edit
             issue = ""
@@ -605,13 +592,8 @@ private struct TodayPulse: View {
             Button(language.text("取消", "Cancel"), role: .cancel) {}
             Button(language.text("仍然移动", "Move anyway")) { apply(item) }
         } message: { item in
-            let names = item.conflicts.map(\.title).joined(separator: ", ")
             Text([item.task.title + " · " + item.start.formatted(date: .abbreviated, time: .shortened),
-                  names.isEmpty ? "" : language.text("时间冲突 · ", "Conflicts · ") + names,
-                  item.repeats.hits.map { $0.summary(language) }.joined(separator: "\n"),
-                  item.repeats.alternative.map { language.text("下个空档 · ", "Next open time · ") + $0.formatted(date: .omitted, time: .shortened) } ?? "",
-                  item.busy.isEmpty ? "" : language.text("与日历忙时重叠", "Overlaps calendar busy time"),
-                  item.task.isWaiting(at: item.start) ? language.text("计划早于最早可开始时间", "Plan is before the earliest start") : "",
+                  item.repeats.summary(language),
                   item.late ? language.text("计划晚于截止日", "Planned after deadline") : ""]
                 .filter { !$0.isEmpty }.joined(separator: "\n"))
         }
@@ -629,15 +611,14 @@ private struct TodayPulse: View {
         let late = task.runsPastDeadline(startingAt: start, calendar: .current)
         guard let busy = calendarCheck(task, startingAt: start) else { moveFailed = true; return }
         let conflicts = Planner.conflicts(for: task, at: start, tasks: store.tasks)
-        let bounds = Calendar.current.dateInterval(of: .day, for: start)
-        let spans = bounds.flatMap { CalendarAvailability.shared.intervals(in: $0) } ?? [DateInterval(start:start,duration:172800)]
-        let repeats = Planner.repeatReview(for: task, at: start, tasks: store.tasks, busy: spans)
+        let repeats = CalendarAvailability.shared.review(task, at: start, tasks: store.tasks, focus: focus)
         let item = BudgetMove(task: task, start: start, conflicts: conflicts, repeats: repeats, busy: busy, late: late)
-        if conflicts.isEmpty && busy.isEmpty && repeats.hits.isEmpty && !late && !task.isWaiting(at: start) { apply(item) } else { proposal = item }
+        if !repeats.requiresApproval && repeats.hits.isEmpty && !late { apply(item) } else { proposal = item }
     }
 
     private func apply(_ item: BudgetMove) {
         guard calendarCheck(item.task, startingAt: item.start) == item.busy,
+              item.repeats == CalendarAvailability.shared.review(item.task, at: item.start, tasks: store.tasks, focus: focus),
               let moved = store.moveBlock(item.task, to: item.start, accepting: item.conflicts, repeats: item.repeats.firm) else {
             moveFailed = true
             return
@@ -908,6 +889,8 @@ private struct TaskRow: View {
     @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var language: LanguageStore
     @State private var skipFailed = false
+    @State private var bookingReview: Planner.RepeatReview?
+    @State private var moveFailed = false
     let task: TaskItem
     let showTomorrow: Bool
     private var displayedStart: Date? {
@@ -1107,6 +1090,18 @@ private struct TaskRow: View {
                 Rectangle().fill(DeckTheme.cyan).frame(width: 2).padding(.vertical, 6)
             }
         }
+        .alert(language.text("确认改期", "Review move"), isPresented: Binding(
+            get: { bookingReview != nil }, set: { if !$0 { bookingReview = nil } }
+        ), presenting: bookingReview) { review in
+            Button(language.text("取消", "Cancel"), role: .cancel) {}
+            Button(language.text("仍然移动", "Move anyway")) {
+                if let start = review.proposed?.start { reschedule(to: start, accepting: review) }
+            }
+        } message: { review in
+            Text(review.summary(language))
+        }
+        .alert(language.text("改期未保存，请重新检查日程。", "Move not saved. Review the schedule again."),
+               isPresented: $moveFailed) { Button("OK") {} }
         .alert(language.text("未能跳过本次", "Could not skip this occurrence"), isPresented: $skipFailed) {
             Button(language.text("知道了", "OK"), role: .cancel) {}
         } message: {
@@ -1232,11 +1227,19 @@ private struct TaskRow: View {
         notifications.schedule(for: updated)
     }
 
-    private func reschedule(to date: Date?) {
-        if let updated = store.reschedule(task, to: date) {
-            notifications.cancel(for: task)
-            notifications.schedule(for: updated)
+    private func reschedule(to date: Date?, accepting approved: Planner.RepeatReview? = nil) {
+        if let date {
+            store.refreshFromDisk()
+            let current = CalendarAvailability.shared.review(task, at: date, tasks: store.tasks, focus: focus)
+            if let approved, current != approved { moveFailed = true; return }
+            if approved == nil && current.requiresApproval {
+                bookingReview = current
+                return
+            }
         }
+        guard let updated = store.reschedule(task, to: date) else { moveFailed = true; return }
+        notifications.cancel(for: task)
+        notifications.schedule(for: updated)
     }
 }
 

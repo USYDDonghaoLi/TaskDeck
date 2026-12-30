@@ -1112,7 +1112,13 @@ document.addEventListener('click',async e=>{
     case 'edit': case 'reopenEdit': editor(taskByID(id));break;
     case 'restore': if(await change(deck=>restoreTask(deck,id))) toast(ui('Task restored.'));break;
     case 'toggle': change((deck,copy)=>complete(deck,copy,id));break;
-    case 'schedule': change(deck=>saveTask(deck,{id,dueAt:dateAt(0)}));break;
+    case 'schedule': {
+      const task = taskByID(id), start = dateAt(0);
+      const review = repeatMoveReview(state.deck,task,start,calendarIntervals,new Date(),currentFocusEnd());
+      if (review.approval) placementEditor({day:dayKey(start),week:false},task,start.toISOString());
+      else change(deck=>saveTask(deck,{id,dueAt:start},new Date(),manualContext(null)));
+      break;
+    }
     case 'skip':
       if (await change(deck => skipOccurrence(deck, id))) {
         const next = taskByID(id);
@@ -1330,7 +1336,29 @@ function repeatSummary(fields) {
   return tr('Next three if completed on plan', '后续三次（假定按时完成）') + ' · ' + dates.join('  ·  ');
 }
 
+function currentFocusEnd() {
+  return runningGoalEnd(state,clockMode,goal) ?? null;
+}
+
+function manualContext(approval) {
+  return {busy:calendarIntervals,focusUntil:currentFocusEnd(),approval};
+}
+
+function reviewScope() {
+  return calendarIntervals.length ? tr('Checked tasks and imported busy times.', '已检查 TaskDeck 任务和导入的忙时。')
+    : tr('No imported busy times. Checking TaskDeck only.', '未导入日历忙时，仅检查 TaskDeck。');
+}
+
+function overlapLabel(review) {
+  return review.details.map(item => {
+    const name = item.source === 'focus' ? tr('Running timer','运行中计时')
+      : item.source === 'calendar' ? tr('Calendar busy time','日历忙时') : item.title;
+    return name + ' · ' + tr('Overlap ', '重叠 ') + minutes(item.minutes);
+  }).join(' · ');
+}
+
 function editor(t) {
+  let reviewed = null;
   const initial = t ? t.dueAt && new Date(t.dueAt) : targetDay();
   const reminderMode = t?.reminderEnabled ? t.reminderAt ? 'custom' : 'plan' : 'off';
   let reminderSeed = t?.reminderAt ? new Date(t.reminderAt) : null;
@@ -1376,6 +1404,9 @@ function editor(t) {
       <p>${tr('Suggestions and automatic plans start here. Manual plans and reminders stay unchanged.', '在此之前不推荐空档或自动排期。手动计划和提醒保持不变。')}</p>
     </details>
     <p class="deadline late" data-deadline-warning role="status"></p>
+    <p data-review-scope hidden>${reviewScope()}</p>
+    <p class="deadline late" data-overlap-warning role="status"></p>
+    <label class="inline" data-confirm-plan hidden><input type="checkbox" name="approvePlan">${tr('Save despite the warnings','仍然保存')}</label>
     <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${ui(name)}</button>`).join('')}</div>
     <div class="pair">
       <label>${ui('Priority')}<select name="priority">${choices(['normal','important','urgent'],t?.priority)}</select></label>
@@ -1434,7 +1465,7 @@ function editor(t) {
       recurrence: data.get('recurrence') === 'selectedDays' ? 'days-' + selectedMask() : data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
       recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks,
       onlyThis: data.get('moveScope') !== 'series'
-    }, now);
+    }, now, manualContext(data.has('approvePlan') ? reviewed : null));
     if (data.has('keepSample')) keepSample(copy, t.id);
   }), trash);
   const fields = form.elements;
@@ -1502,9 +1533,27 @@ function editor(t) {
     const reference = unchanged && estimate === t.estimatedMinutes ? deadlineReference(t)
       : start && fields.estimatedMinutes.validity.valid ? lastOccupiedDay(start,estimate) : null;
     const warning = form.querySelector('[data-deadline-warning]');
+    const conflicts = form.querySelector('[data-overlap-warning]');
+    conflicts.textContent = '';
+    reviewed = null;
+    form.querySelector('[data-review-scope]').hidden = !start;
+    fields.approvePlan.checked = fields.approvePlan.required = false;
+    fields.approvePlan.closest('label').hidden = true;
     try {
       const availableAt = availableTime(fields.availableAt.value);
       const early = start && availableAt && Date.parse(start) < +new Date(availableAt);
+      const available = availableAt ? new Date(availableAt).toISOString().replace(/\.\d{3}Z$/, 'Z') : null;
+      if (start && !t?.completedAt && fields.estimatedMinutes.validity.valid &&
+          (!unchanged || estimate !== t.estimatedMinutes || available !== (t.availableAt ?? null))) {
+        const keepBlocks = unchanged && estimate === t.estimatedMinutes && t.plannedBlocks.length;
+        const candidate = {...t,estimatedMinutes:keepBlocks ? t.plannedBlocks[0].minutes : estimate,availableAt:available};
+        const review = repeatMoveReview(state.deck,candidate,start,calendarIntervals,new Date(),currentFocusEnd());
+        conflicts.textContent = [overlapLabel(review),repeatWarnings(review),
+          review.alternative && nextOpenLabel(review.alternative)].filter(Boolean).join(' · ');
+        reviewed = review.approval;
+        fields.approvePlan.closest('label').hidden = !reviewed;
+        fields.approvePlan.required = !!reviewed;
+      }
       warning.textContent = t?.completedAt ? '' : [deadlineWarning(fields.deadlineDay.value,reference,availableAt),
         early && tr('Manual plan is before the earliest start','手动计划早于最早可开始时间')].filter(Boolean).join(' · ');
     } catch (e) { warning.textContent = ui(e.message); }
@@ -1557,8 +1606,8 @@ function editor(t) {
 }
 
 function repeatWarnings(review) {
-  return review.hits.map(hit => (hit.tentative ? tr('Possible repeat','可能重复') : tr('Projected repeat','预计重复'))
-    + ' · ' + hit.title + ' · ' + dayKey(new Date(hit.from)) + ' ' + time(new Date(hit.from))).join(' · ');
+  return review.hits.map((hit,index) => (hit.tentative ? tr('Possible repeat','可能重复') : tr('Projected repeat','预计重复'))
+    + ' · ' + hit.title + ' · ' + dayKey(new Date(hit.from)) + ' ' + time(new Date(hit.from)) + ' · ' + minutes(review.repeatMinutes[index])).join(' · ');
 }
 
 function nextOpenLabel(start) {
@@ -1574,6 +1623,7 @@ function budgetEditor() {
     <label>${ui('Daily budget (min)')}<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
     <p aria-live="polite" data-summary></p>
     <button type="button" class="secondary" id="replanSmart">${tr('Smart schedule','智能排期')}</button>
+    <p>${reviewScope()}</p>
     <p class="deadline late" data-move-warning role="status"></p>
     <label class="inline" data-approve hidden><input type="checkbox" name="approve">${ui('Move despite the warnings')}</label>
     <div data-replan hidden>
@@ -1583,7 +1633,9 @@ function budgetEditor() {
   const form = dialog(ui('Daily budget'), body, ui('Save plan'), data => change(deck => {
     deck.budgetMinutes = Number(data.get('budget'));
     if (dayKey(dateAt(1)) !== dayKey(target)) throw new Error('The day changed. Reopen the daily budget.');
-    for (const {task, conflicts, repeats} of proposal) movePlan(deck, task, target, conflicts, repeats.firm);
+    for (const {task, conflicts, repeats} of proposal) {
+      movePlan(deck,task,target,conflicts,repeats.firm,new Date(),true,manualContext(repeats.approval));
+    }
   }));
   $('#replanSmart').onclick = () => {
     const data = new FormData(form);
@@ -1599,21 +1651,20 @@ function budgetEditor() {
     const save = form.querySelector('[type=submit]');
     save.disabled = false;
     try {
-      proposal = previewBudgetMoves(state.deck, selected, target, calendarIntervals);
-      for (const {task, conflicts, repeats, late, calendarOverlap} of proposal) {
+      proposal = previewBudgetMoves(state.deck, selected, target, calendarIntervals, new Date(), currentFocusEnd());
+      for (const {task, repeats, late} of proposal) {
         if (repeats.hits.length) warnings.push(task.title + ' · ' + repeatWarnings(repeats));
         if (repeats.alternative) warnings.push(nextOpenLabel(repeats.alternative));
         if (isWaiting(task,target)) warnings.push(tr('Plan is before the earliest start','计划早于最早可开始时间') + ' · ' + task.title);
         if (late) warnings.push(ui('Planned after deadline') + ' · ' + task.title);
-        if (calendarOverlap) warnings.push(tr('Overlaps calendar busy time','与日历忙时重叠') + ' · ' + task.title);
-        if (conflicts.length) warnings.push(ui('{0} conflicts with {1}', task.title, conflicts.map(t => t.title).join(', ')));
+        if (repeats.details.length) warnings.push(task.title + ' · ' + overlapLabel(repeats));
       }
     } catch (e) {
       warnings.push(ui(e.message));
       save.disabled = true;
     }
     form.querySelector('[data-move-warning]').textContent = warnings.join(' · ');
-    const confirm = proposal.some(p=>p.late || p.calendarOverlap || p.conflicts.length || p.repeats.firm.length);
+    const confirm = proposal.some(p=>p.late || p.repeats.approval);
     form.querySelector('[data-approve]').hidden = !confirm || save.disabled;
     form.elements.approve.required = confirm && !save.disabled;
     form.elements.approve.checked = false;
@@ -2164,7 +2215,7 @@ function placementEditor(context, task, dropped, stamp) {
         error(ui('Review the selected time before saving.'));
         return;
       }
-      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts, approved.repeats, new Date(), approved.onlyThis))) return;
+      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts, approved.repeats, new Date(), approved.onlyThis, manualContext(approved.approval)))) { update(); return; }
       planner({day: dayKey(approved.start), week: context.week, landing: task.id,
         message: ui('Plan saved') + ' · ' + planRange(task, approved.start)});
     });
@@ -2195,18 +2246,18 @@ function placementEditor(context, task, dropped, stamp) {
       return;
     }
     const conflicts = plannerConflicts(state.deck, task, start);
-    const repeats = repeatMoveReview(state.deck,task,start,calendarIntervals);
-    const busy = calendarBusy(calendarIntervals,{start:Date.parse(start),end:Date.parse(start)+task.estimatedMinutes*60000}).length;
+    const repeats = repeatMoveReview(state.deck,task,start,calendarIntervals,new Date(),currentFocusEnd());
     const warning = deadlineWarning(task.deadlineDay, lastOccupiedDay(start, task.estimatedMinutes), task.availableAt);
     preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
       ${isWaiting(task,new Date(start)) ? `<p class="deadline late">${tr('Manual plan is before the earliest start','手动计划早于最早可开始时间')} · ${esc(reminderLabel(task.availableAt))}</p>` : ''}
-      ${busy ? `<p class="deadline late">${tr('Overlaps calendar busy time','与日历忙时重叠')}</p>` : ''}
+      <p>${reviewScope()}</p>
+      ${repeats.details.length ? `<p class="deadline late">${esc(overlapLabel(repeats))}</p>` : ''}
       ${repeatedDay(start) ? `<p>${ui('New times use the first occurrence of a repeated hour.')}</p>` : ''}
       ${Date.parse(start) < Date.now() ? `<p class="deadline late">${ui('This start is in the past.')}</p>` : ''}
       ${task.deadlineDay ? `<p class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${task.deadlineDay}${warning ? ' · ' + warning : ''}</p>` : ''}
       ${conflicts.length ? `<p class="deadline late">${ui(conflicts.length > 1 ? '{0} conflicts' : '{0} conflict', conflicts.length)}</p>
         <ul>${conflicts.map(other => `<li>${esc(other.title)}<p>${esc(planRange(other))}</p></li>`).join('')}</ul>`
-        : busy || repeats.hits.length ? '' : `<p>${ui('No conflicts')}</p>`}
+        : repeats.approval || repeats.hits.length ? '' : `<p>${ui('No conflicts')}</p>`}
       ${repeats.hits.length ? `<p class="deadline late">${esc(repeatWarnings(repeats))}</p>` : ''}
       ${repeats.alternative ? `<button type="button" class="secondary" id="nextOpen">${esc(nextOpenLabel(repeats.alternative))}</button>` : ''}
       ${start === task.dueAt ? `<p>${ui('Choose a different start time.')}</p>` : ''}`;
@@ -2215,8 +2266,8 @@ function placementEditor(context, task, dropped, stamp) {
       planTime.value = plannerTime(repeats.alternative);
       update();
     };
-    approved = {start, conflicts, repeats:repeats.firm, onlyThis};
-    save.textContent = busy || repeats.firm.length || conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
+    approved = {start, conflicts, repeats:repeats.firm, onlyThis, approval:repeats.approval};
+    save.textContent = repeats.approval ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
     save.disabled = false;
   }
   form.oninput = form.onchange = update;
@@ -3010,7 +3061,7 @@ function openBatchEditor() {
     `, tr('Preview changes','预览修改'), async data => {
       if (pendingRefresh) { error(draftWarning); return false; }
       if (preview) {
-        const ok = await change(deck=>applyBatchEdit(deck,preview,calendarIntervals));
+        const ok = await change(deck=>applyBatchEdit(deck,preview,calendarIntervals,new Date(),currentFocusEnd()));
         if (ok) {
           scheduleUndo = null;
           toast(tr('Changes saved.', '修改已保存。'));
@@ -3019,19 +3070,18 @@ function openBatchEditor() {
       }
       try {
         const field = data.get('field');
-        const result = previewBatchEdit(state.deck,data.getAll('ids'),field,data.get(field),calendarIntervals);
+        const result = previewBatchEdit(state.deck,data.getAll('ids'),field,data.get(field),calendarIntervals,new Date(),currentFocusEnd());
         const scope = field !== 'dueAt' ? '' : '<p>' + (calendarIntervals.length
           ? tr('Checked tasks and imported busy times.', '已检查 TaskDeck 任务和导入的忙时。')
           : tr('Checked TaskDeck tasks only.', '仅检查了 TaskDeck 任务。')) + '</p>';
-        $('#batchPreview').innerHTML = scope + result.edits.map(({task,before,overlap,late,calendarOverlap,repeats})=>`
+        $('#batchPreview').innerHTML = scope + result.edits.map(({task,before,late,repeats})=>`
           <div>
             <strong>${esc(task.title)}</strong>
             <span>${esc(display(before))} → ${esc(display(task[field]))}</span>
             ${repeats?.hits.length ? `<span class="isLate">${esc(repeatWarnings(repeats))}</span>` : ''}
             ${repeats?.alternative ? `<span>${esc(nextOpenLabel(repeats.alternative))}</span>` : ''}
             ${field === 'dueAt' && isWaiting(task,new Date(task.dueAt)) ? `<span class="isLate">${tr('Plan is before the earliest start','计划早于最早可开始时间')}</span>` : ''}
-            ${overlap ? `<span class="isLate">${tr('Overlapping plans','计划重叠')}</span>` : ''}
-            ${calendarOverlap ? `<span class="isLate">${tr('Overlaps calendar busy time','与日历忙时重叠')}</span>` : ''}
+            ${repeats?.details.length ? `<span class="isLate">${esc(overlapLabel(repeats))}</span>` : ''}
             ${late ? `<span class="isLate">${ui('Planned after deadline')}</span>` : ''}
           </div>`).join('');
         preview = result;

@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.22.3 (Build 62) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.22.4 (Build 63) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.22.4 · Review conflicts across planning tools
+
+Review overlaps with bookings, loaded calendar events, repeating holds and extended running focus from the task editor and planner. Check the proposed time before confirming. A paused timer releases its extra hold. Quick capture still saves directly.
 
 ### 3.22.3 · Pause once before moving focus between devices
 
