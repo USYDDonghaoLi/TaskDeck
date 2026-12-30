@@ -51,6 +51,17 @@ h3{font-size:11px;color:var(--muter);font-weight:600;text-transform:uppercase;le
 #directions:not(:empty){border-top:1px solid var(--line);margin:19px 0;padding-top:19px}
 #directions .navitem{min-height:32px}
 .base{margin-top:auto;padding-top:12px}
+.sideTools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px}
+.sideTools [data-action=language]{min-width:44px;justify-content:center;min-height:30px}
+#modal .languageChoice{grid-template-columns:auto minmax(124px,1fr);align-items:center;gap:18px}
+:lang(zh-Hans) #views h3,:lang(zh-Hans) #directions h3{font-family:inherit;letter-spacing:.06em}
+:lang(zh-Hans) .metric{letter-spacing:0}
+:lang(zh-Hans) .sectionTitle h2{word-break:keep-all}
+@media(max-width:420px){
+  :lang(zh-Hans) .planFields{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  :lang(zh-Hans) .planFields label:last-child{grid-column:1/-1}
+  :lang(zh-Hans) #modal footer{flex-wrap:wrap}
+}
 .preferences{margin-top:10px;padding-block:9px;align-items:flex-start}
 .preferences .i{margin-top:2px}
 .preferences small{display:block;line-height:1.55;font-family:inherit;font-size:12px;font-weight:400}
@@ -523,6 +534,7 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
   #reportBody h3{break-after:avoid}
   #reportBody li{break-inside:avoid}
   #reportBody:before{content:"TaskDeck · Focus report";display:block;margin-bottom:16px;font-weight:600}
+  html:lang(zh-Hans) #reportBody:before{content:"TaskDeck · 专注报告"}
 }
 
 .smartHours{display:grid;grid-template-columns:minmax(145px,1.5fr) repeat(2,minmax(0,1fr));gap:10px}
@@ -538,4 +550,60 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
  .smartHours{grid-template-columns:repeat(2,minmax(0,1fr))}
  .smartHours label:first-child{grid-column:1/-1}
  #plannerBar [data-action=smart]{grid-column:1/-1}
+}
+
+/* Workspace command palette */
+#commandsButton{min-height:36px;gap:7px;background:transparent;border-color:var(--line);font-size:13px}
+#commandsButton:hover{background:var(--panel);border-color:var(--muted)}
+#commandsButton .commandGlyph{display:none;color:var(--accent);font:600 18px/1 var(--mono)}
+header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#modal:has(.commandsForm){width:min(560px,94vw);background:var(--nav);border-color:#364452}
+#modal form.commandsForm{padding:0;gap:0}
+.commandsForm>.sectionTitle{padding:8px 12px 2px 19px}
+.commandsForm #modalTitle{font-size:13px;font-weight:550;color:var(--muted)}
+.commandSearch{display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--line)}
+.commandSearch:focus-within{border-color:#30524e}
+.commandSearch .i{color:var(--accent)}
+#commandBack{width:32px;height:36px;margin-left:-7px;border-radius:6px}
+#commandBack:hover{background:var(--panel)}
+#commandBack .arrow{transform:rotate(180deg)}
+#commandBack:not([hidden])+.i{display:none}
+#modal .commandsForm #commandQuery{min-height:48px;padding:0;background:none;border:0;font-size:16px;outline:0}
+#commandResults,#commandEmpty{height:min(346px,48dvh);min-height:104px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:8px}
+#commandResults{scroll-padding:8px}
+#commandResults button{display:flex;align-items:center;gap:11px;min-height:39px;width:100%;margin-bottom:2px;padding:0 12px;
+  border-radius:6px;color:var(--text);font-size:14px;text-align:left;transition:none}
+#commandResults button:hover{background:var(--panel)}
+#commandResults button[aria-selected=true]{background:var(--tint);color:var(--accent);font-weight:600}
+#commandResults button[aria-disabled=true]{cursor:default}
+#commandResults button>.i{width:17px;color:var(--muted)}
+#commandResults button[aria-selected=true]>.i{color:var(--accent)}
+#commandResults button>span,#commandResults small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#commandResults button>span{flex:1;min-width:0}
+#commandResults small{max-width:40%;color:var(--muted);font-weight:400;font-size:12px;font-variant-numeric:tabular-nums}
+#commandEmpty{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:14px}
+#commandHint{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;min-height:46px;border-top:1px solid var(--line);
+  padding:9px 18px;color:var(--muted);font-size:12px}
+#commandHint>span:not(:last-child){white-space:nowrap}
+#commandStatus{flex:1 0 100px;text-align:right;color:var(--accent)}
+#commandStatus:empty{display:none}
+#commandStatus.blocked{color:var(--warning)}
+#modal .commandsForm #formError{padding:0 18px 14px;font-size:13px}
+@media(max-width:880px){
+  #commandsButton .commandLabel{display:none}
+}
+@media(max-width:760px){
+  #commandsButton{width:36px;padding:0;border-color:transparent}
+  #commandsButton .commandGlyph{display:inline}
+  #commandsButton kbd{display:none}
+  #commandResults button{min-height:44px}
+  #commandHint{padding-inline:12px;gap:5px 10px}
+  #commandStatus.blocked{flex-basis:100%;text-align:left}
+}
+@media(max-width:420px){
+  .commandSearch{padding-inline:12px}
+  .commandsForm>.sectionTitle{padding-left:13px}
+  #commandResults button{padding-inline:8px;gap:8px}
+  #commandResults small{max-width:35%}
+  #commandStatus{flex-basis:100%;text-align:left}
 }

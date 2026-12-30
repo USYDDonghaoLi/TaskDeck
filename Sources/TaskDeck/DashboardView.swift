@@ -16,11 +16,16 @@ struct DashboardView: View {
     @EnvironmentObject private var notifications: NotificationManager
     @EnvironmentObject private var language: LanguageStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.self) private var environment
 
     @State private var filter: TaskFilter = .today
     @State private var selectedDirection: String?
     @State private var reportPeriod: ReportPeriod = .day
     @State private var showingComposer = false
+    @State private var showingSmart = false
+    @State private var showingPlanner = false
+    @State private var showingCommands = false
+    @State private var commandDestination: CommandDestination?
     @State private var editingTask: TaskItem?
     @State private var highlightedTaskID: UUID?
     @State private var searchText = ""
@@ -51,6 +56,8 @@ struct DashboardView: View {
                         filter: filter,
                         selectedDirection: selectedDirection,
                         onAdd: presentNewTask,
+                        showCommands: { showingCommands = true },
+                        showPlanner: { showingPlanner = true },
                         showDesktop: { openWindow(id: "desktop") }
                     )
 
@@ -154,6 +161,11 @@ struct DashboardView: View {
                 .environmentObject(notifications)
                 .environmentObject(language)
         }
+        .sheet(isPresented: $showingSmart) { SmartScheduleView(didApply: { _ in }) }
+        .sheet(isPresented: $showingPlanner) { PlannerView() }
+        .sheet(isPresented: $showingCommands, onDismiss: openCommandDestination) {
+            CommandPalette { commandDestination = $0 }
+        }
         .background(
             WindowAccessor { window in
                 window.title = "TaskDeck"
@@ -177,6 +189,27 @@ struct DashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: .taskDeckSelectFilter)) { notification in
             guard let rawValue = notification.object as? String, let selected = TaskFilter(rawValue: rawValue) else { return }
             selectFilter(selected)
+        }
+    }
+
+    // Wait for the palette's sheet to close before presenting a second sheet.
+    private func openCommandDestination() {
+        guard let destination = commandDestination else { return }
+        commandDestination = nil
+        switch destination {
+        case .add: presentNewTask()
+        case .search: searchFocused = true
+        case .clear: selectFilter(filter)
+        case .list(let item): selectFilter(item)
+        case .planner: showingPlanner = true
+        case .smart: showingSmart = true
+        case .desktop: openWindow(id: "desktop")
+        case .settings:
+            if #available(macOS 14.0, *) {
+                environment.openSettings()
+            } else {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            }
         }
     }
 
@@ -279,7 +312,7 @@ private struct OnboardingView: View {
                     onboardingFeature(
                         "command",
                         language.text("键盘优先", "Keyboard First"),
-                        language.text("⌘N 新建 · ⌘F 搜索 · ⌘1/2/3/4 切换任务流", "⌘N new · ⌘F search · ⌘1/2/3/4 switch task views")
+                        language.text("⌘K 命令面板 · ⌘N 新建 · ⌘F 搜索", "⌘K commands · ⌘N new · ⌘F search")
                     )
                 }
                 .frame(maxWidth: 780)
@@ -728,10 +761,11 @@ private struct SidebarRow: View {
 
 private struct CommandHeader: View {
     @EnvironmentObject private var language: LanguageStore
-    @State private var showingPlanner = false
     let filter: TaskFilter
     let selectedDirection: String?
     let onAdd: () -> Void
+    let showCommands: () -> Void
+    let showPlanner: () -> Void
     let showDesktop: () -> Void
 
     var body: some View {
@@ -745,16 +779,25 @@ private struct CommandHeader: View {
                 .foregroundStyle(DeckTheme.muted)
                 .lineLimit(1).fixedSize()
             Spacer(minLength: 0)
-            Button {
-                showingPlanner = true
-            } label: {
+            Button(action: showCommands) {
+                HStack(spacing: 6) {
+                    Text(language.text("命令", "Commands"))
+                    Text("⌘K").keyHint()
+                }
+                .headerButton()
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("k", modifiers: .command)
+            .accessibilityLabel(language.text("打开命令面板", "Open command palette"))
+            .help(language.text("搜索命令、快捷键或任务", "Find commands, shortcuts or tasks") + "  ⌘K")
+
+            Button(action: showPlanner) {
                 Label(language.text("日程", "Planner"), systemImage: "calendar")
                     .headerButton()
             }
             .buttonStyle(.plain)
             .keyboardShortcut("l", modifiers: [.command, .shift])
             .help(language.text("规划日程与查看冲突", "Plan a day or week and review time conflicts") + "  ⇧⌘L")
-            .sheet(isPresented: $showingPlanner) { PlannerView() }
 
             Button(action: showDesktop) {
                 Label(language.text("桌面悬浮", "Desktop board"), systemImage: "rectangle.on.rectangle")
@@ -785,6 +828,350 @@ private struct CommandHeader: View {
         }
         .padding(.horizontal, 20)
         .frame(height: 54)
+    }
+}
+
+private enum CommandDestination: Hashable {
+    case add, search, clear, planner, smart, desktop, settings
+    case list(TaskFilter)
+}
+
+private struct PaletteEntry: Identifiable {
+    enum Action: Hashable {
+        case open(CommandDestination)
+        case chooseTask
+        case start(UUID)
+    }
+
+    let id: Action
+    let title: String
+    let symbol: String
+    let shortcut: String
+    let detail: String
+
+    static func matches(query: String, tasksOnly: Bool, tasks: [TaskItem], language: AppLanguage) -> [Self] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        var results: [Self] = []
+        func include(_ text: String) -> Bool {
+            words.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+        }
+        func append(_ action: Action, _ symbol: String, _ chinese: String, _ english: String,
+                    _ shortcut: String = "", _ aliases: String = "") {
+            let keys = shortcut.isEmpty ? "" : shortcut + " shortcuts keyboard 快捷键"
+            guard include([chinese, english, aliases, keys].joined(separator: " ")) else { return }
+            let title = language == .simplifiedChinese ? chinese : english
+            results.append(Self(id: action, title: title, symbol: symbol, shortcut: shortcut, detail: ""))
+        }
+        if !tasksOnly {
+            append(.open(.add), "plus", "添加任务", "Add task", "⌘N", "新建 创建 new create")
+            append(.open(.search), "magnifyingglass", "全局搜索", "Global search", "⌘F", "查找 find")
+            append(.chooseTask, "play", "选择任务开始专注", "Start focus on a task", "", "计时 timer")
+            append(.open(.smart), "calendar.badge.clock", "智能排期", "Smart schedule", "", "排程 planning")
+            append(.open(.planner), "calendar", "日程", "Planner", "⇧⌘L", "日历 计划 schedule calendar")
+            for item in TaskFilter.allCases {
+                let shortcut: String
+                let alias: String
+                switch item {
+                case .today: (shortcut, alias) = ("⌘1", "今天")
+                case .allTasks: (shortcut, alias) = ("⌘2", "所有")
+                case .completed: (shortcut, alias) = ("⌘3", "done")
+                case .inbox: (shortcut, alias) = ("⌘4", "收集")
+                case .overdue: (shortcut, alias) = ("", "逾期 过期 overdue")
+                case .tomorrow: (shortcut, alias) = ("", "明日")
+                case .nextSevenDays: (shortcut, alias) = ("", "一周 week")
+                }
+                append(.open(.list(item)), item.symbol, item.title(in: .simplifiedChinese),
+                       item.title(in: .english), shortcut, alias)
+            }
+            append(.open(.clear), "line.3.horizontal.decrease.circle", "清除搜索与筛选", "Clear search and filters", "⌥⌘F", "reset")
+            append(.open(.desktop), "rectangle.on.rectangle", "打开桌面悬浮", "Open desktop board", "⇧⌘D")
+            append(.open(.settings), "gearshape", "设置", "Settings", "⌘,", "偏好 preferences")
+        }
+        for task in tasks {
+            let direction = task.displayDirection(in: language)
+            guard words.isEmpty || include("开始专注 start focus \(task.title) \(direction)") else { continue }
+            let detail = direction + " · " + DailyPlan.duration(task.estimatedMinutes)
+            results.append(Self(id: .start(task.id), title: task.title, symbol: "play", shortcut: "", detail: detail))
+        }
+        return results
+    }
+}
+
+private struct CommandPalette: View {
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var experience: FocusExperienceController
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var tasksOnly = false
+    @State private var selection: PaletteEntry.Action?
+    @State private var error: String?
+    let open: (CommandDestination) -> Void
+
+    var body: some View {
+        let entries = PaletteEntry.matches(query: query, tasksOnly: tasksOnly, tasks: store.pendingTasks, language: language.current)
+        let current = entries.first { $0.id == selection } ?? entries.first
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if tasksOnly {
+                    Button {
+                        showTasks(false)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(width: 24, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(language.text("返回命令列表", "Back to commands"))
+                } else {
+                    Image(systemName: "command").foregroundStyle(DeckTheme.cyan).accessibilityHidden(true)
+                }
+                PaletteQueryField(
+                    query: Binding(get: { query }, set: { value in updateQuery(value) }),
+                    prompt: tasksOnly ? language.text("按任务或方向搜索", "Search tasks or directions")
+                        : language.text("搜索命令、快捷键或任务", "Find commands, shortcuts or tasks"),
+                    selection: current?.title ?? language.text("无匹配项", "No results"),
+                    move: { step in move(step, in: entries) },
+                    run: runSelection,
+                    cancel: { dismiss() }
+                )
+                .id(tasksOnly)
+                .frame(height: 23)
+                Button { dismiss() } label: { Text("esc").keyHint().padding(4).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(language.text("关闭命令面板", "Close command palette"))
+            }
+            .font(.system(size: 16, weight: .medium))
+            .padding(.horizontal, 18)
+            .frame(height: 58)
+            Rectangle().fill(DeckTheme.border).frame(height: 1)
+            results(entries, selected: current?.id)
+            Rectangle().fill(DeckTheme.border).frame(height: 1)
+            HStack(spacing: 8) {
+                Text("↑ ↓").keyHint()
+                Text(language.text("选择", "Select"))
+                Text("↩").keyHint().padding(.leading, 6)
+                Text(language.text("执行", "Run"))
+                Spacer()
+                if let error {
+                    Text(error).foregroundStyle(DeckTheme.warning).lineLimit(2)
+                } else if case .start = current?.id {
+                    Text(focusBlocker ?? language.text("开始专注", "Start focus"))
+                        .foregroundStyle(focusBlocker == nil ? DeckTheme.cyan : DeckTheme.warning)
+                        .lineLimit(2)
+                } else {
+                    Text(tasksOnly ? language.text("选择专注任务", "Choose a focus task") : language.text("命令面板", "Command palette"))
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(DeckTheme.muted)
+            .padding(.horizontal, 18)
+            .frame(height: 48)
+        }
+        .frame(width: 560, height: 452)
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.panel)
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder
+    private func results(_ entries: [PaletteEntry], selected: PaletteEntry.Action?) -> some View {
+        if entries.isEmpty {
+            VStack(spacing: 9) {
+                Text(tasksOnly && store.pendingTasks.isEmpty
+                     ? language.text("没有待办任务", "No open tasks")
+                     : language.text("无匹配项", "No results"))
+                    .font(.system(size: 15, weight: .semibold))
+                Text(tasksOnly ? language.text("返回命令列表可添加任务。", "Go back to commands to add a task.")
+                     : language.text("试试更短的关键词，或搜索“专注”。", "Try a shorter query or search for “focus”."))
+                    .font(.system(size: 13))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(entries) { entry in
+                            row(entry, selected: selected == entry.id)
+                                .id(entry.id)
+                        }
+                    }
+                    .padding(8)
+                }
+                .onChange(of: selected) { id in
+                    if let id { reader.scrollTo(id) }
+                }
+            }
+        }
+    }
+
+    private func row(_ entry: PaletteEntry, selected: Bool) -> some View {
+        Button { perform(entry.id) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: entry.symbol)
+                    .foregroundStyle(selected ? DeckTheme.cyan : DeckTheme.muted)
+                    .frame(width: 18)
+                Text(entry.title).lineLimit(1)
+                Spacer(minLength: 0)
+                if !entry.shortcut.isEmpty {
+                    Text(entry.shortcut).keyHint()
+                } else if !entry.detail.isEmpty {
+                    Text(entry.detail)
+                        .font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: 175, alignment: .trailing)
+                } else if entry.id == .chooseTask {
+                    Image(systemName: "chevron.right").foregroundStyle(DeckTheme.muted)
+                }
+            }
+            .font(.system(size: 14, weight: selected ? .semibold : .regular))
+            .foregroundStyle(selected ? DeckTheme.cyan : DeckTheme.text)
+            .padding(.horizontal, 12)
+            .frame(height: 39)
+            .background(selected ? DeckTheme.cyan.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(entry.detail.isEmpty ? entry.title : language.text("开始专注", "Start focus") + " " + entry.title)
+        .accessibilityValue(entry.detail.isEmpty ? entry.shortcut : entry.detail)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(entry.detail.isEmpty ? entry.title : language.text("开始专注", "Start focus") + " · " + entry.title)
+    }
+
+    private func updateQuery(_ text: String) {
+        selection = nil
+        query = text
+        error = nil
+    }
+
+    private func showTasks(_ enabled: Bool) {
+        updateQuery("")
+        tasksOnly = enabled
+    }
+
+    // A key repeat can change the selection before SwiftUI redraws the highlighted row.
+    private func runSelection() {
+        let entries = PaletteEntry.matches(query: query, tasksOnly: tasksOnly, tasks: store.pendingTasks, language: language.current)
+        guard let id = selection ?? entries.first?.id else { return }
+        guard entries.contains(where: { $0.id == id }) else {
+            selection = nil
+            error = language.text("任务已变更，请重新选择。", "The task changed. Select it again.")
+            return
+        }
+        perform(id)
+    }
+
+    private func move(_ step: Int, in entries: [PaletteEntry]) {
+        guard !entries.isEmpty else { return }
+        let index = entries.firstIndex { $0.id == selection } ?? 0
+        selection = entries[(index + step + entries.count) % entries.count].id
+        error = nil
+    }
+
+    private var focusBlocker: String? {
+        if experience.pendingIdleReview != nil {
+            return language.text("请先确认离开期间的计时。", "Review your idle time first.")
+        }
+        if experience.pomodoroBreak != nil {
+            return language.text("请先结束番茄钟休息。", "Finish the current break first.")
+        }
+        if focus.active != nil {
+            return language.text("已有计时，请先结束或按 ⌥⌘K 切换。", "Finish the existing timer or switch with ⌥⌘K.")
+        }
+        return nil
+    }
+
+    private func perform(_ action: PaletteEntry.Action) {
+        switch action {
+        case .open(let destination):
+            open(destination)
+            dismiss()
+        case .chooseTask:
+            showTasks(true)
+        case .start(let id):
+            store.refreshFromDisk()
+            focus.refreshFromDatabase()
+            if let focusBlocker { error = focusBlocker; return }
+            guard store.persistenceError == nil, focus.persistenceError == nil,
+                  let task = store.pendingTasks.first(where: { $0.id == id }),
+                  focus.beginOrToggle(task) else {
+                error = language.text("未能开始专注，请重新选择任务。", "Could not start focus. Select a task again.")
+                return
+            }
+            experience.recordRecentTask(id)
+            dismiss()
+        }
+    }
+}
+
+// Keep keyboard handling in this field's editor. Input methods retain their candidate keys.
+private struct PaletteQueryField: NSViewRepresentable {
+    @Binding var query: String
+    let prompt: String
+    let selection: String
+    let move: (Int) -> Void
+    let run: () -> Void
+    let cancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context: Context) -> NSTextField {
+        let field = SearchField()
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 16, weight: .medium)
+        field.textColor = NSColor(DeckTheme.text)
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        field.placeholderString = prompt
+        field.setAccessibilityLabel(prompt)
+        field.setAccessibilityHelp(selection)
+        let editor = field.currentEditor() as? NSTextView
+        if field.stringValue != query, editor?.hasMarkedText() != true {
+            field.stringValue = query
+        }
+    }
+
+    private final class SearchField: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.initialFirstResponder = self
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.window?.makeFirstResponder(self)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PaletteQueryField
+        init(_ parent: PaletteQueryField) { self.parent = parent }
+        func controlTextDidChange(_ notification: Notification) {
+            if let field = notification.object as? NSTextField { parent.query = field.stringValue }
+        }
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+            case #selector(NSResponder.moveDown(_:)): parent.move(1)
+            case #selector(NSResponder.insertNewline(_:)): parent.run()
+            case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
+            default: return false
+            }
+            return true
+        }
     }
 }
 

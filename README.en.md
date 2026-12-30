@@ -8,7 +8,7 @@ English | [简体中文](README.md)
 
 TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13+ and the system zip utility, run `node scripts/build_web.mjs` in the repository root and open `outputs/web/index.html`. Try the sample tasks, focus timer and reports. **Remove sample data** keeps the tasks you created.
 
-The web interface is in English. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
+Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
 ## 3.1.1 updates
 
@@ -19,6 +19,10 @@ Starting a time suggestion uses the remaining time as the session goal without e
 ## 3.2.0 updates
 
 Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Each task needs its full estimate in a free slot starting on a local quarter hour. Active and paused tasks stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
+
+## 3.3.0 updates
+
+Open Commands with ⌘K on Mac or Ctrl+K on the web. Search in Chinese or English, select with the arrow keys, press Enter to run or Escape to dismiss. An active or paused timer cannot be displaced by a command. Change the web language in the sidebar or Settings. Task titles, steps, notes and existing sample text retain their original language. Browser date controls may follow the system locale.
 
 ## The 3.1.0 workspace
 
@@ -233,6 +237,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.2.0 (Build 32).
+The current version is TaskDeck 3.3.0 (Build 33).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

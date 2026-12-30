@@ -24,23 +24,25 @@ if (!example.includes(`TASKDECK_VERSION="${version}"`) || !example.includes(`TAS
   throw new Error('Keep the release example in sync with the native and web builds.');
 }
 
-// Support just the web app's single named import. Keep private model helpers scoped
-// to their own module, even when an app helper has the same name.
-const app = read('web/app.mjs');
-const model = read('web/model.mjs');
-const dependency = app.match(/^\s*import\s*\{([^}]+)\}\s*from\s*['"]\.\/model\.mjs['"]\s*;/);
-if (!dependency) throw new Error('Expected a named import from ./model.mjs in web/app.mjs.');
-const imports = dependency[1].split(',').map(name => name.trim()).filter(Boolean);
-const exports = new Set([...model.matchAll(/^export (?:async )?(?:function|const) (\w+)/gm)].map(match => match[1]));
-for (const name of imports) {
-  if (!exports.has(name)) throw new Error(`Missing model export: ${name}`);
-}
-const names = imports.join(', ');
-const script = `const { ${names} } = (() => {
-${model.replace(/^export /gm, '')}
+// Inline each named dependency in its own scope, with the same exports as the source modules.
+let app = read('web/app.mjs');
+const modules = ['model', 'i18n'].map(name => {
+  const source = read(`web/${name}.mjs`);
+  const dependency = app.match(/^\s*import\s*\{([^}]+)\}\s*from\s*['"]\.\/(\w+)\.mjs['"]\s*;/);
+  if (!dependency || dependency[2] !== name) throw new Error(`Expected a named import from ./${name}.mjs in web/app.mjs.`);
+  app = app.slice(dependency[0].length);
+  const imports = dependency[1].split(',').map(item => item.trim()).filter(Boolean);
+  const exports = new Set([...source.matchAll(/^export (?:async )?(?:function|const) (\w+)/gm)].map(match => match[1]));
+  for (const item of imports) {
+    if (!exports.has(item)) throw new Error(`Missing ${name} export: ${item}`);
+  }
+  const names = imports.join(', ');
+  return `const { ${names} } = (() => {
+${source.replace(/^export /gm, '')}
 return { ${names} };
-})();
-${app.slice(dependency[0].length)}`;
+})();`;
+});
+const script = [...modules, app].join('\n');
 const css = read('web/styles.css');
 if (/^\s*import\b/m.test(script) || /<\/script/i.test(script) || /<\/style/i.test(css)) {
   throw new Error('Unexpected module dependency or closing tag in inline content.');

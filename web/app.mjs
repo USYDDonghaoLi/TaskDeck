@@ -3,20 +3,28 @@ import {newDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccu
   workspaceUpdate, withStorageLock, saveWorkspace,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startSlotFocus, matchingSlotGoal, focusTimerTarget,
-  focusRecords, focusRecordDirection, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
+  focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, applySmartPlan, undoSmartPlan,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
+import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
+
+readLanguage();
+const ui = t;
+const translateShell = bindShell(document.querySelector('.shell'));
+translateShell();
 
 const $ = selector => document.querySelector(selector);
 const modal = $('#modal');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const pad = n => String(n).padStart(2, '0');
-const fmt = (value, options) => new Date(value).toLocaleDateString('en-US', options);
-const time = value => new Date(value).toLocaleTimeString('en-US', {hour:'numeric',minute:'2-digit'});
-const minutes = n => n >= 60 ? Math.floor(n / 60) + 'h' + (n % 60 ? ' ' + n % 60 + 'm' : '') : n + 'm';
-const duration = sec => sec && sec < 60 ? sec + 's' : minutes(Math.floor(sec / 60));
+const fmt = (value, options) => new Date(value).toLocaleDateString(tr('en-US', 'zh-CN'), options);
+const time = value => new Date(value).toLocaleTimeString(tr('en-US', 'zh-CN'), {hour:'numeric',minute:'2-digit'});
+const minutes = n => n >= 60
+  ? Math.floor(n / 60) + tr('h', '时') + (n % 60 ? ' ' + n % 60 + tr('m', '分') : '')
+  : n + tr('m', '分');
+const duration = sec => sec && sec < 60 ? sec + tr('s', '秒') : minutes(Math.floor(sec / 60));
 function dateAt(offset, hours = 9, min = 0) {
   const date = new Date();
   date.setDate(date.getDate() + offset);
@@ -98,7 +106,8 @@ function decode(raw) {
   return data;
 }
 function warn(message) {
-  $('#warning').textContent = message;
+  $('#warning').dataset.message = message;
+  $('#warning').textContent = ui(message);
   $('#warning').hidden = false;
 }
 function limitedStorage() {
@@ -149,8 +158,8 @@ function toast(message) {
   toastTimeout = setTimeout(()=>$('#toast').hidden=true,3600);
 }
 function error(message) {
-  if (modal.open) $('#formError').textContent = message;
-  else toast(message);
+  if (modal.open) $('#formError').textContent = ui(message);
+  else toast(ui(message));
 }
 async function change(mutate, replacing = false) {
   try {
@@ -240,30 +249,33 @@ function navigate(list, filter='') {
   resetScroll();
 }
 function renderNav() {
+  const language = $('[data-action="language"]');
+  language.lang = tr('zh-Hans', 'en');
+  language.textContent = tr('中文', 'English');
   const nav = Object.entries(labels).map(([key,label])=>{
     const count = tasksFor(state.deck,key).filter(t=>key==='trash'||key==='completed'||!t.completedAt).length;
     const active = view === key && !direction && !query();
-    return `<button class="navitem ${active?'active':''}" aria-current="${active}" data-action="nav" data-view="${key}">${icon(key)}${label}<small>${count||''}</small></button>`;
+    return `<button class="navitem ${active?'active':''}" aria-current="${active}" data-action="nav" data-view="${key}">${icon(key)}${ui(label)}<small>${count||''}</small></button>`;
   });
   $('#trash').innerHTML = nav.pop();
-  $('#views').innerHTML = '<h3>Lists</h3>' + nav.join('');
+  $('#views').innerHTML = `<h3>${ui('Lists')}</h3>` + nav.join('');
   const groups = directions();
-  $('#directions').innerHTML = !groups.length?'':`<h3>Directions</h3>`+groups.map(name=>
+  $('#directions').innerHTML = !groups.length?'':`<h3>${ui('Directions')}</h3>`+groups.map(name=>
     `<button class="navitem ${direction===name&&!query()?'active':''}" aria-current="${direction===name&&!query()}" data-action="direction" data-name="${esc(name)}">${icon('hash')}<span>${esc(name)}</span></button>`).join('');
-  $('#example').innerHTML = state.samples.length?`<button class="demo" data-action="clear">Remove sample data ${icon('close')}</button>`:'';
+  $('#example').innerHTML = state.samples.length?`<button class="demo" data-action="clear">${ui('Remove sample data')} ${icon('close')}</button>`:'';
   $('#trial').hidden = !state.samples.length;
 }
 function renderPlan() {
   const {planned,available,excess,completed,total} = budget(state.deck);
   const pct = Math.min(100, planned/state.deck.budgetMinutes*100);
   $('#planToggle').innerHTML = `${icon('down')}
-    <span class="metric ${completed?'success':''}"><strong>${completed}/${total}</strong> done</span>
-    <span class="metric"><strong>${minutes(planned)}</strong> planned</span>
-    <span class="metric ${excess?'over':''}"><strong>${minutes(excess || available)}</strong> ${excess?'over':'left'}</span>`;
+    <span class="metric ${completed?'success':''}"><strong>${completed}/${total}</strong> ${ui('done')}</span>
+    <span class="metric"><strong>${minutes(planned)}</strong> ${ui('planned')}</span>
+    <span class="metric ${excess?'over':''}"><strong>${minutes(excess || available)}</strong> ${ui(excess?'over':'left')}</span>`;
   $('#planDetails').innerHTML = `<div class="budgetLine">
-      <span>Daily budget <b>${minutes(state.deck.budgetMinutes)}</b></span>
-      <span>Focused <b id="planFocused">${duration(focusedSeconds(state.deck,today))}</b></span>
-      <button class="small" data-action="budget">${excess?'Replan':'Edit budget'} ${icon('arrow')}</button>
+      <span>${ui('Daily budget')} <b>${minutes(state.deck.budgetMinutes)}</b></span>
+      <span>${ui('Focused')} <b id="planFocused">${duration(focusedSeconds(state.deck,today))}</b></span>
+      <button class="small" data-action="budget">${excess?ui('Replan'):ui('Edit budget')} ${icon('arrow')}</button>
     </div>
     <div class="progress" aria-hidden="true"><b style="width:${pct}%" class="${excess?'over':''}"></b></div>`;
 }
@@ -276,57 +288,57 @@ $('#planToggle').onclick = () => {
 function deadlineWarning(deadline, plan) {
   if (!deadline) return '';
   const warnings = [];
-  if (deadline < today) warnings.push('Overdue');
-  if (plan && plan > deadline) warnings.push('Planned after deadline');
+  if (deadline < today) warnings.push(ui('Overdue'));
+  if (plan && plan > deadline) warnings.push(ui('Planned after deadline'));
   return warnings.join(' · ');
 }
 
 function row(t) {
   const done = !!t.completedAt, active = t.id===state.deck.activeFocus?.taskID;
-  const group = t.direction || 'Uncategorized';
+  const group = t.direction || ui('Uncategorized');
   const planDay = t.dueAt && dayKey(t.dueAt);
   const overdue = !done && !t.deletedAt && planDay && planDay < today;
-  const plan = t.dueAt ? 'Plan ' + (planDay===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : 'Inbox';
+  const plan = t.dueAt ? ui('Plan ') + (planDay===today ? time(t.dueAt) : fmt(t.dueAt,{month:'short',day:'numeric'})) : ui('Inbox');
   const warning = done || t.deletedAt ? '' : deadlineWarning(t.deadlineDay, planDay);
-  const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">Deadline ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
+  const deadline = !t.deadlineDay ? '' : `<span class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${t.deadlineDay}${warning ? ' · ' + warning : ''}</span>`;
   const past = !done && t.reminderAt && Date.parse(t.reminderAt) <= Date.now();
   const reminder = t.reminderAt ? `<span class="customReminder${past ? ' past' : ''}" data-reminder-at="${esc(t.reminderAt)}">
-    ${icon('bell')}<span>${past ? 'Past reminder' : 'Reminder'} ${esc(reminderLabel(t.reminderAt))}</span></span>` : '';
+    ${icon('bell')}<span>${past ? ui('Past reminder') : ui('Reminder')} ${esc(reminderLabel(t.reminderAt))}</span></span>` : '';
   const skip = !done && t.recurrence !== 'none' && !t.generatedNextTaskID
     ? `<button type="button" class="small" data-action="skip" ${active ? 'disabled' : ''}
-        title="${active ? 'Finish focus before skipping' : 'Move the plan, deadline and reminder to the next occurrence'}">Skip once</button>` : '';
+        title="${active ? ui('Finish focus before skipping') : ui('Move the plan, deadline and reminder to the next occurrence')}">${ui('Skip once')}</button>` : '';
   const steps = t.subtasks.length ? `<span>${icon('steps')}${t.subtasks.filter(s=>s.completedAt).length}/${t.subtasks.length}</span>` : '';
-  const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" role="img" aria-label="${t.priority}" title="${t.priority}">${icon('flag')}</span>`;
+  const priority = t.priority==='normal'||done?'':`<span class="${t.priority}" role="img" aria-label="${ui(t.priority)}" title="${ui(t.priority)}">${icon('flag')}</span>`;
   const playing=active&&state.deck.activeFocus.runningSince;
   return `<article class="task ${done?'done':''} ${active?'current':''}" data-id="${t.id}">
-    ${!t.deletedAt?button('toggle','check',done?'Reopen task':'Complete task','toggle'):''}
+    ${!t.deletedAt?button('toggle','check',done?ui('Reopen task'):ui('Complete task'),'toggle'):''}
     <button type="button" data-action="${t.deletedAt?'restore':'edit'}" class="taskName" title="${esc(t.title)}">
       <strong>${priority}<span>${esc(t.title)}</span></strong>
       <span class="meta"><span class="group">${esc(group)}</span>
-      <span class="${overdue?'late':''}">${overdue ? 'Overdue · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} est.</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
+      <span class="${overdue?'late':''}">${overdue ? ui('Overdue') + ' · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} ${ui('est.')}</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
       ${deadline}${reminder}
     </button>
-    ${t.deletedAt?'<button data-action="restore" class="small">Restore</button>':`
-    ${!done&&!t.dueAt?'<button data-action="schedule" class="small">Today</button>':skip}
-    ${active ? '<span class="length" id="rowClock"></span>' : `<span class="length">${minutes(t.estimatedMinutes)}</span>`}
-    ${done?button('reopenEdit','edit','Edit completed task'):button(playing?'pause':'play',playing?'pause':'play',playing?'Pause focus':'Start focus','playTask')}`}
+    ${t.deletedAt?`<button data-action="restore" class="small">${ui('Restore')}</button>`:`
+    ${!done&&!t.dueAt?`<button data-action="schedule" class="small">${ui('Today')}</button>`:skip}
+    ${active ? `<span class="length" id="rowClock"></span>` : `<span class="length">${minutes(t.estimatedMinutes)}</span>`}
+    ${done?button('reopenEdit','edit',ui('Edit completed task')):button(playing?'pause':'play',playing?'pause':'play',playing?ui('Pause focus'):ui('Start focus'),'playTask')}`}
     </article>`;
 }
 function emptyList(filtering) {
-  const title = filtering ? 'No matching tasks' : {
-    today: 'Today is clear', completed: 'No completed tasks', overdue: 'Nothing overdue',
-    trash: 'Trash is empty', inbox: 'Inbox is empty'
-  }[view] || 'No tasks here yet';
-  const detail = filtering ? 'Try another search or clear the filters.' :
-    view === 'trash' ? 'Deleted tasks can be restored here.' :
-    view === 'completed' ? 'Finished tasks will appear here.' :
-    view === 'overdue' ? 'Past plans will appear here.' : 'Use quick add below or open Add task.';
+  const title = filtering ? ui('No matching tasks') : {
+    today: ui('Today is clear'), completed: ui('No completed tasks'), overdue: ui('Nothing overdue'),
+    trash: ui('Trash is empty'), inbox: ui('Inbox is empty')
+  }[view] || ui('No tasks here yet');
+  const detail = filtering ? ui('Try another search or clear the filters.') :
+    view === 'trash' ? ui('Deleted tasks can be restored here.') :
+    view === 'completed' ? ui('Finished tasks will appear here.') :
+    view === 'overdue' ? ui('Past plans will appear here.') : ui('Use quick add below or open Add task.');
   return `<div class="empty">${icon(filtering?'search':view==='trash'?'trash':view==='overdue'?'completed':'inbox')}
     <strong>${title}</strong><span>${detail}</span></div>`;
 }
 function renderList() {
   const q = query();
-  $('#title').textContent = q?'Search results':direction||labels[view];
+  $('#title').textContent = q?ui('Search results'):direction||ui(labels[view]);
   $('#date').textContent = fmt(new Date(),{weekday:'long',month:'long',day:'numeric'});
   $('#plan').hidden = !!q || !!direction || view!=='today';
   const matches = q ? state.deck.tasks.filter(t=>!t.deletedAt &&
@@ -334,7 +346,7 @@ function renderList() {
     tasksFor(state.deck,view).filter(t=>!direction||t.direction===direction);
   const now = new Date();
   const tasks = matches.filter(t=>matchesTaskFilters(t, priorityFilter, dateFilter, now));
-  const applied = [priorityFilter !== 'all' && priorityFilters[priorityFilter], dateFilter !== 'all' && dateFilters[dateFilter]].filter(Boolean);
+  const applied = [priorityFilter !== 'all' && ui(priorityFilters[priorityFilter]), dateFilter !== 'all' && ui(dateFilters[dateFilter])].filter(Boolean);
   $('#clearFilters').hidden = !applied.length;
   $('#filters').classList.toggle('applied', !!applied.length);
   if (sort==='estimate') tasks.sort((a,b)=>b.estimatedMinutes-a.estimatedMinutes);
@@ -343,7 +355,7 @@ function renderList() {
   const groupDone = !!q || view==='today';
   const shown = tasks.filter(t=>!groupDone||!t.completedAt);
   const finished = groupDone ? tasks.filter(t=>t.completedAt) : [];
-  const heading = q ? 'Matches' : view === 'completed' ? 'Finished' : view === 'trash' ? 'Deleted' : 'Tasks';
+  const heading = q ? ui('Matches') : view === 'completed' ? ui('Finished') : view === 'trash' ? ui('Deleted') : ui('Tasks');
   const summary = [heading, ...applied].join(' · ');
   $('#listName').textContent = applied.length ? applied.join(' · ') : heading;
   $('#listHeading .badge').textContent = shown.length;
@@ -351,7 +363,7 @@ function renderList() {
   $('#listHeading').setAttribute('aria-label', `${summary}, ${shown.length}`);
   $('#sort').value = sort;
   renderSlots();
-  $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} Completed <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
+  $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} ${ui('Completed')} <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
     (tasks.length?'':emptyList(q || applied.length));
   // Partial renders from search and sorting also replace the paused timer.
   if ($('#rowClock') && $('#clock')) syncRowClock();
@@ -376,8 +388,8 @@ function renderSlots() {
     slotMinutes = null;
     showSlots(false);
   }
-  $('#slotToggle .slotLabel').textContent = slotMinutes ? `${slotMinutes}m` : 'Available time';
-  $('#slotToggle').setAttribute('aria-label', slotMinutes ? `Available time, ${slotMinutes} minutes` : 'Available time');
+  $('#slotToggle .slotLabel').textContent = slotMinutes ? slotMinutes + tr('m', '分') : ui('Available time');
+  $('#slotToggle').setAttribute('aria-label', slotMinutes ? ui('Available time, {0} minutes', slotMinutes) : ui('Available time'));
   $('#slotToggle').classList.toggle('applied', !!slotMinutes);
   for (const control of picker.querySelectorAll('[data-minutes]')) {
     control.setAttribute('aria-pressed', String(Number(control.dataset.minutes) === slotMinutes));
@@ -389,18 +401,18 @@ function renderSlots() {
   }
   const suggestions = slotSuggestions(state.deck, slotMinutes)
     .filter(({task}) => (!direction || task.direction === direction) && matchesTaskFilters(task, priorityFilter, dateFilter)).slice(0, 3);
-  const action = state.deck.activeFocus ? 'Switch focus to' : 'Start focus on';
+  const action = state.deck.activeFocus ? ui('Switch focus to') : ui('Start focus on');
   const hadFocus = results.contains(document.activeElement);
   results.innerHTML = suggestions.length ? suggestions.map(({task, remainingSeconds}) => {
-    const remaining = Math.ceil(remainingSeconds / 60) + 'm left';
-    const when = !task.dueAt ? 'Inbox' : dayKey(task.dueAt) === today ? 'Today' : 'Overdue';
+    const remaining = ui('{0}m left', Math.ceil(remainingSeconds / 60));
+    const when = !task.dueAt ? ui('Inbox') : dayKey(task.dueAt) === today ? ui('Today') : ui('Overdue');
     const label = `${action} ${task.title} · ${when} · ${remaining}`;
     return `<button type="button" class="slotMatch" data-id="${task.id}" data-action="play"
         title="${esc(label)}" aria-label="${esc(label)}">
       ${icon('play')}<span class="slotName">${esc(task.title)}</span>
       <span>${when}</span><strong>${remaining}</strong>
     </button>`;
-  }).join('') : `<p>No tasks fit ${slotMinutes} minutes. Try another time.</p>`;
+  }).join('') : `<p>${ui('No tasks fit {0} minutes. Try another time.', slotMinutes)}</p>`;
   if (hadFocus) $('#slotToggle').focus({preventScroll:true});
 }
 
@@ -416,7 +428,7 @@ function renderFocus() {
   const task=taskByID(selected);
   const marks = Array.from({length:60},(_,i)=>`<path transform="rotate(${i*6} 100 100)" d="M100 12v${i%5===0?8:4}"/>`).join('');
   $('#focus').classList.toggle('active', !!active);
-  $('#focus').innerHTML=`<div class="sectionTitle"><h2>${icon('timer')} Focus timer</h2>${button('timer','settings','Timer settings')}</div>
+  $('#focus').innerHTML=`<div class="sectionTitle"><h2>${icon('timer')} ${ui('Focus timer')}</h2>${button('timer','settings',ui('Timer settings'))}</div>
     <div class="dial">
       <svg viewBox="0 0 200 200" aria-hidden="true">
         <circle cx="100" cy="100" r="96" stroke="var(--line)" stroke-width="3" fill="none"/>
@@ -426,10 +438,10 @@ function renderFocus() {
       <div class="digits"><b id="clock"></b><span id="clockLabel"></span></div>
     </div>
     ${task?`<label class="picker"><span>${esc(task.title)}</span>${icon('down')}
-      <select id="choose" aria-label="Choose focus task">${taskOptions(choices,selected)}</select></label>`:''}
-    <div class="actions">${!task?'<p>Add a task to start a focus session.</p>':
-    `<button class="secondary focusAction" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?'Start focus':active.runningSince?'Pause':'Resume'}</button>
-    ${active?button('stop','stop','Finish focus','secondary'):''}`}</div>
+      <select id="choose" aria-label="${ui('Choose focus task')}">${taskOptions(choices,selected)}</select></label>`:''}
+    <div class="actions">${!task?`<p>${ui('Add a task to start a focus session.')}</p>`:
+    `<button class="secondary focusAction" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?ui('Start focus'):active.runningSince?ui('Pause'):ui('Resume')}</button>
+    ${active?button('stop','stop',ui('Finish focus'),'secondary'):''}`}</div>
     ${active&&task.subtasks.length?`<div class="liveSteps">${task.subtasks.map((s,i)=>`<label><input type="checkbox" data-step="${i}" ${s.completedAt?'checked':''}>${esc(s.title)}</label>`).join('')}</div>`:''}`;
   $('#jump').hidden = !active;
   $('#jump .jumpTask').textContent = active?.taskTitle || '';
@@ -451,7 +463,7 @@ function tick() {
   const display = (over?'+':'')+pad(Math.floor(left/60))+':'+pad(left%60);
   $('#clock').textContent = display;
   $('#clock').classList.toggle('long',display.length>5);
-  $('#clockLabel').textContent = !active?(countdown?'Focus':'Stopwatch'):!active.runningSince?'Paused':over?'Overtime':'Focusing';
+  $('#clockLabel').textContent = !active?(countdown?ui('Focus'):ui('Stopwatch')):!active.runningSince?ui('Paused'):over?ui('Overtime'):ui('Focusing');
   syncRowClock();
   $('#arc').style.strokeDashoffset=String(100*Math.min(1,sec/limit));
   $('#jump strong').textContent = display + ' · ' + $('#clockLabel').textContent;
@@ -459,7 +471,7 @@ function tick() {
   if (!active) announced = '';
   if (active && countdown && sec>=limit && announced!==run) {
     announced = run;
-    toast('Focus goal reached. Finish your session or keep going.');
+    toast(ui('Focus goal reached. Finish your session or keep going.'));
   }
 }
 function renderActivity() {
@@ -467,7 +479,7 @@ function renderActivity() {
   const data=week.map(d=>focusedSeconds(state.deck,dayKey(d)));
   const max=Math.max(1,...data);
   $('#planFocused').textContent = duration(data[6]);
-  $('#activityChart').innerHTML=`<div class="stats"><strong class="${data[6]?'':'zero'}">${duration(data[6])}</strong><span>focused today</span></div>
+  $('#activityChart').innerHTML=`<div class="stats"><strong class="${data[6]?'':'zero'}">${duration(data[6])}</strong><span>${ui('focused today')}</span></div>
     <div class="chart">${week.map((d,i)=>`<div class="bar ${data[i]?'':'zero'}" title="${fmt(d,{weekday:'short',day:'numeric',month:'short'})} · ${duration(data[i])}">
       <div><b style="height:${data[i]/max*100}%"></b></div>${fmt(d,{weekday:'short'})}</div>`).join('')}</div>`;
 }
@@ -480,9 +492,9 @@ function render() {
   refreshReminders();
 }
 function dialog(title,body,save,onSubmit,extra='') {
-  modal.innerHTML=`<form><div class="sectionTitle"><h2 id="modalTitle">${title}</h2>${button('close','close','Close')}</div>
+  modal.innerHTML=`<form><div class="sectionTitle"><h2 id="modalTitle">${title}</h2>${button('close','close',ui('Close'))}</div>
     ${body}<p role="alert" id="formError"></p>
-    ${save?`<footer>${extra}<button type="button" data-action="close" class="secondary">Cancel</button><button type="submit" class="primary">${save}</button></footer>`:''}</form>`;
+    ${save?`<footer>${extra}<button type="button" data-action="close" class="secondary">${ui('Cancel')}</button><button type="submit" class="primary">${save}</button></footer>`:''}</form>`;
   const form=$('#modal form');
   form.onsubmit=async e=>{
     e.preventDefault();
@@ -514,10 +526,10 @@ function finish(next='', slot=null) {
   const active=state.deck.activeFocus;
   if(!active) return;
   const others=openTasks().filter(t=>t.id!==active.taskID);
-  dialog('Finish focus',`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
-    <label>Outcome<textarea name="note" placeholder="What did you get done?" rows="3"></textarea></label>
-    <label class="inline"><input type="checkbox" name="complete">Complete this task</label>
-    <label>Up next<select name="next">${option('','Stop focusing',next)}${taskOptions(others,next)}</select></label>`,'Finish',async data=>{
+  dialog(ui('Finish focus'),`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
+    <label>${ui('Outcome')}<textarea name="note" placeholder="${ui('What did you get done?')}" rows="3"></textarea></label>
+    <label class="inline"><input type="checkbox" name="complete">${ui('Complete this task')}</label>
+    <label>${ui('Up next')}<select name="next">${option('',ui('Stop focusing'),next)}${taskOptions(others,next)}</select></label>`,ui('Finish'),async data=>{
     const success = await change((deck,copy)=>{
       const now=new Date();
       focusStop(deck,now,data.get('note'));
@@ -531,13 +543,13 @@ function finish(next='', slot=null) {
   });
 }
 function timerSettings() {
-  const form=dialog('Timer settings',`<label>Timer mode<select name="mode">
-    ${option('countdown','Fixed focus goal',clockMode)}${option('task','Use task estimate',clockMode)}${option('stopwatch','Stopwatch',clockMode)}
-    </select></label><label>Focus goal (minutes)<input type="number" min="1" max="3600" name="goal" value="${goal}" required></label>
-    <p>Starting a suggestion counts down its remaining time for that session only. The timer keeps recording until you pause or finish.</p>`,'Save',data=>{
+  const form=dialog(ui('Timer settings'),`<label>${ui('Timer mode')}<select name="mode">
+    ${option('countdown',ui('Fixed focus goal'),clockMode)}${option('task',ui('Use task estimate'),clockMode)}${option('stopwatch',ui('Stopwatch'),clockMode)}
+    </select></label><label>${ui('Focus goal (minutes)')}<input type="number" min="1" max="3600" name="goal" value="${goal}" required></label>
+    <p>${ui('Starting a suggestion counts down its remaining time for that session only. The timer keeps recording until you pause or finish.')}</p>`,ui('Save'),data=>{
       goal=Number(data.get('goal')||goal);
       clockMode=data.get('mode');
-      try {localStorage.setItem('taskdeck.timer.v1',JSON.stringify({goal,clockMode}));} catch {toast('Timer settings only apply to this tab.');}
+      try {localStorage.setItem('taskdeck.timer.v1',JSON.stringify({goal,clockMode}));} catch {toast(ui('Timer settings only apply to this tab.'));}
       tick();
       return true;
     });
@@ -563,61 +575,84 @@ function workspaceSummary(title, deck) {
   const done = deck.tasks.filter(task => task.completedAt && !task.deletedAt).length;
   const active = deck.activeFocus;
   return `<div class="recordSummary"><strong>${title}</strong>
-    <p>${deck.tasks.length - trash - done} open · ${done} done · ${trash} in Trash</p>
-    <p>${deck.focusSessions.length} focus records · ${minutes(deck.budgetMinutes)} daily budget</p>
-    <p>${active ? (active.runningSince ? 'Running' : 'Paused') + ' · ' + esc(active.taskTitle) : 'No active timer'}</p></div>`;
+    <p>${ui('{0} open · {1} done · {2} in Trash', deck.tasks.length - trash - done, done, trash)}</p>
+    <p>${ui('{0} focus records · {1} daily budget', deck.focusSessions.length, minutes(deck.budgetMinutes))}</p>
+    <p>${active ? (active.runningSince ? ui('Running') : ui('Paused')) + ' · ' + esc(active.taskTitle) : ui('No active timer')}</p></div>`;
 }
 function confirmWorkspace(replacement, mode) {
   const restore = mode === 'restore';
   const legacy = mode === 'legacy';
   const scope = legacy
-    ? 'Legacy task list. Only tasks, including Trash, will be replaced. Focus history and daily budget stay here.'
-    : 'Tasks, Trash, focus history, timer and daily budget will be replaced.';
-  const form = dialog(restore ? 'Restore previous workspace?' : 'Replace workspace?', `
+    ? ui('Legacy task list. Only tasks, including Trash, will be replaced. Focus history and daily budget stay here.')
+    : ui('Tasks, Trash, focus history, timer and daily budget will be replaced.');
+  const form = dialog(restore ? ui('Restore previous workspace?') : ui('Replace workspace?'), `
     <p>${scope}</p>
     <div class="pair">
-      ${workspaceSummary('Current', state.deck)}
-      ${workspaceSummary(restore ? 'After restore' : 'After import', replacement.deck)}
+      ${workspaceSummary(ui('Current'), state.deck)}
+      ${workspaceSummary(restore ? ui('After restore') : ui('After import'), replacement.deck)}
     </div>
-    <p>The current workspace, including samples, will become your only recovery point in this browser.</p>
-    <button type="button" class="secondary" data-action="backup">Back up current data</button>`,
-    restore ? 'Restore' : legacy ? 'Replace tasks' : 'Replace workspace', async () => {
+    <p>${ui('The current workspace, including samples, will become your only recovery point in this browser.')}</p>
+    <button type="button" class="secondary" data-action="backup">${ui('Back up current data')}</button>`,
+    restore ? ui('Restore') : legacy ? ui('Replace tasks') : ui('Replace workspace'), async () => {
       const ok = await change((deck, copy) => {
         Object.assign(copy, replaceWorkspace(copy, replacement));
       }, true);
       if (ok) {
         clearRecordUndo();
         navigate('today');
-        toast(restore ? 'Workspace restored.' : 'Backup imported. Restore the previous workspace in Settings.');
+        toast(restore ? ui('Workspace restored.') : ui('Backup imported. Restore the previous workspace in Settings.'));
       }
       return ok;
     });
   form.querySelector('footer [data-action=close]').focus();
 }
+function switchLanguage(next) {
+  const savedChoice = selectLanguage(next);
+  translateShell();
+  const warning = $('#warning');
+  if (!warning.hidden && warning.dataset.message) warning.textContent = ui(warning.dataset.message);
+  $('#toast').hidden = true;
+  shownReminders = [];
+  render();
+  if (modal.open) {
+    dataDialog();
+    $('#languageChoice').focus();
+  }
+  if (!savedChoice) error(ui('Language only changed for this tab.'));
+}
+modal.addEventListener('change', event => {
+  if (event.target.id === 'languageChoice') switchLanguage(event.target.value);
+});
 function dataDialog() {
+  const language = `<label class="languageChoice">${ui('Language')}
+    <select id="languageChoice">
+      <option lang="en" value="en" ${tr('selected', '')}>English</option>
+      <option lang="zh-Hans" value="zh-Hans" ${tr('', 'selected')}>简体中文</option>
+    </select>
+  </label>`;
   if(locked) {
-    dialog('Recover workspace','<p>The saved data could not be read. Download a copy before clearing your browser storage.</p><button type="button" class="secondary" data-action="backup">Download original data</button>');
+    dialog(ui('Recover workspace'),`${language}<p>${ui('The saved data could not be read. Download a copy before clearing your browser storage.')}</p><button type="button" class="secondary" data-action="backup">${ui('Download original data')}</button>`);
     return;
   }
   const point = state.recovery;
-  const form=dialog('Workspace settings',`<p>Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data.</p>
-    <div class="shortcuts"><button type="button" class="secondary" data-action="budget">Daily budget</button>
-    <button type="button" class="secondary" data-action="timer">Timer settings</button></div>
-    ${state.samples.length?`<p>Sample tasks and their focus history are excluded from backups.</p><button class="small" type="button" data-action="clear">Remove sample data</button>`:''}
-    <button type="button" class="primary" data-action="backup">${icon('data')} Export JSON</button>
-    ${point ? `<div class="sectionTitle">Recovery point</div>
-      <p>Saved before the last import or restore. Only available in this browser.</p>
-      <div class="shortcuts"><button type="button" class="secondary" id="restoreWorkspace">Restore previous workspace</button>
-      <button type="button" class="small" id="discardRecovery">Delete recovery point</button></div>` : ''}
-    <label>Import a TaskDeck JSON backup<input type="file" id="upload" accept=".json,application/json"></label>`);
+  const form=dialog(ui('Workspace settings'),`${language}<p>${ui('Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data.')}</p>
+    <div class="shortcuts"><button type="button" class="secondary" data-action="budget">${ui('Daily budget')}</button>
+    <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
+    ${state.samples.length?`<p>${ui('Sample tasks and their focus history are excluded from backups.')}</p><button class="small" type="button" data-action="clear">${ui('Remove sample data')}</button>`:''}
+    <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
+    ${point ? `<div class="sectionTitle">${ui('Recovery point')}</div>
+      <p>${ui('Saved before the last import or restore. Only available in this browser.')}</p>
+      <div class="shortcuts"><button type="button" class="secondary" id="restoreWorkspace">${ui('Restore previous workspace')}</button>
+      <button type="button" class="small" id="discardRecovery">${ui('Delete recovery point')}</button></div>` : ''}
+    <label>${ui('Import a TaskDeck JSON backup')}<input type="file" id="upload" accept=".json,application/json"></label>`);
   if (point) {
     $('#restoreWorkspace').onclick = () => {
       try { confirmWorkspace(previewWorkspaceRestore(state), 'restore'); }
-      catch { error('This recovery point could not be read. Your current workspace was not changed.'); }
+      catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
     };
     $('#discardRecovery').onclick = () => {
-      dialog('Delete recovery point?', '<p>The previous workspace will be permanently deleted. Current tasks and history will stay.</p>',
-        'Delete recovery point', () => change((deck, copy) => discardRecovery(copy)));
+      dialog(ui('Delete recovery point?'), `<p>${ui('The previous workspace will be permanently deleted. Current tasks and history will stay.')}</p>`,
+        ui('Delete recovery point'), () => change((deck, copy) => discardRecovery(copy)));
     };
   }
   $('#upload').onchange=async e=>{
@@ -630,14 +665,14 @@ function dataDialog() {
       confirmWorkspace(replacement, legacy ? 'legacy' : 'archive');
     } catch (err) {
       if(form.isConnected) {
-        error(err.message.startsWith('Stop the running') ? err.message : 'Could not read this TaskDeck backup. Check the format and size (up to 50 MB).');
+        error(err.message.startsWith('Stop the running') ? err.message : ui('Could not read this TaskDeck backup. Check the format and size (up to 50 MB).'));
         e.target.value='';
       }
     }
   };
 }
 function confirmClear() {
-  dialog('Remove sample data?',`<p>This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.</p>`,'Remove samples',async ()=>{
+  dialog(ui('Remove sample data?'),`<p>${ui('This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.')}</p>`,ui('Remove samples'),async ()=>{
     const ok=await change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
     if(ok) {clearRecordUndo();navigate('today');}
     return ok;
@@ -657,24 +692,24 @@ function filterEditor() {
     if (localStorage.getItem(viewsKey) !== original) throw new Error('Views changed elsewhere. Close and reopen Filters.');
     localStorage.setItem(viewsKey, raw);
   }, limitedStorage);
-  const scope = saved => saved.query ? `Search “${saved.query}”` : saved.direction || labels[saved.view];
+  const scope = saved => saved.query ? ui('Search “{0}”', saved.query) : saved.direction || ui(labels[saved.view]);
   const options = (items, value) => Object.entries(items)
-    .map(([key, title]) => `<option value="${key}"${key === value ? ' selected' : ''}>${title}</option>`).join('');
+    .map(([key, title]) => `<option value="${key}"${key === value ? ' selected' : ''}>${ui(title)}</option>`).join('');
   const current = {view, direction, query:$('#query').value.trim(), sort};
-  const form = dialog('Filters and saved views', `
+  const form = dialog(ui('Filters and saved views'), `
     <p class="viewScope">${esc(scope(current))}</p>
     <div class="pair viewControls">
-      <label>Priority<select name="priority" autofocus>${options(priorityFilters, priorityFilter)}</select></label>
-      <label>Date<select name="date">${options(dateFilters, dateFilter)}</select></label>
+      <label>${ui('Priority')}<select name="priority" autofocus>${options(priorityFilters, priorityFilter)}</select></label>
+      <label>${ui('Date')}<select name="date">${options(dateFilters, dateFilter)}</select></label>
     </div>
-    ${views ? `<label>Save as a view (optional)<input name="viewName" placeholder="View name" autocomplete="off"></label>
-      <p class="viewScope">Saved in this browser. Relative dates update each day.</p>`
-      : '<p>Saved views unavailable. You can still apply filters.</p>'}
-    ${views?.length ? '<strong>Saved views</strong>' : ''}
+    ${views ? `<label>${ui('Save as a view (optional)')}<input name="viewName" placeholder="${ui('View name')}" autocomplete="off"></label>
+      <p class="viewScope">${ui('Saved in this browser. Relative dates update each day.')}</p>`
+      : `<p>${ui('Saved views unavailable. You can still apply filters.')}</p>`}
+    ${views?.length ? `<strong>${ui('Saved views')}</strong>` : ''}
     ${(views ?? []).map((item, i) => `<div class="savedView">
-      <button type="button" data-recall="${i}">${esc(item.name)}<small>${esc(scope(item))} · ${priorityFilters[item.priority]} · ${dateFilters[item.date]}</small></button>
-      <button type="button" class="small" data-remove="${i}" aria-label="Remove ${esc(item.name)}">Remove</button>
-    </div>`).join('')}`, 'Apply', async fd => {
+      <button type="button" data-recall="${i}">${esc(item.name)}<small>${esc(scope(item))} · ${ui(priorityFilters[item.priority])} · ${ui(dateFilters[item.date])}</small></button>
+      <button type="button" class="small" data-remove="${i}" aria-label="${ui('Remove')} ${esc(item.name)}">${ui('Remove')}</button>
+    </div>`).join('')}`, ui('Apply'), async fd => {
     const next = {...current, priority:fd.get('priority'), date:fd.get('date'), name:(fd.get('viewName') || '').trim()};
     if (next.name) {
       try { await storeViews([...views, next]); }
@@ -684,11 +719,11 @@ function filterEditor() {
     dateFilter = next.date;
     if (priorityFilter === 'all' && dateFilter === 'all') slotMinutes = null;
     renderList();
-    if (next.name) toast('View saved.');
+    if (next.name) toast(ui('View saved.'));
     return true;
   });
   form.elements.viewName?.addEventListener('input', e => {
-    form.querySelector('[type=submit]').textContent = e.target.value.trim() ? 'Save & apply' : 'Apply';
+    form.querySelector('[type=submit]').textContent = e.target.value.trim() ? ui('Save & apply') : ui('Apply');
   });
   for (const control of form.querySelectorAll('[data-recall]')) {
     control.onclick = () => {
@@ -705,8 +740,8 @@ function filterEditor() {
     control.onclick = () => {
       const index = Number(control.dataset.remove);
       const item = views[index];
-      dialog('Remove saved view?',`<p class="viewScope">Remove “${esc(item.name)}”? All tasks will stay.</p>`,
-        'Remove', async () => {
+      dialog(ui('Remove saved view?'),`<p class="viewScope">${ui('Remove “{0}”? All tasks will stay.', esc(item.name))}</p>`,
+        ui('Remove'), async () => {
           try { await storeViews(views.filter(entry => entry !== item)); }
           catch (err) { error(err.message); return false; }
           filterEditor();
@@ -727,7 +762,7 @@ document.addEventListener('click',async e=>{
   if(!el) return;
   const id=el.closest('[data-id]')?.dataset.id;
   const action=el.dataset.action;
-  if(action!=='menu') drawer(false);
+  if(action!=='menu' && action!=='language') drawer(false);
   switch(action) {
     case 'menu': drawer($('#shade').hidden);break;
     case 'filters': filterEditor();break;
@@ -738,13 +773,13 @@ document.addEventListener('click',async e=>{
     case 'direction': navigate('all',el.dataset.name);break;
     case 'new': editor();break;
     case 'edit': case 'reopenEdit': editor(taskByID(id));break;
-    case 'restore': if(await change(deck=>restoreTask(deck,id))) toast('Task restored.');break;
+    case 'restore': if(await change(deck=>restoreTask(deck,id))) toast(ui('Task restored.'));break;
     case 'toggle': change((deck,copy)=>complete(deck,copy,id));break;
     case 'schedule': change(deck=>saveTask(deck,{id,dueAt:dateAt(0)}));break;
     case 'skip':
       if (await change(deck => skipOccurrence(deck, id))) {
         const next = taskByID(id);
-        toast(`Skipped once · Next plan ${dayKey(next.dueAt)} ${time(next.dueAt)}`);
+        toast(ui('Skipped once · Next plan {0} {1}', dayKey(next.dueAt), time(next.dueAt)));
       }
       break;
     case 'budget': budgetEditor();break;
@@ -759,6 +794,7 @@ document.addEventListener('click',async e=>{
     case 'history': focusHistory();break;
     case 'report': report();break;
     case 'data': dataDialog();break;
+    case 'language': switchLanguage(tr('zh-Hans', 'en'));break;
     case 'backup': download(locked?'workspace-recovery.json':`TaskDeck-${today}.taskdeck.json`,locked?saved:serializeDeck(withoutSamples(state)),'application/json');break;
     case 'clear': confirmClear();break;
     case 'close': modal.close();break;
@@ -809,7 +845,7 @@ function quickDraft() {
     estimatedMinutes: values.estimatedMinutes ?? 25,
     priority: values.priority ?? 'normal'
   };
-  const schedule = task.dueAt ? dayKey(task.dueAt) + ' ' + time(task.dueAt) : 'Inbox';
+  const schedule = task.dueAt ? dayKey(task.dueAt) + ' ' + time(task.dueAt) : ui('Inbox');
   return {task, schedule, hasTokens: parsed.hasTokens};
 }
 
@@ -822,9 +858,9 @@ function renderQuickPreview() {
   if (!hasTokens) return;
   $('#quickSummary strong').textContent = task.title;
   $('#quickSummary span').textContent = [
-    schedule, minutes(task.estimatedMinutes), task.direction || 'Uncategorized', task.priority
+    schedule, minutes(task.estimatedMinutes), task.direction || ui('Uncategorized'), ui(task.priority)
   ].join(' · ');
-  $('#quickToggle').textContent = literalTitle ? 'Use detected fields' : 'Use as typed';
+  $('#quickToggle').textContent = literalTitle ? ui('Use detected fields') : ui('Use as typed');
 }
 
 quickField.addEventListener('compositionstart', () => { composing = true; });
@@ -845,7 +881,7 @@ $('#quick').onsubmit = async event => {
   const draft = quickField.value;
   const {task, hasTokens, schedule} = quickDraft();
   if (await change(deck => saveTask(deck, task)) && quickField.value === draft && !composing) {
-    if (hasTokens) toast(`Task added · ${schedule}`);
+    if (hasTokens) toast(ui('Task added · {0}', schedule));
     quickField.value = '';
     renderQuickPreview();
   }
@@ -890,7 +926,7 @@ function refreshReminders() {
   if (pending.length === shownReminders.length && pending.every((task, i) => task === shownReminders[i])) return;
   shownReminders = pending;
   $('#reminderBanner').hidden = !pending.length;
-  $('#dismissReminders').textContent = pending.length > 1 ? 'Dismiss all' : 'Dismiss';
+  $('#dismissReminders').textContent = pending.length > 1 ? ui('Dismiss all') : ui('Dismiss');
   $('#pendingReminders').innerHTML = pending.map(task => `<li>
     <time>${esc(reminderLabel(effectiveReminderAt(task)))}</time><span>${esc(task.title)}</span>
   </li>`).join('');
@@ -915,7 +951,7 @@ function refresh() {
     const past = at <= now;
     if (label.classList.contains('past') === past) continue;
     label.classList.toggle('past', past);
-    label.querySelector('span').textContent = (past ? 'Past reminder ' : 'Reminder ') + reminderLabel(label.dataset.reminderAt);
+    label.querySelector('span').textContent = ui(past ? 'Past reminder' : 'Reminder') + ' ' + reminderLabel(label.dataset.reminderAt);
   }
   refreshReminders();
   lastCheck=now;
@@ -934,57 +970,57 @@ function editor(t) {
   }
   const localTime = date => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   const choices = (values, current) => values.map(value =>
-    option(value, value[0].toUpperCase() + value.slice(1), current)).join('');
+    option(value, ui(value[0].toUpperCase() + value.slice(1)), current)).join('');
   const presets = ['Inbox', 'Today', '+1 hour', 'Tomorrow', 'Next Monday'];
   const originalSteps = new Map(t?.subtasks.map(step => [step.id, step]));
   const stepRow = (step = {}) => `<div class="step" data-id="${esc(step.id)}">
-    <input type="checkbox" aria-label="Step completed" ${step.completedAt ? 'checked' : ''}>
-    <input type="text" aria-label="Step title" placeholder="Step title" required value="${esc(step.title)}">
-    <button type="button" class="icon danger" data-remove-step aria-label="Remove step">${icon('close')}</button>
+    <input type="checkbox" aria-label="${ui('Step completed')}" ${step.completedAt ? 'checked' : ''}>
+    <input type="text" aria-label="${ui('Step title')}" placeholder="${ui('Step title')}" required value="${esc(step.title)}">
+    <button type="button" class="icon danger" data-remove-step aria-label="${ui('Remove step')}">${icon('close')}</button>
   </div>`;
   const body = `
-    <label>Title<input name="title" autofocus required autocomplete="off" value="${esc(t?.title)}" placeholder="What needs doing?"></label>
+    <label>${ui('Title')}<input name="title" autofocus required autocomplete="off" value="${esc(t?.title)}" placeholder="${ui('What needs doing?')}"></label>
     <div class="pair">
-      <label>Direction<input name="direction" list="directionOptions" autocomplete="off" value="${esc(t?.direction ?? direction)}" placeholder="Optional"></label>
+      <label>${ui('Direction')}<input name="direction" list="directionOptions" autocomplete="off" value="${esc(t?.direction ?? direction)}" placeholder="${ui('Optional')}"></label>
       <datalist id="directionOptions">${directions().map(name => `<option value="${esc(name)}"></option>`).join('')}</datalist>
-      <label>Estimate (min)<input name="estimatedMinutes" type="number" min="1" max="3600" required value="${t?.estimatedMinutes ?? 25}"></label>
+      <label>${ui('Estimate (min)')}<input name="estimatedMinutes" type="number" min="1" max="3600" required value="${t?.estimatedMinutes ?? 25}"></label>
     </div>
     <div class="planFields">
-      <label>Plan date<input type="date" name="day" max="9999-12-31"></label>
-      <label>Plan time<input type="time" name="time" required></label>
-      <label>Deadline<input type="date" name="deadlineDay" min="1583-01-01" max="9999-12-31" value="${esc(t?.deadlineDay)}"></label>
+      <label>${ui('Plan date')}<input type="date" name="day" max="9999-12-31"></label>
+      <label>${ui('Plan time')}<input type="time" name="time" required></label>
+      <label>${ui('Deadline')}<input type="date" name="deadlineDay" min="1583-01-01" max="9999-12-31" value="${esc(t?.deadlineDay)}"></label>
     </div>
     <p class="deadline late" data-deadline-warning role="status"></p>
-    <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${name}</button>`).join('')}</div>
+    <div class="shortcuts">${presets.map(name => `<button type="button" class="small" data-schedule="${name}">${ui(name)}</button>`).join('')}</div>
     <div class="pair">
-      <label>Priority<select name="priority">${choices(['normal','important','urgent'],t?.priority)}</select></label>
-      <label>Repeat<select name="recurrence">${choices(['none','daily','weekdays','weekly','monthly'],t?.recurrence)}</select></label>
+      <label>${ui('Priority')}<select name="priority">${choices(['normal','important','urgent'],t?.priority)}</select></label>
+      <label>${ui('Repeat')}<select name="recurrence">${choices(['none','daily','weekdays','weekly','monthly'],t?.recurrence)}</select></label>
     </div>
     <div class="pair" data-repeat-options hidden>
-      <label><span data-interval-label>Interval</span>
+      <label><span data-interval-label>${ui('Interval')}</span>
         <input type="number" name="recurrenceInterval" min="1" max="99" required value="${t?.recurrenceInterval ?? 1}">
       </label>
-      <label>Repeat from<select name="recurrenceFromCompletion">
-        <option value="plan">Plan date</option>
-        <option value="completion" ${t?.recurrenceFromCompletion ? 'selected' : ''}>Completion date</option>
+      <label>${ui('Repeat from')}<select name="recurrenceFromCompletion">
+        <option value="plan">${ui('Plan date')}</option>
+        <option value="completion" ${t?.recurrenceFromCompletion ? 'selected' : ''}>${ui('Completion date')}</option>
       </select></label>
     </div>
     <div class="reminderFields">
-      <label>Reminder<select name="reminderMode">
-        ${option('off', 'Off', reminderMode)}
-        ${option('plan', 'At plan time', reminderMode)}
-        ${option('custom', 'Custom date & time', reminderMode)}
+      <label>${ui('Reminder')}<select name="reminderMode">
+        ${option('off', ui('Off'), reminderMode)}
+        ${option('plan', ui('At plan time'), reminderMode)}
+        ${option('custom', ui('Custom date & time'), reminderMode)}
       </select></label>
-      <label hidden>Reminder date &amp; time<input type="datetime-local" name="reminderAt" step="1" required
+      <label hidden>${ui('Reminder date &amp; time')}<input type="datetime-local" name="reminderAt" step="1" required
         value="${reminderSeed ? recordLocal(reminderSeed) : ''}"></label>
-      <p data-reminder-hint hidden>Reminders appear here while the page is open.</p>
+      <p data-reminder-hint hidden>${ui('Reminders appear here while the page is open.')}</p>
       <p class="deadline late" data-reminder-warning role="status"></p>
     </div>
-    <label>Notes<textarea name="notes" rows="2" placeholder="Optional">${esc(t?.notes)}</textarea></label>
-    <div class="sectionTitle">Steps<button type="button" class="small" data-add-step>${icon('plus')} Add step</button></div>
+    <label>${ui('Notes')}<textarea name="notes" rows="2" placeholder="${ui('Optional')}">${esc(t?.notes)}</textarea></label>
+    <div class="sectionTitle">${ui('Steps')}<button type="button" class="small" data-add-step>${icon('plus')} ${ui('Add step')}</button></div>
     <div data-steps>${(t?.subtasks ?? []).map(stepRow).join('')}</div>`;
-  const trash = t ? `<button type="button" class="icon danger" data-trash title="Move to Trash" aria-label="Move to Trash">${icon('trash')}</button>` : '';
-  const form = dialog(t ? 'Edit task' : 'New task', body, t ? 'Save changes' : 'Create task', data => change(deck => {
+  const trash = t ? `<button type="button" class="icon danger" data-trash title="${ui('Move to Trash')}" aria-label="${ui('Move to Trash')}">${icon('trash')}</button>` : '';
+  const form = dialog(t ? ui('Edit task') : ui('New task'), body, t ? ui('Save changes') : ui('Create task'), data => change(deck => {
     const now = new Date();
     const subtasks = [...steps.children].map(row => {
       const previous = originalSteps.get(row.dataset.id);
@@ -1032,21 +1068,21 @@ function editor(t) {
     }
     try {
       const instant = custom ? customReminder(fields.reminderAt.value) : plan;
-      if (instant && instant <= new Date()) warning.textContent = 'This time has passed. Saving it will not trigger a new reminder.';
+      if (instant && instant <= new Date()) warning.textContent = ui('This time has passed. Saving it will not trigger a new reminder.');
     } catch (e) {
-      warning.textContent = e.message;
+      warning.textContent = ui(e.message);
     }
   }
   function syncSchedule() {
     for (const field of [fields.time, fields.recurrence]) field.disabled = !fields.day.value;
     syncReminder();
     const repeat = fields.day.value ? fields.recurrence.value : 'none';
-    const unit = {daily: 'days', weekly: 'weeks', monthly: 'months'}[repeat];
+    const unit = {daily: ui('days'), weekly: ui('weeks'), monthly: ui('months')}[repeat];
     form.querySelector('[data-repeat-options]').hidden = repeat === 'none';
     fields.recurrenceFromCompletion.disabled = repeat === 'none';
     fields.recurrenceInterval.disabled = !unit;
     fields.recurrenceInterval.closest('label').hidden = !unit;
-    if (unit) form.querySelector('[data-interval-label]').textContent = `Interval (${unit})`;
+    if (unit) form.querySelector('[data-interval-label]').textContent = ui('Interval ({0})', unit);
     form.querySelector('[data-deadline-warning]').textContent = t?.completedAt ? ''
       : deadlineWarning(fields.deadlineDay.value, fields.day.value);
   }
@@ -1087,7 +1123,7 @@ function editor(t) {
     event.stopPropagation();
     if (await change(deck => trashTask(deck, t.id))) {
       if (form.isConnected) modal.close();
-      toast('Moved to Trash');
+      toast(ui('Moved to Trash'));
     }
   };
 }
@@ -1098,16 +1134,16 @@ function budgetEditor() {
   const { planned } = budget(state.deck);
   const open = tasksFor(state.deck, 'today').filter(t => !t.completedAt);
   const body = `
-    <label>Daily budget (min)<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
+    <label>${ui('Daily budget (min)')}<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
     <p aria-live="polite" data-summary></p>
     <button type="button" class="secondary" id="replanSmart">${tr('Smart schedule','智能排期')}</button>
     <p class="deadline late" data-move-warning role="status"></p>
-    <label class="inline" data-approve hidden><input type="checkbox" name="approve">Move despite the warnings</label>
+    <label class="inline" data-approve hidden><input type="checkbox" name="approve">${ui('Move despite the warnings')}</label>
     <div data-replan hidden>
-      <div class="sectionTitle">Move to tomorrow at 9 AM</div>
+      <div class="sectionTitle">${ui('Move to tomorrow at 9 AM')}</div>
       ${open.map(t => `<label class="inline"><input type="checkbox" name="move" value="${esc(t.id)}">${esc(t.title)} · ${minutes(t.estimatedMinutes)}</label>`).join('')}
     </div>`;
-  const form = dialog('Daily budget', body, 'Save plan', data => change(deck => {
+  const form = dialog(ui('Daily budget'), body, ui('Save plan'), data => change(deck => {
     deck.budgetMinutes = Number(data.get('budget'));
     if (dayKey(dateAt(1)) !== dayKey(target)) throw new Error('The day changed. Reopen the daily budget.');
     for (const {task, conflicts} of proposal) movePlan(deck, task, target, conflicts);
@@ -1124,16 +1160,16 @@ function budgetEditor() {
     const remaining = limit - planned + moved;
     const tomorrow = dayKey(target);
     const late = open.filter(t => selected.has(t.id) && t.deadlineDay && t.deadlineDay < tomorrow);
-    const warnings = late.length ? ['Planned after deadline · ' + late.map(t => t.title).join(', ')] : [];
+    const warnings = late.length ? [ui('Planned after deadline') + ' · ' + late.map(t => t.title).join(', ')] : [];
     const save = form.querySelector('[type=submit]');
     save.disabled = false;
     try {
       proposal = previewBudgetMoves(state.deck, selected, target);
       for (const {task, conflicts} of proposal) {
-        if (conflicts.length) warnings.push(task.title + ' conflicts with ' + conflicts.map(t => t.title).join(', '));
+        if (conflicts.length) warnings.push(ui('{0} conflicts with {1}', task.title, conflicts.map(t => t.title).join(', ')));
       }
     } catch (e) {
-      warnings.push(e.message);
+      warnings.push(ui(e.message));
       save.disabled = true;
     }
     form.querySelector('[data-move-warning]').textContent = warnings.join(' · ');
@@ -1142,21 +1178,21 @@ function budgetEditor() {
     form.elements.approve.checked = false;
     form.querySelector('[data-replan]').hidden = !open.length || (planned <= limit && !selected.size);
     form.querySelector('[data-summary]').textContent = Number.isFinite(limit)
-      ? `${minutes(planned - moved)} planned today · ${minutes(Math.abs(remaining))} ${remaining < 0 ? 'over budget' : 'left'}`
-      : `${minutes(planned - moved)} planned today`;
+      ? `${ui('{0} planned today', minutes(planned - moved))} · ${minutes(Math.abs(remaining))} ${remaining < 0 ? ui('over budget') : ui('left')}`
+      : `${ui('{0} planned today', minutes(planned - moved))}`;
   }
   form.addEventListener('input', event => { if (event.target.name !== 'approve') preview(); });
   preview();
 }
 
 function reviewLine({originalMinutes, actualSeconds, deltaSeconds, deltaPercent}) {
-  const original = `Original ${minutes(originalMinutes)}`;
-  if (actualSeconds === null) return `${original} · Untracked`;
-  const exact = sec => sec >= 60 && sec % 60 ? `${duration(sec)} ${sec % 60}s` : duration(sec);
+  const original = ui('Original {0}', minutes(originalMinutes));
+  if (actualSeconds === null) return `${original} · ${ui('Untracked')}`;
+  const exact = sec => sec >= 60 && sec % 60 ? `${duration(sec)} ${sec % 60}${tr('s', '秒')}` : duration(sec);
   const sign = n => n > 0 ? '+' : n < 0 ? '−' : '';
   const delta = sign(deltaSeconds) + exact(Math.abs(deltaSeconds));
   const percent = sign(deltaPercent) + Math.abs(deltaPercent) + '%';
-  return `${original} · Lifetime focus ${exact(actualSeconds)} · ${delta} (${percent})`;
+  return `${original} · ${ui('Lifetime focus {0}', exact(actualSeconds))} · ${delta} (${percent})`;
 }
 
 const pixelsPerHour = 72;
@@ -1175,7 +1211,7 @@ function plannerZone(date) {
 }
 
 function planRange(task, start = task.dueAt) {
-  if (!start) return 'Inbox';
+  if (!start) return ui('Inbox');
   const from = new Date(start), to = new Date(+from + task.estimatedMinutes * 60000);
   const changed = from.getTimezoneOffset() !== to.getTimezoneOffset() || repeatedDay(from) || repeatedDay(to);
   const zone = stamp => changed ? plannerZone(stamp) : '';
@@ -1196,17 +1232,17 @@ function plannerBlock(block, bounds) {
   const height = plannerY(Date.parse(end) - Date.parse(start));
   const left = 100 * column / columnCount;
   const title = [task.title, planRange(task), minutes(task.estimatedMinutes),
-    hasConflicts && 'Overlaps another task',
-    continuation && 'Continues from an earlier day'].filter(Boolean).join(' · ');
+    hasConflicts && ui('Overlaps another task'),
+    continuation && ui('Continues from an earlier day')].filter(Boolean).join(' · ');
   const style = `top:${plannerY(Date.parse(start) - bounds.start)}px;height:${Math.max(height, 2)}px;left:${left}%;width:${100 / columnCount}%;--tone:${color(task.direction)}`;
   return `<button type="button" class="plannerBlock${height < 38 ? ' compact' : ''}${height < 16 ? ' tiny' : ''}${hasConflicts ? ' clash' : ''}"
     data-plan-task="${task.id}" ${continuation ? 'data-continued' : ''} style="${style}" title="${esc(title)}" aria-label="${esc(title)}">
     <span class="plannerInfo">
       <strong>${hasConflicts ? '! ' : ''}${continuation ? '↳ ' : ''}${esc(task.title)}</strong>
-      <span>${continuation ? 'Continued' : plannerTime(start)} · ${minutes(task.estimatedMinutes)}</span>
-      ${height >= 60 ? `<small>${esc(task.direction || 'Uncategorized')}${hasConflicts ? ' · Conflict' : ''}</small>` : ''}
+      <span>${continuation ? ui('Continued') : plannerTime(start)} · ${minutes(task.estimatedMinutes)}</span>
+      ${height >= 60 ? `<small>${esc(task.direction || ui('Uncategorized'))}${hasConflicts ? ' · ' + ui('Conflict') : ''}</small>` : ''}
     </span>
-    ${continuation || height < 40 ? '' : '<i class="plannerGrip" aria-hidden="true"></i>'}
+    ${continuation || height < 40 ? '' : `<i class="plannerGrip" aria-hidden="true"></i>`}
   </button>`;
 }
 
@@ -1228,7 +1264,7 @@ function plannerLane(blocks, bounds) {
     }
     const style = `top:${plannerY(start - bounds.start)}px;height:${Math.max(3, plannerY(end - start))}px`;
     html.push(`<button type="button" class="plannerCluster" style="${style}" data-show-group="${first.task.id}"
-      aria-label="Show ${count} overlapping tasks in the list">${count} overlaps · See list</button>`);
+      aria-label="${ui('Show {0} overlapping tasks in the list', count)}">${ui('{0} overlaps · See list', count)}</button>`);
   }
   return html.join('');
 }
@@ -1237,8 +1273,8 @@ function plannerItem(task, conflict = false) {
   return `<button class="plannerItem" type="button" style="--tone:${color(task.direction)}" data-plan-task="${task.id}">
     <strong>${esc(task.title)}</strong>
     ${task.dueAt ? `<span>${esc(planRange(task))}</span>` : ''}
-    <span>${minutes(task.estimatedMinutes)} · ${esc(task.direction || 'Uncategorized')}</span>
-    ${conflict ? '<b>Conflict</b>' : ''}
+    <span>${minutes(task.estimatedMinutes)} · ${esc(task.direction || ui('Uncategorized'))}</span>
+    ${conflict ? `<b>${ui('Conflict')}</b>` : ''}
   </button>`;
 }
 
@@ -1246,11 +1282,11 @@ function renderPlannerRail(rail, entries, inbox, context) {
   const size = 40;
   const prefs = context.rail ??= {query: '', pages: [0, 0]};
   const groups = [
-    {title: 'On the plan', items: entries, empty: 'No tasks planned for these dates.'},
-    {title: 'Inbox', items: inbox.map(task => ({task})), empty: 'No unscheduled tasks.'}
+    {title: ui('On the plan'), items: entries, empty: ui('No tasks planned for these dates.')},
+    {title: ui('Inbox'), items: inbox.map(task => ({task})), empty: ui('No unscheduled tasks.')}
   ];
   rail.innerHTML = `${groups.some(group => group.items.length > size) ?
-    `<input type="search" aria-label="Find a planner task" value="${esc(prefs.query)}" placeholder="Find a task">` : ''}
+    `<input type="search" aria-label="${ui('Find a planner task')}" value="${esc(prefs.query)}" placeholder="${ui('Find a task')}">` : ''}
     <div class="plannerSections"></div>`;
   const search = rail.querySelector('input'), sections = rail.querySelector('.plannerSections');
   function update() {
@@ -1262,12 +1298,12 @@ function renderPlannerRail(rail, entries, inbox, context) {
       return `<section>
         <h3>${title} <span class="badge">${items.length}</span></h3>
         ${items.length > size ? `<div class="plannerPages">
-          <button class="small" type="button" data-page="${index}" data-step="-1" ${page ? '' : 'disabled'}>Prev</button>
+          <button class="small" type="button" data-page="${index}" data-step="-1" ${page ? '' : 'disabled'}>${ui('Prev')}</button>
           <span>${from + 1}–${to}</span>
-          <button class="small" type="button" data-page="${index}" data-step="1" ${to < items.length ? '' : 'disabled'}>Next</button>
+          <button class="small" type="button" data-page="${index}" data-step="1" ${to < items.length ? '' : 'disabled'}>${ui('Next')}</button>
         </div>` : ''}
         ${items.slice(from, to).map(({task, conflict}) => plannerItem(task, conflict)).join('') ||
-          `<p>${query ? 'No matches.' : empty}</p>`}
+          `<p>${query ? ui('No matches.') : empty}</p>`}
       </section>`;
     }).join('');
   }
@@ -1296,26 +1332,26 @@ function renderPlannerRail(rail, entries, inbox, context) {
 }
 
 function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKey(), week: false}) {
-  const form = dialog('Planner', `
+  const form = dialog(ui('Planner'), `
     <div id="plannerBar">
-      <div class="plannerMode" role="group" aria-label="Planner view">
-        <button type="button" data-mode="day">Day</button><button type="button" data-mode="week">Week</button>
+      <div class="plannerMode" role="group" aria-label="${ui('Planner view')}">
+        <button type="button" data-mode="day">${ui('Day')}</button><button type="button" data-mode="week">${ui('Week')}</button>
       </div>
       <div class="plannerNav">
-        <button type="button" id="previousDate" aria-label="Previous period" class="icon">${icon('arrow')}</button>
-        <button type="button" id="plannerToday" class="small">Today</button>
-        <button type="button" id="nextDate" aria-label="Next period" class="icon">${icon('arrow')}</button>
+        <button type="button" id="previousDate" aria-label="${ui('Previous period')}" class="icon">${icon('arrow')}</button>
+        <button type="button" id="plannerToday" class="small">${ui('Today')}</button>
+        <button type="button" id="nextDate" aria-label="${ui('Next period')}" class="icon">${icon('arrow')}</button>
       </div>
-      <input id="plannerDate" type="date" aria-label="Planner date" min="1583-01-01" max="9999-12-31" required>
+      <input id="plannerDate" type="date" aria-label="${ui('Planner date')}" min="1583-01-01" max="9999-12-31" required>
       <button type="button" class="secondary" data-action="smart">${tr('Smart schedule','智能排期')}</button>
       <p id="plannerCount" role="status"></p>
     </div>
     <div id="plannerContent">
-      <div id="timeline" tabindex="0" role="region" aria-label="Local time grid" aria-describedby="plannerHint"></div>
-      <aside id="plannerRail" aria-label="Tasks to schedule"></aside>
+      <div id="timeline" tabindex="0" role="region" aria-label="${ui('Local time grid')}" aria-describedby="plannerHint"></div>
+      <aside id="plannerRail" aria-label="${ui('Tasks to schedule')}"></aside>
     </div>
     <div id="plannerFoot">
-      <p id="plannerHint">All directions · Local time · Drag a block to snap to 15 minutes or select any task to set a time.</p>
+      <p id="plannerHint">${ui('All directions · Local time · Drag a block to snap to 15 minutes or select any task to set a time.')}</p>
       <p id="plannerStatus" role="status"></p>
     </div>`);
   const timeline = $('#timeline'), rail = $('#plannerRail'), input = $('#plannerDate');
@@ -1352,10 +1388,10 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
     const ticks = Array.from({length: Math.ceil(hours)}, (_, i) => i);
     const header = columns.map(({day, bounds, hours}) => `
       <button type="button" class="plannerDayHead${day === today ? ' today' : ''}" data-planner-day="${day}"
-        aria-label="Show ${day}" ${day === context.day ? 'aria-current="date"' : ''}>
+        aria-label="${ui('Show {0}', day)}" ${day === context.day ? 'aria-current="date"' : ''}>
         <span>${fmt(bounds.start, {weekday: 'short'})}</span>
         <strong>${fmt(bounds.start, {day: 'numeric', month: 'short'})}</strong>
-        ${hours === 24 ? '' : `<small>${+hours.toFixed(2)}h</small>`}
+        ${hours === 24 ? '' : `<small>${+hours.toFixed(2)}${tr('h', '时')}</small>`}
       </button>`).join('');
     // A repeated or skipped local hour is drawn by actual elapsed time. In a
     // week with a clock change, annotate the affected column with local times.
@@ -1370,13 +1406,13 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
       </div>`;
     }).join('');
     timeline.innerHTML = `<div class="plannerCanvas" style="--days:${days.length};--hour:${pixelsPerHour}px;--grid-width:${days.length > 1 ? days.length * 115 + 52 : 0}px">
-      <div class="plannerHeaders"><div>Local</div>${header}</div>
+      <div class="plannerHeaders"><div>${ui('Local')}</div>${header}</div>
       <div class="plannerLanes"><div class="plannerHours">${stamps}</div>${lanes}</div>
     </div>`;
     const entries = [...agenda.values()];
     const conflicts = entries.filter(({conflict}) => conflict).length;
     const inbox = tasksFor(state.deck, 'inbox');
-    $('#plannerCount').textContent = `${entries.length} planned · ${conflicts} with conflicts`;
+    $('#plannerCount').textContent = ui('{0} planned · {1} with conflicts', entries.length, conflicts);
     showGroup = renderPlannerRail(rail, entries, inbox, context);
     status.textContent = context.message || '';
     delete context.message;
@@ -1395,7 +1431,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
   }
   function visit(day, week = context.week) {
     if (!plannerBounds(day)) {
-      status.textContent = 'Choose a valid local date.';
+      status.textContent = ui('Choose a valid local date.');
       return;
     }
     context.day = day;
@@ -1437,7 +1473,7 @@ function enablePlanDrag(timeline, status, preview) {
     drag.stamp = null;
     if (x < left || x >= grid.right || y < top || y >= grid.bottom) {
       ghost.remove();
-      status.textContent = 'Drop inside the calendar or press Escape to cancel.';
+      status.textContent = ui('Drop inside the calendar or press Escape to cancel.');
       return;
     }
     const lane = [...timeline.querySelectorAll('[data-lane]')].find(column => {
@@ -1451,7 +1487,7 @@ function enablePlanDrag(timeline, status, preview) {
     const local = new Date(start + elapsed * 60000);
     const stamp = plannerSlot(lane.dataset.lane, local.getHours() * 60 + local.getMinutes());
     if (!stamp || !plannerFits(task, stamp)) {
-      status.textContent = 'Choose another start time.';
+      status.textContent = ui('Choose another start time.');
       ghost.remove();
       return;
     }
@@ -1460,7 +1496,7 @@ function enablePlanDrag(timeline, status, preview) {
     ghost.style.top = plannerY(Date.parse(stamp) - start) + 'px';
     ghost.style.height = Math.max(3, height) + 'px';
     if (ghost.parentNode !== lane) lane.append(ghost);
-    status.textContent = planRange(task, stamp) + ' · Release to review';
+    status.textContent = planRange(task, stamp) + ' · ' + ui('Release to review');
   }
 
   function scroll() {
@@ -1539,27 +1575,27 @@ function placementEditor(context, task, dropped) {
   const clock = initial ? plannerTime(initial) : '09:00';
   const day = initial ? dayKey(initial) : context.day;
   let approved;
-  const form = dialog(task.dueAt ? 'Move task' : 'Schedule task', `
+  const form = dialog(task.dueAt ? ui('Move task') : ui('Schedule task'), `
     <div class="recordSummary"><div><strong>${esc(task.title)}</strong><b>${minutes(task.estimatedMinutes)}</b></div>
-      <p>${esc(task.direction || 'Uncategorized')} · ${esc(planRange(task))}</p>
+      <p>${esc(task.direction || ui('Uncategorized'))} · ${esc(planRange(task))}</p>
     </div>
     <div id="placementFields" class="pair">
-      <label>Plan date<input type="date" name="planDay" required value="${day}" min="1583-01-01" max="9999-12-31" autofocus></label>
-      <label>Start time<input type="time" name="planTime" step="1" required value="${clock}"></label>
+      <label>${ui('Plan date')}<input type="date" name="planDay" required value="${day}" min="1583-01-01" max="9999-12-31" autofocus></label>
+      <label>${ui('Start time')}<input type="time" name="planTime" step="1" required value="${clock}"></label>
     </div>
     <div id="placementPreview" role="status"></div>
-    ${task.reminderAt ? `<p>Custom reminder stays at ${esc(reminderLabel(task.reminderAt))}.</p>` :
-      task.reminderEnabled ? '<p>Reminder follows the new plan.</p>' : ''}
-    ${state.deck.activeFocus?.taskID === task.id ? '<p>Your current timer will continue unchanged.</p>' : ''}`,
-    'Move task', async () => {
+    ${task.reminderAt ? `<p>${ui('Custom reminder stays at {0}.', esc(reminderLabel(task.reminderAt)))}</p>` :
+      task.reminderEnabled ? `<p>${ui('Reminder follows the new plan.')}</p>` : ''}
+    ${state.deck.activeFocus?.taskID === task.id ? `<p>${ui('Your current timer will continue unchanged.')}</p>` : ''}`,
+    ui('Move task'), async () => {
       if (!approved || selectedStart() !== approved.start) {
         update();
-        error('Review the selected time before saving.');
+        error(ui('Review the selected time before saving.'));
         return;
       }
       if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts))) return;
       planner({day: dayKey(approved.start), week: context.week, landing: task.id,
-        message: 'Plan saved · ' + planRange(task, approved.start)});
+        message: ui('Plan saved') + ' · ' + planRange(task, approved.start)});
     });
   const cancel = form.querySelector('footer [data-action="close"]');
   delete cancel.dataset.action;
@@ -1573,24 +1609,24 @@ function placementEditor(context, task, dropped) {
     const start = selectedStart();
     approved = null;
     save.disabled = true;
-    save.textContent = task.dueAt ? 'Move task' : 'Schedule task';
+    save.textContent = task.dueAt ? ui('Move task') : ui('Schedule task');
     if (!start || !plannerFits(task, start)) {
-      preview.textContent = 'Choose a valid local time. The entire task must fit between 1583 and 9999.';
+      preview.textContent = ui('Choose a valid local time. The entire task must fit between 1583 and 9999.');
       return;
     }
     const conflicts = plannerConflicts(state.deck, task, start);
     const warning = deadlineWarning(task.deadlineDay, dayKey(start));
     preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
-      ${repeatedDay(start) ? '<p>New times use the first occurrence of a repeated hour.</p>' : ''}
-      ${Date.parse(start) < Date.now() ? '<p class="deadline late">This start is in the past.</p>' : ''}
-      ${task.deadlineDay ? `<p class="deadline${warning ? ' late' : ''}">Deadline ${task.deadlineDay}${warning ? ' · ' + warning : ''}</p>` : ''}
-      ${conflicts.length ? `<p class="deadline late">${conflicts.length} conflict${conflicts.length > 1 ? 's' : ''}</p>
+      ${repeatedDay(start) ? `<p>${ui('New times use the first occurrence of a repeated hour.')}</p>` : ''}
+      ${Date.parse(start) < Date.now() ? `<p class="deadline late">${ui('This start is in the past.')}</p>` : ''}
+      ${task.deadlineDay ? `<p class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${task.deadlineDay}${warning ? ' · ' + warning : ''}</p>` : ''}
+      ${conflicts.length ? `<p class="deadline late">${ui(conflicts.length > 1 ? '{0} conflicts' : '{0} conflict', conflicts.length)}</p>
         <ul>${conflicts.map(other => `<li>${esc(other.title)}<p>${esc(planRange(other))}</p></li>`).join('')}</ul>`
-        : '<p>No conflicts</p>'}
-      ${start === task.dueAt ? '<p>Choose a different start time.</p>' : ''}`;
+        : `<p>${ui('No conflicts')}</p>`}
+      ${start === task.dueAt ? `<p>${ui('Choose a different start time.')}</p>` : ''}`;
     if (start === task.dueAt) return;
     approved = {start, conflicts};
-    save.textContent = conflicts.length ? 'Move anyway' : task.dueAt ? 'Move task' : 'Schedule task';
+    save.textContent = conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
     save.disabled = false;
   }
   form.oninput = form.onchange = update;
@@ -1598,8 +1634,8 @@ function placementEditor(context, task, dropped) {
 }
 
 function recordDuration(seconds) {
-  if (seconds < 60) return seconds + 's';
-  return minutes(Math.floor(seconds / 60)) + (seconds % 60 ? ' ' + seconds % 60 + 's' : '');
+  if (seconds < 60) return seconds + tr('s', '秒');
+  return minutes(Math.floor(seconds / 60)) + (seconds % 60 ? ' ' + seconds % 60 + tr('s', '秒') : '');
 }
 
 function recordLocal(value) {
@@ -1609,6 +1645,8 @@ function recordLocal(value) {
 
 function recordSummary(record, task, sample, index) {
   const start = recordLocal(record.startedAt), end = recordLocal(record.endedAt);
+  const group = !record.direction || (task && !task.direction && ['Uncategorized', '未分类'].includes(record.direction))
+    ? ui('Uncategorized') : record.direction;
   const sameDay = start.slice(0, 10) === end.slice(0, 10);
   const offsetChanged = new Date(record.startedAt).getTimezoneOffset() !== new Date(record.endedAt).getTimezoneOffset();
   const clock = (stamp, local, showDay) => {
@@ -1618,7 +1656,7 @@ function recordSummary(record, task, sample, index) {
   };
   return `<div class="recordSummary"${index == null ? '' : ` id="recordSummary${index}"`}>
     <div><strong>${esc(record.taskTitle)}</strong><b>${recordDuration(record.durationSeconds)}</b></div>
-    <p>${esc(focusRecordDirection(record))}${sample ? ' · Sample' : ''}${!task || task.deletedAt ? ' · Deleted task' : ''}</p>
+    <p>${esc(group)}${sample ? ' · ' + ui('Sample') : ''}${!task || task.deletedAt ? ' · ' + ui('Deleted task') : ''}</p>
     <p>${clock(record.startedAt, start, true)} – ${clock(record.endedAt, end, !sameDay)}</p>
   </div>`;
 }
@@ -1627,33 +1665,33 @@ function focusHistory(context = {period: 'all', query: '', limit: 25}, message =
   const tasks = new Map(state.deck.tasks.map(task => [task.id, task]));
   const samples = new Set(state.samples);
   const canAdd = state.deck.tasks.some(task => !task.deletedAt);
-  const periods = {all: 'All', today: 'Today', week: 'This week', month: 'This month'};
-  const form = dialog('Focus history', `
+  const periods = {all: ui('All'), today: ui('Today'), week: ui('This week'), month: ui('This month')};
+  const form = dialog(ui('Focus history'), `
     <div class="recordFilters">
-      <label>Period<select name="period">${Object.entries(periods).map(([value, label]) =>
+      <label>${ui('Period')}<select name="period">${Object.entries(periods).map(([value, label]) =>
         option(value, label, context.period)).join('')}</select></label>
-      <label>Search records<input name="search" type="search" value="${esc(context.query)}" autocomplete="off"
-        placeholder="Task, direction or note" autofocus></label>
+      <label>${ui('Search records')}<input name="search" type="search" value="${esc(context.query)}" autocomplete="off"
+        placeholder="${ui('Task, direction or note')}" autofocus></label>
     </div>
     <div class="shortcuts recordActions">
-      <button id="addRecord" type="button" class="primary" ${canAdd ? '' : 'disabled'}>${icon('plus')} Add record</button>
-      ${recordUndo ? '<button id="undoRecord" class="secondary" type="button">Undo last change</button>' : ''}
+      <button id="addRecord" type="button" class="primary" ${canAdd ? '' : 'disabled'}>${icon('plus')} ${ui('Add record')}</button>
+      ${recordUndo ? `<button id="undoRecord" class="secondary" type="button">${ui('Undo last change')}</button>` : ''}
     </div>
-    ${canAdd ? '' : '<p>Create or restore a task to add a record.</p>'}
+    ${canAdd ? '' : `<p>${ui('Create or restore a task to add a record.')}</p>`}
     ${message ? `<p class="recordStatus" role="status">${esc(message)}</p>` : ''}
     <p id="recordCount" role="status"></p>
-    <p id="recordSample" hidden>Sample records are excluded from backups and removed with the sample data.</p>
-    <ul id="recordList" aria-label="Focus records"></ul>
-    <button type="button" id="moreRecords" class="secondary" hidden>Show more records</button>`);
+    <p id="recordSample" hidden>${ui('Sample records are excluded from backups and removed with the sample data.')}</p>
+    <ul id="recordList" aria-label="${ui('Focus records')}"></ul>
+    <button type="button" id="moreRecords" class="secondary" hidden>${ui('Show more records')}</button>`);
   $('#recordCount').before($('#formError'));
   const list = $('#recordList'), more = $('#moreRecords');
   function update() {
     const records = focusRecords(state.deck, context.period, context.query);
     const seconds = records.reduce((total, record) => total + record.durationSeconds, 0);
-    const scope = context.period === 'week' ? ' · Week starts Monday' : '';
+    const scope = context.period === 'week' ? ' · ' + ui('Week starts Monday') : '';
     $('#recordCount').textContent = records.length
-      ? `${records.length} record${records.length === 1 ? '' : 's'} · ${recordDuration(seconds)} total · Full durations${scope}`
-      : state.deck.focusSessions.length ? 'No records match these filters.' : 'No focus records yet.';
+      ? `${ui(records.length === 1 ? '{0} record' : '{0} records', records.length)} · ${ui('{0} total · Full durations', recordDuration(seconds))}${scope}`
+      : state.deck.focusSessions.length ? ui('No records match these filters.') : ui('No focus records yet.');
     $('#recordSample').hidden = !records.some(s => samples.has(s.taskID));
     more.hidden = records.length <= context.limit;
     const shown = records.slice(0, context.limit);
@@ -1661,10 +1699,10 @@ function focusHistory(context = {period: 'all', query: '', limit: 25}, message =
       ${recordSummary(record, tasks.get(record.taskID), samples.has(record.taskID), index)}
       ${record.note ? `<p class="recordNote">${esc(record.note)}</p>` : ''}
       ${focusRecordLocked(state.deck, record)
-        ? '<p>Finish the current timer to edit this record.</p>'
+        ? `<p>${ui('Finish the current timer to edit this record.')}</p>`
         : `<div class="shortcuts">
-            <button type="button" class="small" aria-describedby="recordSummary${index}" data-edit-record="${index}">${icon('edit')} Edit</button>
-            <button type="button" class="small danger" aria-describedby="recordSummary${index}" data-delete-record="${index}">${icon('trash')} Delete</button>
+            <button type="button" class="small" aria-describedby="recordSummary${index}" data-edit-record="${index}">${icon('edit')} ${ui('Edit')}</button>
+            <button type="button" class="small danger" aria-describedby="recordSummary${index}" data-delete-record="${index}">${icon('trash')} ${ui('Delete')}</button>
           </div>`}
     </li>`).join('');
     list.onclick = event => {
@@ -1691,7 +1729,7 @@ function focusHistory(context = {period: 'all', query: '', limit: 25}, message =
   if (recordUndo) $('#undoRecord').onclick = async () => {
     if (await change(deck => undoFocusRecord(deck, recordUndo))) {
       clearRecordUndo();
-      focusHistory(context, 'Last change undone.');
+      focusHistory(context, ui('Last change undone.'));
     }
   };
   update();
@@ -1705,7 +1743,7 @@ async function saveRecordChange(context, operation, message) {
     return result !== null;
   })) return;
   if (result) recordUndo = result;
-  focusHistory(context, result ? message : 'Record unchanged.');
+  focusHistory(context, result ? message : ui('Record unchanged.'));
 }
 
 function returnToHistory(form, context) {
@@ -1715,11 +1753,11 @@ function returnToHistory(form, context) {
 }
 
 function confirmDeleteRecord(context, record) {
-  const form = dialog('Delete focus record?', `
+  const form = dialog(ui('Delete focus record?'), `
     ${recordSummary(record, taskByID(record.taskID), state.samples.includes(record.taskID))}
     ${record.note ? `<p class="recordNote">${esc(record.note)}</p>` : ''}
-    <p>This will remove the record from focus totals and reports. The task will stay unchanged.</p>`,
-    'Delete record', () => saveRecordChange(context, deck => deleteFocusRecord(deck, record), 'Record deleted.'));
+    <p>${ui('This will remove the record from focus totals and reports. The task will stay unchanged.')}</p>`,
+    ui('Delete record'), () => saveRecordChange(context, deck => deleteFocusRecord(deck, record), ui('Record deleted.')));
   returnToHistory(form, context);
   form.querySelector('[type="submit"]').classList.add('confirmDelete');
   form.querySelector('footer button').focus();
@@ -1754,10 +1792,10 @@ function recordTaskOptions(samples) {
     const parts = [names[index]];
     if (repeatedNames.has(names[index])) {
       const stamp = recordLocal(task.dueAt || task.completedAt || task.createdAt).slice(0, 16).replace('T', ' ');
-      parts.push((task.dueAt ? 'Plan ' : task.completedAt ? 'Done ' : 'Created ') + stamp);
+      parts.push((task.dueAt ? ui('Plan ') : task.completedAt ? ui('Done ') : ui('Created ')) + stamp);
     }
-    if (task.completedAt && (task.dueAt || !repeatedNames.has(names[index]))) parts.push('Completed');
-    if (samples.has(task.id)) parts.push('Sample');
+    if (task.completedAt && (task.dueAt || !repeatedNames.has(names[index]))) parts.push(ui('Completed'));
+    if (samples.has(task.id)) parts.push(ui('Sample'));
     return parts.join(' · ');
   });
   const ties = duplicates(labels);
@@ -1783,21 +1821,21 @@ function recordEditor(context, record) {
     }
     return fields;
   }
-  const form = dialog(record ? 'Edit focus record' : 'Add focus record', `
+  const form = dialog(record ? ui('Edit focus record') : ui('Add focus record'), `
     ${record ? recordSummary(record, taskByID(record.taskID), samples.has(record.taskID)) :
-      `<label class="recordTask">Task<select name="taskID" required autofocus><option value="">Choose a task</option>${options}</select></label>`}
-    <p id="recordSample" hidden>This record belongs to a sample task. Backups exclude it and removing sample data will delete it.</p>
-    <label>Note<textarea name="note" rows="3" ${record ? 'autofocus' : ''} placeholder="What did you work on?">${esc(record?.note)}</textarea></label>
-    ${record ? '<label class="inline"><input name="changeTimes" type="checkbox">Change start and end times</label>' : ''}
+      `<label class="recordTask">${ui('Task')}<select name="taskID" required autofocus><option value="">${ui('Choose a task')}</option>${options}</select></label>`}
+    <p id="recordSample" hidden>${ui('This record belongs to a sample task. Backups exclude it and removing sample data will delete it.')}</p>
+    <label>${ui('Note')}<textarea name="note" rows="3" ${record ? 'autofocus' : ''} placeholder="${ui('What did you work on?')}">${esc(record?.note)}</textarea></label>
+    ${record ? `<label class="inline"><input name="changeTimes" type="checkbox">${ui('Change start and end times')}</label>` : ''}
     <div id="recordTimes">
-      <p>${record ? 'Changing the times recalculates duration.' : 'The suggested time covers the latest 25 free minutes.'} Times are local.</p>
-      <label>Start<input type="datetime-local" name="startedAt" step="1" required value="${recordLocal(times.startedAt)}"></label>
-      <label>End<input type="datetime-local" name="endedAt" step="1" required value="${recordLocal(times.endedAt)}"></label>
+      <p>${record ? ui('Changing the times recalculates duration.') : ui('The suggested time covers the latest 25 free minutes.')} ${ui('Times are local.')}</p>
+      <label>${ui('Start')}<input type="datetime-local" name="startedAt" step="1" required value="${recordLocal(times.startedAt)}"></label>
+      <label>${ui('End')}<input type="datetime-local" name="endedAt" step="1" required value="${recordLocal(times.endedAt)}"></label>
     </div>
-    <p id="recordPreview" role="status"></p>`, record ? 'Save changes' : 'Add record', data => {
+    <p id="recordPreview" role="status"></p>`, record ? ui('Save changes') : ui('Add record'), data => {
       const fields = fieldsFor(data);
       return saveRecordChange(context, deck => record ? editFocusRecord(deck, record, fields) : addFocusRecord(deck, fields),
-        record ? 'Record updated.' : 'Record added.');
+        record ? ui('Record updated.') : ui('Record added.'));
     });
   returnToHistory(form, context);
   const save = form.querySelector('[type="submit"]');
@@ -1810,12 +1848,12 @@ function recordEditor(context, record) {
       const info = previewFocusRecord(state.deck, record, fieldsFor(new FormData(form)));
       preview.hidden = !enabled;
       preview.className = 'recordStatus';
-      preview.textContent = 'Duration · ' + recordDuration(info.durationSeconds);
+      preview.textContent = ui('Duration') + ' · ' + recordDuration(info.durationSeconds);
       save.disabled = !info.changed;
     } catch (e) {
       preview.hidden = false;
       preview.className = 'danger';
-      preview.textContent = e.message;
+      preview.textContent = ui(e.message);
       save.disabled = true;
     }
   }
@@ -1824,15 +1862,15 @@ function recordEditor(context, record) {
 }
 
 function report() {
-  const form = dialog('Reports', `
+  const form = dialog(ui('Reports'), `
     <div class="pair noPrint">
-      <label>Period<select name="period"><option>Day</option><option>Week</option><option>Month</option></select></label>
-      <label>Date<input name="reference" type="date" required value="${dayKey()}" max="9999-12-31"></label>
+      <label>${ui('Period')}<select name="period"><option value="Day">${ui('Day')}</option><option value="Week">${ui('Week')}</option><option value="Month">${ui('Month')}</option></select></label>
+      <label>${ui('Date')}<input name="reference" type="date" required value="${dayKey()}" max="9999-12-31"></label>
     </div>
     <div class="shortcuts noPrint">
-      <button type="button" class="small" data-action="history">Focus history</button>
-      <button type="button" class="small" id="reportDownload">Download Markdown</button>
-      <button type="button" class="small" id="reportPrint">Print / Save PDF</button>
+      <button type="button" class="small" data-action="history">${ui('Focus history')}</button>
+      <button type="button" class="small" id="reportDownload">${ui('Download Markdown')}</button>
+      <button type="button" class="small" id="reportPrint">${ui('Print / Save PDF')}</button>
     </div>
     <div id="reportBody" aria-live="polite"></div>`);
   const body = form.querySelector('#reportBody');
@@ -1842,7 +1880,7 @@ function report() {
     const {period,reference} = form.elements;
     const mode = period.value;
     save.disabled = print.disabled = !reference.validity.valid;
-    if (save.disabled) { body.textContent='Select a valid date.'; return; }
+    if (save.disabled) { body.textContent=ui('Select a valid date.'); return; }
     const start = new Date(reference.value+'T00:00:00');
     if (mode==='Week') start.setDate(start.getDate()-(start.getDay()+6)%7);
     if (mode==='Month') start.setDate(1);
@@ -1876,23 +1914,23 @@ function report() {
     })).filter(g=>g.seconds).sort((a,b)=>b.seconds-a.seconds);
     const total = focus.reduce((n,g)=>n+g.seconds,0);
     const range = days.length===1 ? days[0] : days[0]+' – '+days.at(-1);
-    const summary = `${created} created · ${done.length} completed · ${duration(total)} focused this period`;
-    const coverage = `Estimate review · ${review.tracked} of ${done.length} tracked`;
-    const comparison = review.totals ? reviewLine(review.totals) : 'No tracked completions to compare.';
+    const summary = ui('{0} created · {1} completed · {2} focused this period', created, done.length, duration(total));
+    const coverage = ui('Estimate review · {0} of {1} tracked', review.tracked, done.length);
+    const comparison = review.totals ? reviewLine(review.totals) : ui('No tracked completions to compare.');
     const sections = [
-      ['Completed tasks · '+minutes(estimate)+' current estimate',review.rows.map(row => {
+      [ui('Completed tasks · {0} current estimate', minutes(estimate)),review.rows.map(row => {
         const t = row.task;
-        const revised = t.estimatedMinutes !== row.originalMinutes ? ` · Revised to ${minutes(t.estimatedMinutes)}` : '';
+        const revised = t.estimatedMinutes !== row.originalMinutes ? ` · ${ui('Revised to {0}', minutes(t.estimatedMinutes))}` : '';
         return [`${dayKey(t.completedAt)} · ${t.title}${revised}`, reviewLine(row)];
-      }),'No completed tasks.'],
-      ['Focus by task this period',focus.map(g=>[`${duration(g.seconds)} · ${g.title}`]),'No focus time recorded.'],
-      ['Session notes',notes.map(note=>[note]),'No notes recorded.']
+      }),ui('No completed tasks.')],
+      [ui('Focus by task this period'),focus.map(g=>[`${duration(g.seconds)} · ${g.title}`]),ui('No focus time recorded.')],
+      [ui('Session notes'),notes.map(note=>[note]),ui('No notes recorded.')]
     ];
     body.innerHTML = `<h2>${esc(range)}</h2><p>${esc(summary)}</p>
       <section class="estimateReview"><h3>${esc(coverage)}</h3><p>${esc(comparison)}</p></section>`+
       sections.map(([label,lines,empty])=>
-      `<h3>${esc(label)}</h3>`+(lines.length?'<ul>'+lines.map(([line,detail])=>
-        `<li>${esc(line)}${detail ? `<span>${esc(detail)}</span>` : ''}</li>`).join('')+'</ul>':
+      `<h3>${esc(label)}</h3>`+(lines.length?`<ul>`+lines.map(([line,detail])=>
+        `<li>${esc(line)}${detail ? `<span>${esc(detail)}</span>` : ''}</li>`).join('')+`</ul>`:
         `<p>${esc(empty)}</p>`)).join('');
     save.onclick = () => {
       const md = line => line.replace(/\s+/g,' ').replace(/[\\`*_{}\[\]()<>|~&]/g,'\\$&');
@@ -1907,7 +1945,7 @@ function report() {
   update();
 }
 
-function tr(english) { return english; }
+
 
 function openSmartPlan(preselected = []) {
   const eligible = state.deck.tasks.filter(t => !t.completedAt && !t.deletedAt && t.id !== state.deck.activeFocus?.taskID);
@@ -1985,8 +2023,253 @@ function openSmartPlan(preselected = []) {
         }).join('');
       proposal = {day,startMinute,endMinute,rows};
       submit.disabled = !moves.length;
-    } catch (e) { output.textContent = e.message; }
+    } catch (e) { output.textContent = ui(e.message); }
   }
   form.onchange = refresh;
   refresh();
 }
+
+// Command palette. Index labels in both languages, keeping user text out of the translation tables.
+function commandEntries(raw, tasksOnly, tasks) {
+  const normalize = value => value.normalize('NFKC').toLowerCase();
+  const words = normalize(raw).split(/\s+/).filter(Boolean);
+  const entries = [];
+  function matches(text) {
+    if (!words.length) return true;
+    const value = normalize(text);
+    return words.every(word => value.includes(word));
+  }
+  function add(id, symbol, en, zh, keys = '', aliases = '') {
+    if (matches([en, zh, aliases, keys && keys + ' keyboard shortcuts 快捷键'].join(' '))) {
+      entries.push({id, symbol, title: tr(en, zh), keys});
+    }
+  }
+  if (!tasksOnly) {
+    add('new', 'plus', 'Add task', '添加任务', 'N', 'new create 新建 创建');
+    add('search', 'search', 'Search tasks', '全局搜索', '/', 'find 查找');
+    add('choose', 'play', 'Start focus on a task', '选择任务开始专注', '', 'timer 计时');
+    add('planner', 'week', 'Planner', '日程', '', 'schedule calendar 日历 计划');
+    if (typeof openSmartPlan === 'function') {
+      add('smart', 'clock', 'Smart schedule', '智能排期', '', 'auto schedule 智能安排 自动规划 智能计划');
+    }
+    add('inbox', 'inbox', 'Inbox', '收件箱');
+    add('today', 'today', 'Today', '今日任务', '', '今天');
+    add('overdue', 'overdue', 'Overdue', '逾期', '', '过期');
+    add('tomorrow', 'tomorrow', 'Tomorrow', '明天', '', '明日');
+    add('week', 'week', 'Next 7 days', '未来 7 天', '', 'week 一周');
+    add('all', 'all', 'All tasks', '全部任务', '', '所有');
+    add('completed', 'completed', 'Completed', '已完成', '', 'done');
+    add('filters', 'filter', 'Filters and saved views', '筛选与已保存视图');
+    add('budget', 'clock', 'Daily budget', '每日预算', '', '时间预算');
+    add('report', 'bars', 'Reports', '报告', '', 'statistics 报表 统计');
+    add('history', 'timer', 'Focus history', '专注记录', '', '专注历史');
+    add('settings', 'settings', 'Settings', '设置', '', 'preferences import export language 偏好 导入 导出 语言');
+  }
+  for (const task of tasks) {
+    if (task.completedAt || task.deletedAt) continue;
+    const group = task.direction || tr('Uncategorized', '未分类');
+    if (!matches(`start focus 开始专注 ${task.title} ${group}`)) continue;
+    entries.push({id: 'focus', taskID: task.id, title: task.title, symbol: 'play',
+      detail: group + ' · ' + minutes(task.estimatedMinutes)});
+  }
+  return entries;
+}
+
+function commandTimerWarning() {
+  return tr('Finish the current timer before starting a task.', '请先结束当前计时，再开始其他任务。');
+}
+
+function startCommandTask(deck, id) {
+  // Regular focusStart can switch tasks. This entry point may only start from idle.
+  if (deck.activeFocus) throw new Error(commandTimerWarning());
+  const task = deck.tasks.find(item => item.id === id && !item.deletedAt && !item.completedAt);
+  if (!task) throw new Error(tr('This task changed. Reopen commands.', '任务已变更，请重新打开命令面板。'));
+  focusStart(deck, task.id);
+}
+
+function openCommandDestination(id) {
+  switch (id) {
+    case 'new': editor(); break;
+    case 'search': $('#query').focus(); $('#query').select(); break;
+    case 'planner': planner(); break;
+    case 'smart': openSmartPlan(); break;
+    case 'filters': filterEditor(); break;
+    case 'budget': budgetEditor(); break;
+    case 'report': report(); break;
+    case 'history': focusHistory(); break;
+    case 'settings': dataDialog(); break;
+    default: if (Object.hasOwn(labels, id)) navigate(id);
+  }
+}
+
+function showCommands() {
+  if (modal.open) return;
+  drawer(false);
+  const title = tr('Command palette', '命令面板');
+  const form = dialog(title, `
+    <div class="commandSearch">
+      <button id="commandBack" type="button" hidden aria-label="${tr('Back to commands','返回命令列表')}">${icon('arrow')}</button>
+      ${icon('search')}
+      <input id="commandQuery" aria-label="${title}" role="combobox" aria-autocomplete="list" aria-expanded="true"
+        aria-controls="commandResults" aria-describedby="commandHint" autocomplete="off"
+        autocapitalize="off" spellcheck="false" enterkeyhint="go" autofocus>
+    </div>
+    <div id="commandResults" role="listbox" aria-label="${title}"></div>
+    <div id="commandEmpty" role="status" hidden></div>
+    <div id="commandHint">
+      <span><kbd>↑ ↓</kbd> ${tr('Select','选择')}</span>
+      <span><kbd>↵</kbd> ${tr('Run','执行')}</span>
+      <span><kbd>Esc</kbd> ${tr('Close','关闭')}</span>
+      <span id="commandStatus" role="status"></span>
+    </div>`);
+  form.classList.add('commandsForm');
+  const input = $('#commandQuery'), list = $('#commandResults'), empty = $('#commandEmpty');
+  const back = $('#commandBack'), status = $('#commandStatus');
+  const tasks = openTasks();
+  let entries = [], cursor = 0, tasksOnly = false, composingQuery = false;
+  let ignoreCommit = false;
+
+  function select(index) {
+    if (!entries.length) return;
+    list.children[cursor]?.setAttribute('aria-selected', 'false');
+    cursor = (index + entries.length) % entries.length;
+    const row = list.children[cursor];
+    row.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', row.id);
+    row.scrollIntoView({block: 'nearest'});
+    const task = entries[cursor].taskID;
+    const blocked = !!(task && state.deck.activeFocus);
+    status.classList.toggle('blocked', blocked);
+    status.textContent = blocked ? commandTimerWarning() : task ? tr('Start focus', '开始专注') : '';
+  }
+
+  function renderCommands() {
+    entries = commandEntries(input.value, tasksOnly, tasks);
+    input.removeAttribute('aria-activedescendant');
+    status.textContent = '';
+    cursor = 0;
+    list.innerHTML = entries.map((entry, i) => {
+      const action = entry.taskID ? tr('Start focus', '开始专注') + ' · ' : '';
+      const detail = entry.detail || entry.keys;
+      const label = action + entry.title + (detail ? ' · ' + detail : '');
+      const hint = entry.detail ? `<small>${esc(entry.detail)}</small>`
+        : entry.keys ? `<kbd>${esc(entry.keys)}</kbd>` : entry.id === 'choose' ? icon('arrow') : '';
+      return `<button type="button" role="option" tabindex="-1" id="commandRow${i}" data-command-index="${i}"
+        aria-selected="false" aria-label="${esc(label)}" title="${esc(label)}"
+        ${entry.taskID && state.deck.activeFocus ? 'aria-disabled="true"' : ''}>
+        ${icon(entry.symbol)}<span>${esc(entry.title)}</span>${hint}</button>`;
+    }).join('');
+    list.hidden = !entries.length;
+    input.setAttribute('aria-expanded', String(!!entries.length));
+    empty.hidden = !!entries.length;
+    empty.textContent = entries.length ? '' : tasksOnly && !tasks.length
+      ? tr('No open tasks. Go back to add one.', '没有待办任务，请返回命令列表添加。')
+      : tr('No matches. Try a shorter query.', '没有匹配项，试试更短的关键词。');
+    list.scrollTop = 0;
+    select(0);
+  }
+
+  function mode(choosing) {
+    tasksOnly = choosing;
+    back.hidden = !choosing;
+    input.value = '';
+    input.placeholder = choosing ? tr('Search tasks or directions', '按任务或方向搜索')
+      : tr('Find commands, shortcuts or tasks', '搜索命令、快捷键或任务');
+    input.setAttribute('aria-label', input.placeholder);
+    renderCommands();
+    input.focus();
+  }
+
+  async function execute(index) {
+    const entry = entries[index];
+    if (!entry || composingQuery || ignoreCommit || form.inert || !form.isConnected || !modal.open) return;
+    if (entry.id === 'choose') return mode(true);
+    if (entry.taskID) {
+      if (state.deck.activeFocus) {
+        select(index);
+        input.focus();
+        return;
+      }
+      form.inert = true;
+      try {
+        const savedTask = await change(deck => startCommandTask(deck, entry.taskID));
+        if (savedTask && form.isConnected) modal.close();
+      } finally {
+        form.inert = false;
+        if (modal.open && form.isConnected) input.focus();
+      }
+      return;
+    }
+    modal.close();
+    if (pendingRefresh) refreshWorkspace();
+    openCommandDestination(entry.id);
+  }
+
+  input.addEventListener('compositionstart', () => { composingQuery = true; });
+  input.addEventListener('compositionend', () => {
+    composingQuery = false;
+    // Some input methods send Enter immediately after committing the selected candidate.
+    ignoreCommit = true;
+    setTimeout(() => { ignoreCommit = false; }, 0);
+    renderCommands();
+  });
+  input.oninput = event => { if (!composingQuery && !event.isComposing) renderCommands(); };
+  input.onkeydown = event => {
+    if (composingQuery || event.isComposing || event.keyCode === 229 || ignoreCommit) {
+      if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      select(cursor + (event.key === 'ArrowDown' ? 1 : -1));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) execute(cursor);
+    } else if (event.key === 'Escape' && !form.inert) {
+      event.preventDefault();
+      modal.close();
+    }
+  };
+  modal.oncancel = event => { if (composingQuery || ignoreCommit || form.inert) event.preventDefault(); };
+  form.onsubmit = event => { event.preventDefault(); execute(cursor); };
+  back.onclick = () => mode(false);
+  list.onmousedown = event => { if (event.button === 0) event.preventDefault(); };
+  list.onclick = event => {
+    const row = event.target.closest('[data-command-index]');
+    if (row) execute(Number(row.dataset.commandIndex));
+  };
+  mode(false);
+}
+
+function installCommands() {
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.id = 'commandsButton';
+  trigger.className = 'small';
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  trigger.setAttribute('aria-keyshortcuts', 'Meta+K Control+K');
+  const key = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
+  function translate() {
+    const label = tr('Command palette', '命令面板');
+    trigger.title = label + ' · ' + key;
+    trigger.setAttribute('aria-label', label);
+    trigger.innerHTML = `<span aria-hidden="true" class="commandGlyph">⌘</span>
+      <span class="commandLabel">${tr('Commands', '命令')}</span><kbd>${key}</kbd>`;
+  }
+  translate();
+  $('header .search').before(trigger);
+  trigger.onclick = showCommands;
+  new MutationObserver(translate).observe(document.documentElement, {attributeFilter:['lang']});
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) || event.key?.toLowerCase() !== 'k') return;
+    if (modal.open && !$('#commandQuery')) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (modal.open) $('#commandQuery').focus();
+    else showCommands();
+  });
+}
+
+installCommands();

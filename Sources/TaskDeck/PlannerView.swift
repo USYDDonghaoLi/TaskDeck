@@ -489,7 +489,7 @@ struct SmartScheduleButton: View {
     }
 }
 
-private struct SmartScheduleView: View {
+struct SmartScheduleView: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var language: LanguageStore
