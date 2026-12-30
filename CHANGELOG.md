@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.10.2 (Build 43) - Check full time spans and busy calendars before moving tasks
+
+Deadline checks use the last occupied second, including for a single block. An exact midnight finish belongs to the previous day. Batch and budget moves check loaded calendar availability. Without calendar data, only TaskDeck tasks are checked.
+
 ## 3.10.1 (Build 42) - Review individual additions and restore local goals
 
 Review file-only items before merging. Select focus history explicitly after checking its duration. A partial selection updates only the local workspace and never replaces the source file. A browser recovery point keeps valid daily and weekly goals. Check the reset notice before importing a different workspace.

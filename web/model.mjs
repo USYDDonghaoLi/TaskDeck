@@ -190,10 +190,24 @@ export function displayMinutes(task, day) {
   return task.plannedBlocks?.reduce((n,p) => n + (dayKey(p.startAt) === day ? p.minutes : 0), 0) || task.estimatedMinutes;
 }
 
+// Half-open intervals let a booking end exactly at midnight on the previous workday.
+export function lastOccupiedDay(start, minutes) {
+  return dayKey(new Date(+date(start) + minutes * 60000 - 1000));
+}
+
 export function deadlineReference(task) {
-  const last = task.plannedBlocks?.at(-1);
-  return last ? dayKey(new Date(Date.parse(last.startAt) + last.minutes * 60000 - 1000))
-    : task.dueAt && dayKey(task.dueAt);
+  const last = scheduleParts(task).at(-1);
+  return last ? lastOccupiedDay(last.startAt, last.minutes) : null;
+}
+
+// Preserve the historical completion-week comparison for tasks without a deadline.
+function reviewPlanDay(task) {
+  return task.plannedBlocks?.length ? deadlineReference(task) : task.dueAt && dayKey(task.dueAt);
+}
+
+function calendarOverlap(busy, start, minutes) {
+  const from = +date(start), to = from + minutes * 60000;
+  return busy.some(span => Date.parse(span.startAt) < to && from < Date.parse(span.endAt));
 }
 
 function readSchedule(input, previous, dueAt, estimate) {
@@ -596,14 +610,15 @@ export function movePlan(deck, original, start, approvedConflicts = []) {
 }
 
 // Simulate the entire selection so later moves see earlier reservations.
-export function previewBudgetMoves(deck, ids, target) {
+export function previewBudgetMoves(deck, ids, target, busy = []) {
   const copy = structuredClone(deck);
   const proposals = [];
   for (const id of ids) {
     const task = structuredClone(findTask(copy, id));
     const conflicts = structuredClone(plannerConflicts(copy, task, target));
     movePlan(copy, task, target, conflicts);
-    proposals.push({task, conflicts});
+    const late = !!task.deadlineDay && lastOccupiedDay(target, task.estimatedMinutes) > task.deadlineDay;
+    proposals.push({task, conflicts, late, calendarOverlap:calendarOverlap(busy, target, task.estimatedMinutes)});
   }
   return proposals;
 }
@@ -1427,7 +1442,7 @@ function batchState(deck) {
   return JSON.stringify([deck.tasks, deck.activeFocus, Intl.DateTimeFormat().resolvedOptions().timeZone]);
 }
 
-export function previewBatchEdit(deck, selection, field, value) {
+export function previewBatchEdit(deck, selection, field, value, busy = []) {
   const stale = 'Check your selection and reopen Batch edit.';
   check(Array.isArray(selection) && selection.length && new Set(selection).size === selection.length, stale);
   check(['dueAt','direction','priority'].includes(field) && typeof value === 'string', stale);
@@ -1453,15 +1468,16 @@ export function previewBatchEdit(deck, selection, field, value) {
   if (field === 'dueAt') for (const edit of edits) {
     const {task} = edit;
     edit.overlap = plannerConflicts(projected, task, task.dueAt).length > 0;
-    edit.late = !!task.deadlineDay && dayKey(task.dueAt) > task.deadlineDay;
+    edit.late = !!task.deadlineDay && deadlineReference(task) > task.deadlineDay;
+    edit.calendarOverlap = calendarOverlap(busy, task.dueAt, task.estimatedMinutes);
   }
   return {original:batchState(deck), selection:[...selection], field, value, edits};
 }
 
-export function applyBatchEdit(deck, preview) {
+export function applyBatchEdit(deck, preview, busy = []) {
   const stale = 'Check your selection and reopen Batch edit.';
   check(preview?.original === batchState(deck), stale);
-  const verified = previewBatchEdit(deck, preview.selection, preview.field, preview.value);
+  const verified = previewBatchEdit(deck, preview.selection, preview.field, preview.value, busy);
   check(JSON.stringify(verified.edits) === JSON.stringify(preview.edits), stale);
   const replacements = new Map(verified.edits.map(edit => [edit.task.id, edit.task]));
   deck.tasks = deck.tasks.map(task => replacements.get(task.id) ?? task);
@@ -1895,7 +1911,7 @@ export function weeklyReview(deck, current, now = new Date()) {
     const review = estimateReview(done, deck.focusSessions);
     let dated = 0, late = 0;
     for (const task of done) {
-      const target = task.deadlineDay || deadlineReference(task);
+      const target = task.deadlineDay || reviewPlanDay(task);
       if (!target) continue;
       dated++;
       if (dayKey(task.completedAt) > target) late++;

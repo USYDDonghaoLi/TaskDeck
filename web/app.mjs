@@ -8,7 +8,7 @@ import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, t
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
-  visibleStart, displayMinutes, deadlineReference,
+  visibleStart, displayMinutes, deadlineReference, lastOccupiedDay,
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
@@ -1274,8 +1274,13 @@ function editor(t) {
     }
     fields.recurrenceInterval.closest('label').hidden = !unit;
     if (unit) form.querySelector('[data-interval-label]').textContent = ui('Interval ({0})', unit);
+    const day = fields.day.value, clock = fields.time.value, estimate = fields.estimatedMinutes.valueAsNumber;
+    const unchanged = t && initial && day === dayKey(initial) && clock === localTime(initial);
+    const start = unchanged ? t.dueAt : plannerInstant(day,clock);
+    const reference = unchanged && estimate === t.estimatedMinutes ? deadlineReference(t)
+      : start && fields.estimatedMinutes.validity.valid ? lastOccupiedDay(start,estimate) : null;
     form.querySelector('[data-deadline-warning]').textContent = t?.completedAt ? ''
-      : deadlineWarning(fields.deadlineDay.value, fields.day.value);
+      : deadlineWarning(fields.deadlineDay.value, reference);
   }
   function schedule(date) {
     fields.day.value = date ? dayKey(date) : '';
@@ -1284,7 +1289,8 @@ function editor(t) {
   }
   schedule(initial);
   fields.day.addEventListener('input', syncSchedule);
-  fields.time.addEventListener('input', syncReminder);
+  fields.time.addEventListener('input', syncSchedule);
+  fields.estimatedMinutes.addEventListener('input', syncSchedule);
   fields.reminderMode.addEventListener('change', syncReminder);
   fields.reminderAt.addEventListener('input', syncReminder);
   fields.deadlineDay.addEventListener('input', syncSchedule);
@@ -1351,14 +1357,14 @@ function budgetEditor() {
     const selected = new Set(new FormData(form).getAll('move'));
     const moved = open.reduce((total, t) => total + (selected.has(t.id) ? t.estimatedMinutes : 0), 0);
     const remaining = limit - planned + moved;
-    const tomorrow = dayKey(target);
-    const late = open.filter(t => selected.has(t.id) && t.deadlineDay && t.deadlineDay < tomorrow);
-    const warnings = late.length ? [ui('Planned after deadline') + ' · ' + late.map(t => t.title).join(', ')] : [];
+    const warnings = [];
     const save = form.querySelector('[type=submit]');
     save.disabled = false;
     try {
-      proposal = previewBudgetMoves(state.deck, selected, target);
-      for (const {task, conflicts} of proposal) {
+      proposal = previewBudgetMoves(state.deck, selected, target, calendarIntervals);
+      for (const {task, conflicts, late, calendarOverlap} of proposal) {
+        if (late) warnings.push(ui('Planned after deadline') + ' · ' + task.title);
+        if (calendarOverlap) warnings.push(tr('Overlaps calendar busy time','与日历忙时重叠') + ' · ' + task.title);
         if (conflicts.length) warnings.push(ui('{0} conflicts with {1}', task.title, conflicts.map(t => t.title).join(', ')));
       }
     } catch (e) {
@@ -1889,7 +1895,7 @@ function placementEditor(context, task, dropped) {
     }
     const conflicts = plannerConflicts(state.deck, task, start);
     const busy = calendarBusy(calendarIntervals,{start:Date.parse(start),end:Date.parse(start)+task.estimatedMinutes*60000}).length;
-    const warning = deadlineWarning(task.deadlineDay, dayKey(start));
+    const warning = deadlineWarning(task.deadlineDay, lastOccupiedDay(start, task.estimatedMinutes));
     preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
       ${busy ? `<p class="deadline late">${tr('Overlaps calendar busy time','与日历忙时重叠')}</p>` : ''}
       ${repeatedDay(start) ? `<p>${ui('New times use the first occurrence of a repeated hour.')}</p>` : ''}
@@ -2355,7 +2361,7 @@ function openSmartPlan(preselected = []) {
         }).join('') + rows.map(({task,start,fullyTracked}) => {
           const parts = scheduleParts(changed.get(task.id) ?? task);
           const last = parts.at(-1);
-          const late = last && task.deadlineDay && dayKey(new Date(Date.parse(last.startAt)+last.minutes*60000-1000)) > task.deadlineDay;
+          const late = last && task.deadlineDay && lastOccupiedDay(last.startAt,last.minutes) > task.deadlineDay;
           const result = fullyTracked ? tr('Estimate reached · unchanged','已达估时 · 保留原计划')
             : !start ? tr('No room · unchanged','没有空档 · 保留原计划')
             : (!changed.has(task.id) ? tr('Unchanged','无需调整')+'<br>' : '') + parts.map(p => {
@@ -2653,7 +2659,7 @@ function openBatchEditor() {
     `, tr('Preview changes','预览修改'), async data => {
       if (pendingRefresh) { error(draftWarning); return false; }
       if (preview) {
-        const ok = await change(deck=>applyBatchEdit(deck,preview));
+        const ok = await change(deck=>applyBatchEdit(deck,preview,calendarIntervals));
         if (ok) {
           scheduleUndo = null;
           toast(tr('Changes saved.', '修改已保存。'));
@@ -2662,12 +2668,16 @@ function openBatchEditor() {
       }
       try {
         const field = data.get('field');
-        const result = previewBatchEdit(state.deck,data.getAll('ids'),field,data.get(field));
-        $('#batchPreview').innerHTML = result.edits.map(({task,before,overlap,late})=>`
+        const result = previewBatchEdit(state.deck,data.getAll('ids'),field,data.get(field),calendarIntervals);
+        const scope = field !== 'dueAt' ? '' : '<p>' + (calendarIntervals.length
+          ? tr('Checked tasks and imported busy times.', '已检查 TaskDeck 任务和导入的忙时。')
+          : tr('Checked TaskDeck tasks only.', '仅检查了 TaskDeck 任务。')) + '</p>';
+        $('#batchPreview').innerHTML = scope + result.edits.map(({task,before,overlap,late,calendarOverlap})=>`
           <div>
             <strong>${esc(task.title)}</strong>
             <span>${esc(display(before))} → ${esc(display(task[field]))}</span>
             ${overlap ? `<span class="isLate">${tr('Overlapping plans','计划重叠')}</span>` : ''}
+            ${calendarOverlap ? `<span class="isLate">${tr('Overlaps calendar busy time','与日历忙时重叠')}</span>` : ''}
             ${late ? `<span class="isLate">${ui('Planned after deadline')}</span>` : ''}
           </div>`).join('');
         preview = result;

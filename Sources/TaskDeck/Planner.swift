@@ -642,7 +642,7 @@ struct WeeklyReview: Sendable {
                     row.originalSeconds += item.originalEstimatedMinutes * 60
                     row.actualSeconds += seconds
                 }
-                if let target = item.deadlineDay ?? item.deadlineReference.map({ DayStamp.string($0, calendar: local) }) {
+                if let target = item.deadlineDay ?? item.reviewPlanReference.map({ DayStamp.string($0, calendar: local) }) {
                     row.dated += 1
                     if DayStamp.string(completed, calendar: local) > target { row.late += 1 }
                 }

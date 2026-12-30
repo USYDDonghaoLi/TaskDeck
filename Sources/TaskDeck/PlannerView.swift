@@ -112,7 +112,7 @@ private struct PlannerPreview {
 // No calendar is read before the person opens the picker, grants access and
 // selects a source. Keep only its ID and a short-lived cache of busy intervals.
 @MainActor
-private final class CalendarAvailability: ObservableObject {
+final class CalendarAvailability: ObservableObject {
     static let shared = CalendarAvailability()
     @Published private(set) var selected = Set<String>()
     @Published private(set) var requesting = false
@@ -569,8 +569,8 @@ struct PlannerView: View {
                             Text(language.text("请选择其他时间。", "Choose a different time.")).foregroundStyle(DeckTheme.muted)
                         }
                         if let deadline = task.deadlineDay {
-                            if deadline < DayStamp.string(start, calendar: calendar) {
-                                notice(language.text("晚于截止日期 \(deadline)。", "Starts after deadline \(deadline)."))
+                            if task.runsPastDeadline(startingAt: start, calendar: calendar) {
+                                notice(language.text("晚于截止日期 \(deadline)。", "Extends beyond deadline \(deadline)."))
                             } else {
                                 Text(language.text("截止日期 \(deadline)", "Deadline \(deadline)"))
                             }
@@ -1317,7 +1317,7 @@ struct SmartScheduleView: View {
                     .foregroundStyle(DeckTheme.muted)
             }
             if let deadline = task.deadlineDay {
-                let last = proposed.scheduleParts.last?.end.addingTimeInterval(-1)
+                let last = proposed.deadlineReference
                 let late = last.map { DayStamp.string($0, calendar: calendar) > deadline } ?? false
                 Text((late ? language.text("晚于截止日 ", "After deadline ") : language.text("截止 ", "Due ")) + deadline)
                     .foregroundStyle(late ? DeckTheme.warning : DeckTheme.muted)

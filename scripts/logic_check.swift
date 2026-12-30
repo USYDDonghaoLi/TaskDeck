@@ -15,6 +15,7 @@ struct LogicCheck {
         try checkLocalWidgetSnapshot()
         try checkRepeatSchedules()
         try checkDeadlinesAndSkipping()
+        try checkOvernightWarnings()
         try checkCustomReminders()
         try checkReminderMigration()
         try checkScheduleMigration()
@@ -553,6 +554,37 @@ struct LogicCheck {
         precondition(first.moveBlock(moved, to: Date(timeIntervalSince1970: .infinity)) == nil)
         let persisted = try TaskDatabase(url: url).loadTasks()
         precondition(persisted.first { $0.id == task.id } == moved)
+    }
+
+    private static func checkOvernightWarnings() throws {
+        for zone in ["Asia/Shanghai", "America/Los_Angeles", "Australia/Lord_Howe", "Pacific/Apia"] {
+            let calendar = DayStamp.gregorian(TimeZone(identifier: zone)!)
+            let target = calendar.startOfDay(for: DayStamp.date("2027-03-13", calendar: calendar)!)
+            let midnight = calendar.date(byAdding: .day, value: 1, to: target)!
+            let source = calendar.date(byAdding: .day, value: -1, to: target)!
+            let exact = TaskItem(direction: "", title: "Exact", estimatedMinutes: 60,
+                                 dueAt: source.addingTimeInterval(23 * 3600), deadlineDay: "2027-03-13")
+            let late = TaskItem(direction: "", title: "Overnight", estimatedMinutes: 60,
+                                dueAt: source.addingTimeInterval(23.5 * 3600), deadlineDay: "2027-03-13")
+            let state = TaskDatabase.ScheduleState(tasks: [exact, late], sessions: [], active: nil, workspace: nil)
+            let edit = try BatchEdit(state: state, ids: [exact.id, late.id], action: .reschedule(target), calendar: calendar)
+            precondition(edit.afterDeadline == [late.id])
+            precondition(edit.changed.first?.deadlineReference == midnight.addingTimeInterval(-1))
+            precondition(edit.changed.last?.deadlineReference == midnight.addingTimeInterval(1799))
+            precondition(edit.changed.last?.reviewPlanReference == midnight.addingTimeInterval(-1800))
+            precondition(edit.calendarBounds == DateInterval(start: midnight.addingTimeInterval(-3600),
+                                                               end: midnight.addingTimeInterval(1800)))
+            precondition(edit.calendarOverlaps(in: [DateInterval(start: midnight, duration: 120)]) == [late.id])
+            precondition(edit.calendarOverlaps(in: [DateInterval(start: midnight.addingTimeInterval(1800), duration: 120)]).isEmpty)
+            let rename = try BatchEdit(state: state, ids: [late.id], action: .direction("Work"), calendar: calendar)
+            precondition(rename.calendarBounds == nil && rename.calendarOverlaps(in: [edit.calendarBounds!]).isEmpty)
+        }
+        let pacific = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        // March 14 has 23 local hours. A full 24 hours no longer fits that day.
+        let start = pacific.startOfDay(for: DayStamp.date("2027-03-14", calendar: pacific)!)
+        let task = TaskItem(direction: "", title: "Spring", estimatedMinutes: 1440, dueAt: start, deadlineDay: "2027-03-14")
+        precondition(task.runsPastDeadline(startingAt: start, calendar: pacific))
+        precondition(DayStamp.string(task.deadlineReference!, calendar: pacific) == "2027-03-15")
     }
 
     private static func checkCalendarExchange() {

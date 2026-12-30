@@ -203,7 +203,16 @@ private struct BatchEditor: View {
     @State private var direction = ""
     @State private var priority = TaskPriority.important
     @State private var preview: BatchEdit?
+    @State private var previewBusy: [DateInterval]?
     @State private var issue = ""
+
+    private func calendarCheck(_ edit: BatchEdit) throws -> [DateInterval]? {
+        guard let bounds = edit.calendarBounds, !CalendarAvailability.shared.selected.isEmpty else { return nil }
+        guard let busy = CalendarAvailability.shared.intervals(in: bounds, fresh: true) else {
+            throw SmartScheduleError.unavailable
+        }
+        return busy
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -225,10 +234,14 @@ private struct BatchEditor: View {
                     Button(language.text("返回", "Back")) { self.preview = nil; issue = "" }
                     Button(language.format("确认修改 %d 项", "Apply to %d tasks", preview.changed.count)) {
                         do {
+                            guard try calendarCheck(preview) == previewBusy else {
+                                issue = language.text("日历忙时已变化，请返回重新预览。", "Calendar changed. Go back and preview again.")
+                                return
+                            }
                             try store.applyBatch(preview)
                             notifications.reconcileTaskReminders()
                             dismiss()
-                        } catch { issue = language.text("任务已更改或保存失败，请重新打开批量编辑。", "Tasks changed or save failed. Reopen Batch edit.") }
+                        } catch { issue = language.text("无法确认日历或任务已更改，未保存。请重新检查。", "Calendar unavailable, task changed or save failed. Review again.") }
                     }
                     .disabled(!issue.isEmpty)
                 } else {
@@ -309,14 +322,24 @@ private struct BatchEditor: View {
 
     private func confirmation(_ edit: BatchEdit) -> some View {
         let originals = Dictionary(uniqueKeysWithValues: edit.original.tasks.map { ($0.id, $0) })
+        let calendarConflicts = edit.calendarOverlaps(in: previewBusy ?? [])
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 9) {
+                if edit.calendarBounds != nil {
+                    Text(previewBusy == nil
+                        ? language.text("仅检查了 TaskDeck 任务。", "Checked TaskDeck tasks only.")
+                        : language.text("已检查 TaskDeck 任务和所选日历忙时。", "Checked tasks and selected calendars."))
+                        .foregroundStyle(DeckTheme.muted)
+                }
                 ForEach(edit.changed) { updated in
                     Text(updated.title).fontWeight(.medium)
                     Text((originals[updated.id].map(value) ?? "") + " → " + value(updated))
                         .foregroundStyle(DeckTheme.muted)
                     if edit.overlaps.contains(updated.id) {
                         Text(language.text("计划重叠", "Overlapping plans")).foregroundStyle(DeckTheme.warning)
+                    }
+                    if calendarConflicts.contains(updated.id) {
+                        Text(language.text("与日历忙时重叠", "Overlaps calendar busy time")).foregroundStyle(DeckTheme.warning)
                     }
                     if edit.afterDeadline.contains(updated.id) {
                         Text(language.text("计划晚于截止日期", "Planned after deadline")).foregroundStyle(DeckTheme.warning)
@@ -333,6 +356,11 @@ private struct BatchEditor: View {
         do {
             let edit = try BatchEdit(state: snapshot, ids: selected, action: action)
             guard !edit.changed.isEmpty else { issue = language.text("没有需要修改的任务。", "No changes to apply."); return }
+            do { previewBusy = try calendarCheck(edit) }
+            catch {
+                issue = language.text("无法读取所选日历，请检查权限或取消选择后重试。", "Cannot read selected calendars. Check access or deselect them and retry.")
+                return
+            }
             preview = edit
             issue = ""
         } catch {
@@ -471,6 +499,7 @@ private struct TodayPulse: View {
         let task: TaskItem
         let start: Date
         let conflicts: [TaskItem]
+        let busy: [DateInterval]
         let late: Bool
     }
     @State private var proposal: BudgetMove?
@@ -541,6 +570,7 @@ private struct TodayPulse: View {
             let names = item.conflicts.map(\.title).joined(separator: ", ")
             Text([item.task.title + " · " + item.start.formatted(date: .abbreviated, time: .shortened),
                   names.isEmpty ? "" : language.text("时间冲突 · ", "Conflicts · ") + names,
+                  item.busy.isEmpty ? "" : language.text("与日历忙时重叠", "Overlaps calendar busy time"),
                   item.late ? language.text("计划晚于截止日", "Planned after deadline") : ""]
                 .filter { !$0.isEmpty }.joined(separator: "\n"))
         }
@@ -548,16 +578,23 @@ private struct TodayPulse: View {
                isPresented: $moveFailed) { Button("OK") {} }
     }
 
+    private func calendarCheck(_ task: TaskItem, startingAt start: Date) -> [DateInterval]? {
+        let end = ScheduledPart(startAt: start, minutes: task.estimatedMinutes).end
+        return CalendarAvailability.shared.intervals(in: DateInterval(start: start, end: end), fresh: true)
+    }
+
     private func propose(_ task: TaskItem) {
         let start = TaskSchedule.tomorrowMorning()
-        let late = task.deadlineDay.map { $0 < DayStamp.string(start, calendar: .current) } ?? false
+        let late = task.runsPastDeadline(startingAt: start, calendar: .current)
+        guard let busy = calendarCheck(task, startingAt: start) else { moveFailed = true; return }
         let conflicts = Planner.conflicts(for: task, at: start, tasks: store.tasks)
-        let item = BudgetMove(task: task, start: start, conflicts: conflicts, late: late)
-        if conflicts.isEmpty && !late { apply(item) } else { proposal = item }
+        let item = BudgetMove(task: task, start: start, conflicts: conflicts, busy: busy, late: late)
+        if conflicts.isEmpty && busy.isEmpty && !late { apply(item) } else { proposal = item }
     }
 
     private func apply(_ item: BudgetMove) {
-        guard let moved = store.moveBlock(item.task, to: item.start, accepting: item.conflicts) else {
+        guard calendarCheck(item.task, startingAt: item.start) == item.busy,
+              let moved = store.moveBlock(item.task, to: item.start, accepting: item.conflicts) else {
             moveFailed = true
             return
         }

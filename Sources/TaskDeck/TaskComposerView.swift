@@ -326,6 +326,14 @@ struct TaskComposerView: View {
         )
     }
 
+    private var draftDeadlineReference: Date? {
+        guard hasDueDate else { return nil }
+        if let task = editingTask, task.dueAt == dueAt, task.estimatedMinutes == estimatedMinutes {
+            return task.deadlineReference
+        }
+        return ScheduledPart(startAt: dueAt, minutes: estimatedMinutes).lastOccupiedSecond
+    }
+
     private var schedulingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             FieldLabel(text: language.text("日程与提醒", "Schedule and reminders"))
@@ -367,7 +375,7 @@ struct TaskComposerView: View {
                           systemImage: "exclamationmark.triangle")
                         .foregroundStyle(DeckTheme.warning)
                 } else if let warning = DeadlineWarning.check(
-                    day, planned: hasDueDate ? dueAt : nil, completed: editingTask?.isCompleted == true
+                    day, planned: draftDeadlineReference, completed: editingTask?.isCompleted == true
                 ) {
                     Label(warning.title(in: language.current), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(DeckTheme.warning)

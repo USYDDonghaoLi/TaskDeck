@@ -288,6 +288,7 @@ struct ScheduledPart: Codable, Equatable, Sendable, Hashable {
     let startAt: Date
     let minutes: Int
     var end: Date { startAt.addingTimeInterval(Double(minutes) * 60) }
+    var lastOccupiedSecond: Date { end.addingTimeInterval(-1) }
 
     init(startAt: Date, minutes: Int) {
         self.startAt = startAt
@@ -433,7 +434,17 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     var lastPlanStart: Date? { plannedBlocks.last?.startAt ?? dueAt }
-    var deadlineReference: Date? { plannedBlocks.last?.end.addingTimeInterval(-1) ?? dueAt }
+    // Occupancy is half-open. An end exactly at midnight still fits the previous day.
+    var deadlineReference: Date? { scheduleParts.last?.lastOccupiedSecond }
+
+    // Reporting on completed work retains the preexisting plan-day convention.
+    var reviewPlanReference: Date? { plannedBlocks.isEmpty ? dueAt : deadlineReference }
+
+    func runsPastDeadline(startingAt start: Date, calendar: Calendar) -> Bool {
+        guard let deadlineDay else { return false }
+        let last = ScheduledPart(startAt: start, minutes: estimatedMinutes).lastOccupiedSecond
+        return DayStamp.string(last, calendar: calendar) > deadlineDay
+    }
 
     // Labels prefer the first block on the displayed day, then the next booking.
     // Only tasks with no remaining bookings display their final past start.

@@ -204,6 +204,16 @@ struct BatchEdit {
     let overlaps: Set<UUID>
     let afterDeadline: Set<UUID>
     let zone: String
+    let calendarBounds: DateInterval?
+
+    func calendarOverlaps(in busy: [DateInterval]) -> Set<UUID> {
+        guard calendarBounds != nil, !busy.isEmpty else { return [] }
+        return Set(changed.compactMap { item in
+            guard let part = item.scheduleParts.first,
+                  busy.contains(where: { $0.start < part.end && part.startAt < $0.end }) else { return nil }
+            return item.id
+        })
+    }
 
     private static func reschedule(_ item: inout TaskItem, to day: Date, calendar: Calendar) throws {
         guard item.dueAt.map({ !calendar.isDate($0, inSameDayAs: day) }) ?? true else { return }
@@ -245,12 +255,17 @@ struct BatchEdit {
         guard selected == ids.count else { throw SmartScheduleError.stale }
         var conflicts = Set<UUID>(), late = Set<UUID>()
         if case .reschedule = action {
+            // Only single-block moves are allowed, and all move to the selected day.
+            let parts = edits.compactMap { $0.scheduleParts.first }
+            if let start = parts.map(\.startAt).min(), let end = parts.map(\.end).max() {
+                calendarBounds = DateInterval(start: start, end: end)
+            } else { calendarBounds = nil }
             for item in edits {
                 guard let start = item.dueAt else { continue }
                 if !Planner.conflicts(for: item, at: start, tasks: updated).isEmpty { conflicts.insert(item.id) }
-                if let day = item.deadlineDay, DayStamp.string(start, calendar: local) > day { late.insert(item.id) }
+                if item.runsPastDeadline(startingAt: start, calendar: local) { late.insert(item.id) }
             }
-        }
+        } else { calendarBounds = nil }
         original = state
         changed = edits
         overlaps = conflicts

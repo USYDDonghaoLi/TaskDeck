@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.10.1 (Build 42) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.10.2 (Build 43) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.10.2 · Check full time spans and busy calendars before moving tasks
+
+Deadline checks use the last occupied second, including for a single block. An exact midnight finish belongs to the previous day. Batch and budget moves check loaded calendar availability. Without calendar data, only TaskDeck tasks are checked.
 
 ### 3.10.1 · Review individual additions and restore local goals
 
