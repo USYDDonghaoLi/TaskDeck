@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+排期对照和撤销检查仅使用本地任务、计时记录和已载入的日历忙时。
+
 重复时段在本机按需推算，只有实际生成的任务进入备份。
 
 切换任务时最多在本机保留 24 个中断段的任务标识、起点、时长与剩余秒数。备份仅带当前计时目标，不含中断列表。
@@ -85,6 +87,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Preview and undo checks use local tasks, focus records and loaded busy intervals.
 
 Projected repeats are computed locally. Only real tasks appear in exports.
 

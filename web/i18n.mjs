@@ -511,6 +511,7 @@ const zh = {
   "Stop the running or paused timer before importing or restoring a workspace.": "请先结束当前正在运行或暂停的计时，再导入或恢复工作区。",
   "Choose valid work hours in 15-minute steps.": "请以 15 分钟为单位设置工作时段。",
   "The selection has changed. Review the tasks again.": "选择已变更，请重新核对任务。",
+  "The schedule, timer or calendar changed, or a booking started.": "排期、计时或日历已变化，或时段已开始。",
   "Availability changed. Preview the plan again.": "可用时段已变更，请重新预览。",
   "No tasks can be moved.": "没有可移动的任务。",
   "No plan to undo.": "没有可撤销的排期。",

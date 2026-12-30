@@ -24,6 +24,7 @@ struct LogicCheck {
         checkPlannerBlocks()
         try checkPlannerMoves()
         checkSmartScheduleSlots()
+        try checkDeadlineRescue()
         checkProjectedRepeats()
         try checkSplitSchedule()
         checkCalendarExchange()
@@ -678,6 +679,79 @@ struct LogicCheck {
         let retried = SmartSchedule.preview(tasks: [urgent, small], ids: [urgent.id, small.id], day: day,
                                             startMinute: 540, endMinute: 630, now: day, calendar: calendar)
         precondition(retried.map(\.start) == [at(570), at(540)])
+    }
+
+    @MainActor
+    private static func checkDeadlineRescue() throws {
+        let calendar = DayStamp.gregorian(.gmt)
+        let day = ISO8601DateFormatter().date(from: "2027-03-01T00:00:00Z")!
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        let now = at(480)
+        var options = ScheduleOptions(days: 2, protectDeadlines: true)
+        func plan(_ tasks: [TaskItem], _ settings: ScheduleOptions, end: Int = 600) -> [SmartPlacement] {
+            SmartSchedule.preview(tasks: tasks, ids: Set(tasks.map(\.id)), day: day,
+                                  startMinute: 540, endMinute: end, now: now, calendar: calendar, options: settings)
+        }
+        var urgent = TaskItem(direction: "", title: "Urgent", estimatedMinutes: 60, priority: .urgent)
+        var due = TaskItem(direction: "", title: "Deadline", estimatedMinutes: 60, deadlineDay: "2027-03-01")
+        let legacy = plan([urgent, due], ScheduleOptions(days: 2))
+        precondition(legacy.first?.id == urgent.id && legacy.last?.start == at(1980))
+        let rescue = plan([urgent, due], options)
+        precondition(rescue.first?.id == due.id && rescue.first?.start == at(540) && rescue.last?.start == at(1980))
+        urgent.dueAt = at(540)
+        due.dueAt = at(1980)
+        let swap = plan([urgent, due], options)
+        precondition(swap.filter(\.moves).count == 2 && swap.first?.id == due.id && swap.first?.start == at(540))
+        let stable = TaskItem(direction: "", title: "Keep", estimatedMinutes: 15, dueAt: at(585))
+        precondition(plan([stable], options).first?.moves == false)
+        let tooBig = TaskItem(direction: "", title: "Cannot fit", estimatedMinutes: 90, dueAt: at(540))
+        let constrained = plan([tooBig, due], ScheduleOptions(protectDeadlines: true))
+        precondition(constrained.allSatisfy { !$0.moves }, "A failed swap must leave every original booking intact")
+        let split = TaskItem(direction: "", title: "Started", estimatedMinutes: 60, dueAt: at(470),
+                             plannedBlocks: [ScheduledPart(startAt: at(470), minutes: 30),
+                                             ScheduledPart(startAt: at(540), minutes: 30)])
+        let inbox = TaskItem(direction: "", title: "Waiting", estimatedMinutes: 30)
+        let active = plan([split, inbox], options)
+        precondition(active.first { $0.id == split.id }?.held == true && active.first { $0.id == inbox.id }?.start == at(570))
+        let locked = TaskItem(direction: "", title: "Fixed", estimatedMinutes: 30, dueAt: at(540), scheduleLocked: true)
+        let meeting = TaskItem(direction: "", title: "Meeting", estimatedMinutes: 15, dueAt: at(600))
+        let timer = TaskItem(direction: "", title: "Timer", estimatedMinutes: 30, dueAt: at(600))
+        options.busy = [DateInterval(start: at(585), end: at(600))]
+        let affected = SmartSchedule.affected(tasks: [urgent, due, stable, split, locked, meeting, timer, inbox],
+                                             activeID: timer.id, day: day, now: now, calendar: calendar, options: options)
+        precondition(affected == [urgent.id, due.id, stable.id, meeting.id])
+        let daily = TaskItem(direction: "", title: "Daily", estimatedMinutes: 30, dueAt: at(540), recurrence: .daily)
+        options.reserveRepeats = false
+        options.busy = [DateInterval(start: at(570), end: at(600))]
+        let repeats = plan([daily, inbox], options)
+        precondition(repeats.first { $0.id == daily.id }?.held == true)
+        precondition(repeats.first { $0.id == inbox.id }?.start == at(2010))
+        let root = temporaryRoot("TaskDeckDeadlineRescue")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TaskStore(databaseURL: root.appendingPathComponent("rescue.sqlite3"), calendar: calendar)
+        let task = store.add(direction: "", title: "Conflict", estimatedMinutes: 30, dueAt: at(570), reminderEnabled: false)!
+        let preview = try store.previewSchedule(ids: [task.id], day: day, startMinute: 540, endMinute: 600,
+                                               budgetMinutes: 90, now: now, options: options)
+        precondition(preview.moves.first?.start == at(540) && store.tasks.first?.dueAt == at(570))
+        do {
+            try store.applySchedule(preview, now: now, currentBusy: [])
+            preconditionFailure("Changed busy times must invalidate a guarded preview")
+        } catch SmartScheduleError.stale {}
+        do {
+            try store.applySchedule(preview, now: at(541), currentBusy: options.busy)
+            preconditionFailure("Never apply after the proposed booking started")
+        } catch SmartScheduleError.stale {}
+        try store.applySchedule(preview, now: now, currentBusy: options.busy)
+        do {
+            try store.undoSchedule(now: now, currentBusy: [])
+            preconditionFailure("Changed calendar must block undo")
+        } catch SmartScheduleError.cannotUndo {}
+        do {
+            try store.undoSchedule(now: at(540), currentBusy: options.busy)
+            preconditionFailure("Never restore over a started booking")
+        } catch SmartScheduleError.cannotUndo {}
+        try store.undoSchedule(now: now, currentBusy: options.busy)
+        precondition(store.tasks.first?.dueAt == at(570))
     }
 
     private static func checkSmartScheduleSlots() {
@@ -2866,7 +2940,17 @@ extension LogicCheck {
         let moved = SmartSchedule.preview(tasks:[regular,task], ids:[regular.id,task.id], day:now, startMinute:540,
                                           endMinute:600, now:now, calendar:cal, options: ScheduleOptions(days:2))
         precondition(moved.first?.start == now.addingTimeInterval(3600) && moved.last?.start == nil)
+        let meeting = DateInterval(start: next.addingTimeInterval(3600), duration: 3600)
+        let later = SmartSchedule.preview(tasks:[regular], ids:[regular.id], day:now, startMinute:540,
+                                         endMinute:660, now:now, calendar:cal, options: ScheduleOptions(days:2, busy:[meeting]))
+        precondition(later.first?.start == now.addingTimeInterval(7200))
         regular.dueAt = now.addingTimeInterval(3600)
+        var long = regular
+        long.estimatedMinutes = 120
+        let split = SmartSchedule.preview(tasks:[long], ids:[long.id], day:now, startMinute:540,
+                                         endMinute:600, now:now, calendar:cal,
+                                         options: ScheduleOptions(days:2, split:true, minimum:30, maximum:60))
+        precondition(split.first?.start == nil)
         regular.recurrenceFromCompletion = true
         precondition(proposed(true) == next.addingTimeInterval(3600))
         regular.generatedNextTaskID = UUID()

@@ -1047,13 +1047,16 @@ struct SmartScheduleView: View {
     @AppStorage("TaskDeck.lunchStart") private var lunchStart = 720
     @AppStorage("TaskDeck.lunchEnd") private var lunchEnd = 780
     @AppStorage("TaskDeck.reserveRepeats") private var reserveRepeats = true
+    @State private var protectDeadlines = false
+    @State private var reviewedOptions: ScheduleOptions?
     @AppStorage("TaskDeck.remaining") private var remaining = false
     @AppStorage("TaskDeck.split") private var split = false
     @AppStorage("TaskDeck.minimum") private var minimum = 15
     @AppStorage("TaskDeck.maximum") private var maximum = 120
     private var options: ScheduleOptions {
         ScheduleOptions(days: days, weekdaysOnly: weekdaysOnly, lunch: lunch, lunchStart: lunchStart, lunchEnd: lunchEnd,
-                        remaining: remaining, split: split, minimum: minimum, maximum: maximum, reserveRepeats: reserveRepeats)
+                        remaining: remaining || protectDeadlines, split: split, minimum: minimum, maximum: maximum,
+                        reserveRepeats: reserveRepeats || protectDeadlines, protectDeadlines: protectDeadlines)
     }
     @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
     @State private var day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
@@ -1100,7 +1103,7 @@ struct SmartScheduleView: View {
         .environment(\.calendar, calendar)
         .onAppear { if !ids.isEmpty { review() } }
         .onChange(of: availability.selected) { _ in invalidate() }
-        .onChange(of: options) { _ in invalidate() }
+        .onChange(of: options) { value in if reviewedOptions != value { invalidate() } }
         .onChange(of: start) { _ in invalidate() }
         .onChange(of: end) { _ in invalidate() }
         .onChange(of: day) { _ in invalidate() }
@@ -1159,11 +1162,19 @@ struct SmartScheduleView: View {
                 hourPicker($lunchEnd, label: language.text("午休结束", "Lunch end"), lower: 15).disabled(!lunch)
             }
             HStack {
-                Toggle(language.text("预留未来重复时段", "Reserve future repeats"), isOn: $reserveRepeats)
+                Toggle(language.text("预留未来重复时段", "Reserve future repeats"),
+                       isOn: protectDeadlines ? .constant(true) : $reserveRepeats).disabled(protectDeadlines)
+                Toggle(language.text("尽量守住截止日", "Protect deadlines"), isOn: $protectDeadlines)
+                    .help(language.text("用剩余工时比较方案，尽量减少超期和移动。", "Compare remaining work to reduce late finishes and moves."))
                 Spacer()
+                Button(language.text("预览受影响的安排", "Preview affected tasks"), action: reviewAffected)
+                    .disabled(!options.valid || !SmartSchedule.validHours(start: start, end: end))
+                    .help(language.text("选择范围内与已知忙时、重复时段或其他任务冲突，以及预计会超期的未来安排。",
+                                        "Select future bookings in range with a conflict, repeat hold or late finish."))
             }
             HStack(spacing: 14) {
-                Toggle(language.text("仅排剩余工时", "Remaining time only"), isOn: $remaining)
+                Toggle(language.text("仅排剩余工时", "Remaining time only"),
+                       isOn: protectDeadlines ? .constant(true) : $remaining).disabled(protectDeadlines)
                     .help(language.text("从估时中扣除已记录的专注时间，向上取整到分钟。",
                                         "Subtract recorded focus from the estimate, rounding up to whole minutes."))
                 Spacer()
@@ -1296,6 +1307,7 @@ struct SmartScheduleView: View {
                 Divider()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if protectDeadlines { protectionNote }
                         budgetDay(preview.day, plan: preview.budget)
                         ForEach(preview.otherDays, id: \.date) { other in
                             budgetDay(other.date, plan: other.plan)
@@ -1313,10 +1325,12 @@ struct SmartScheduleView: View {
                 Text(language.text("排期预览", "Schedule preview")).fontWeight(.semibold)
                 budgetSummary(store.dailyPlan(on: day, budgetMinutes: budget))
                 Divider()
-                Text(language.text(
-                    "优先安排高优先级、截止日近的任务。每 15 分钟一个起点。锁定时间立即保存，排期会避开锁定的任务。",
-                    "Higher priorities and earlier deadlines go first. Blocks start on quarter hours. Locks save immediately and protect existing bookings."
-                ))
+                if protectDeadlines { protectionNote } else {
+                    Text(language.text(
+                        "优先安排高优先级、截止日近的任务。每 15 分钟一个起点。锁定时间立即保存，排期会避开锁定的任务。",
+                        "Higher priorities and earlier deadlines go first. Blocks start on quarter hours. Locks save immediately and protect existing bookings."
+                    ))
+                }
                 Text(language.text("没有合适空档的任务保留原计划。确认前不会改动任务。",
                                    "Tasks without a slot stay in place. Nothing moves until you confirm."))
             }
@@ -1324,6 +1338,14 @@ struct SmartScheduleView: View {
             .foregroundStyle(DeckTheme.muted)
             .padding(16)
         }
+    }
+
+    private var protectionNote: some View {
+        Text(language.text("比较剩余工时，尽量减少超期和移动。保留已开始的安排和固定重复时段。",
+                           "Compare remaining work to reduce late finishes and moves. Started bookings and fixed repeats stay in place.")
+             + (availability.selected.isEmpty ? language.text(" 未选择日历，仅检查任务。", " No calendar selected. Checking tasks only.") : ""))
+            .font(.caption).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 6)
     }
 
     private func budgetDay(_ day: Date, plan: DailyPlan) -> some View {
@@ -1352,15 +1374,24 @@ struct SmartScheduleView: View {
         let proposed = placement.projected
         return VStack(alignment: .leading, spacing: 5) {
             Text(task.title).fontWeight(.medium).lineLimit(1).help(task.title)
+            if placement.moves {
+                Text((task.dueAt == nil ? TaskFilter.inbox.title(in: language.current)
+                       : PlannerText.span(task, calendar: calendar, language: language.current)) + " →")
+                    .monospacedDigit().fixedSize(horizontal: false, vertical: true).foregroundStyle(DeckTheme.muted)
+            }
             if placement.start != nil {
                 Text(PlannerText.span(proposed, calendar: calendar, language: language.current))
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(placement.moves ? DeckTheme.cyan : DeckTheme.muted)
                 if !placement.moves { Text(language.text("不变", "Unchanged")) }
+            } else if placement.held {
+                Text(language.text("已开始或属于固定重复计划，保留原时段。", "Started booking or fixed repeat. Kept in place."))
+                    .foregroundStyle(DeckTheme.muted)
             } else {
                 Text(placement.fullyTracked
                      ? language.text("已达到估时，保留原计划", "Estimate reached. Kept in place.")
-                     : language.text("无合适空档，保留原计划", "No slot available. Kept in place."))
+                     : split ? language.text("分段时长或空档不足，保留原计划。", "No room for all parts within block limits. Unchanged.")
+                     : language.text("工作时间内缺少连续空档，保留原计划。", "No continuous slot in work hours. Unchanged."))
                     .foregroundStyle(DeckTheme.muted)
             }
             if let deadline = task.deadlineDay {
@@ -1428,8 +1459,30 @@ struct SmartScheduleView: View {
 
     private enum CalendarError: Error { case unavailable }
 
+    private func reviewAffected() {
+        do {
+            protectDeadlines = true
+            reviewedOptions = options
+            let state = try store.batchState()
+            var candidateOptions = options
+            candidateOptions.busy = try calendarBusy()
+            let affected = SmartSchedule.affected(tasks: state.tasks, activeID: state.active?.taskID, day: day,
+                                                   now: Date(), calendar: calendar, options: candidateOptions)
+            query = ""
+            ids = affected
+            if affected.isEmpty {
+                preview = nil
+                failed = false
+                message = language.text("范围内没有可移动且冲突或超期的未来安排。", "No movable future bookings with conflicts or late finishes in range.")
+                return
+            }
+            review()
+        } catch { showError(error) }
+    }
+
     private func review() {
         do {
+            reviewedOptions = options
             previewBusy = try calendarBusy()
             var applied = options
             applied.busy = previewBusy
@@ -1441,7 +1494,7 @@ struct SmartScheduleView: View {
     private func apply(_ plan: SmartSchedulePreview) {
         do {
             guard try calendarBusy() == previewBusy else { throw SmartScheduleError.stale }
-            try store.applySchedule(plan)
+            try store.applySchedule(plan, currentBusy: previewBusy)
             didApply(plan.day)
             finish(language.format("已移动 %d 项任务。", "Moved %d tasks.", plan.moves.count))
         } catch { showError(error) }
@@ -1449,7 +1502,12 @@ struct SmartScheduleView: View {
 
     private func undo() {
         do {
-            try store.undoSchedule()
+            var busy = [DateInterval]()
+            if let range = store.scheduleUndoRange {
+                guard let current = availability.intervals(in: range, fresh: true) else { throw CalendarError.unavailable }
+                busy = current
+            }
+            try store.undoSchedule(currentBusy: busy)
             finish(language.text("已恢复上次排期前的时间。", "Restored the previous schedule."))
         } catch { showError(error) }
     }
@@ -1475,8 +1533,8 @@ struct SmartScheduleView: View {
         }
         switch error as? SmartScheduleError {
         case .cannotUndo:
-            message = language.text("任务已变更、正在专注或原时段已被占用，无法撤销。",
-                                    "Undo unavailable. Check changed tasks, the active timer and new conflicts.")
+            message = language.text("任务、日历或计时已变化，或时段已开始，无法撤销。",
+                                    "Cannot undo. Check changes to tasks, calendars, timers or started bookings.")
         case .stale, .invalidSelection, .noMoves:
             message = language.text("任务、计时或可用时间已变化，请重新预览。", "The plan or timer changed. Preview again.")
         default:

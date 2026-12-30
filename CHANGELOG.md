@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.13.0 (Build 46) - Protect deadlines when rescheduling affected tasks
+
+Preview affected tasks in Smart schedule and compare missed deadlines, unscheduled tasks and moves before applying. Deadline protection preserves started blocks and fixed repeat sources and temporarily accounts for remaining work and future repeats. Preview again after task, focus or calendar changes. Undo checks for changes too.
+
 ## 3.12.0 (Build 45) - Preview upcoming repeats and reserve their time
 
 Dashed slots in Planner show projected repeats. Smart schedule reserves date-based repeats by default. Turn off Reserve future repeats to override. A completion-based estimate is informational only. Forecasts create no tasks, reminders or budget entries.

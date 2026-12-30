@@ -1307,7 +1307,7 @@ export function saveWorkspace(storage, key, expected, workspace, replacing = fal
 }
 
 export const scheduleDefaults = {
-  days:1, reserveRepeats:true, weekdaysOnly:false, lunch:false, lunchStart:720, lunchEnd:780,
+  days:1, reserveRepeats:true, protectDeadlines:false, weekdaysOnly:false, lunch:false, lunchStart:720, lunchEnd:780,
   remaining:false, split:false, minimum:15, maximum:120
 };
 
@@ -1359,8 +1359,54 @@ function fitParts(minutes, slots, busy, options) {
   return fill(0, minutes) ? result : [];
 }
 
+function heldBooking(task, now, protectDeadlines) {
+  if (!task.dueAt) return false;
+  if (protectDeadlines && task.recurrence !== 'none' && !task.recurrenceFromCompletion && !task.generatedNextTaskID) return true;
+  return scheduleParts(task).some(p => Date.parse(p.startAt) <= +now && (protectDeadlines || spanOf(p).to > +now));
+}
+
+function lateBooking(task) {
+  if (!task.deadlineDay) return false;
+  const last = scheduleParts(task).at(-1);
+  return !last || dayKey(new Date(spanOf(last).to - 1000)) > task.deadlineDay;
+}
+
+// Only select scheduled, movable future tasks. Locks and the running or paused
+// task still occupy their full time when finding conflicts for other tasks.
+export function affectedBookings(deck, day, now = new Date(), options = {}) {
+  const bounds = plannerBounds(day);
+  const days = options.days ?? 1;
+  if (!bounds || !Number.isInteger(days) || days < 1 || days > 14) return [];
+  const {start} = bounds;
+  const end = +plusDays(day,days);
+  const open = deck.tasks.filter(scheduled);
+  const busy = (options.busy ?? []).map(b => ({from:Date.parse(b.startAt),to:Date.parse(b.endAt)}));
+  busy.push(...repeatReservations(open,{start,end},now).filter(h => !h.tentative));
+  const spans = [], eligible = new Set(), affected = new Set();
+  for (const task of open) {
+    const parts = scheduleParts(task).map(spanOf).filter(p => p.from < end && p.to > start);
+    if (!parts.length) continue;
+    for (const part of parts) spans.push({...part,id:task.id});
+    if (task.id === deck.activeFocus?.taskID || task.scheduleLocked || heldBooking(task, now, true)) continue;
+    eligible.add(task.id);
+    if (lateBooking(task) || parts.some(p => busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
+      affected.add(task.id);
+    }
+  }
+  let longest;
+  for (const span of spans.sort((a,b) => a.from-b.from)) {
+    if (longest && span.id !== longest.id && span.from < longest.to) {
+      affected.add(longest.id);
+      affected.add(span.id);
+    }
+    if (!longest || longest.to < span.to) longest = span;
+  }
+  return [...eligible].filter(id => affected.has(id));
+}
+
 export function smartPreview(deck, ids, day, startMinute, endMinute, now = new Date(), preferences = {}) {
   const options = {...scheduleDefaults, ...preferences};
+  if (options.protectDeadlines) options.reserveRepeats = options.remaining = true;
   const valid = n => Number.isInteger(n) && n >= 0 && n <= 1440 && n % 15 === 0;
   check(plannerBounds(day) && valid(startMinute) && valid(endMinute) && startMinute < endMinute,
     'Choose valid work hours in 15-minute steps.');
@@ -1386,7 +1432,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     }
     for (let i = startMinute; i < endMinute; i += 15) {
       const startAt = plannerSlot(target, i), from = Date.parse(startAt);
-      if (from >= +now && from < to) slots.push({startAt,from,to});
+      if (from >= +now && (!options.protectDeadlines || from > +now) && from < to) slots.push({startAt,from,to});
     }
   }
   const available = deck.tasks.filter(t => !t.completedAt && !t.deletedAt);
@@ -1401,36 +1447,114 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     || compare(a.deadlineDay || 'z', b.deadlineDay || 'z')
     || compare(a.dueAt || 'z', b.dueAt || 'z') || compare(a.id,b.id));
   const seconds = options.remaining ? lifetimeFocusByTask(deck.focusSessions) : new Map();
-  const occupied = new Map(available.filter(t => t.dueAt).map(t => [t.id,scheduleParts(t).map(spanOf).concat(reservations(t))]));
-  const rows = tasks.map(task => ({task:structuredClone(task),start:null,plannedBlocks:[],fullyTracked:false}));
-  // Keep every old booking until a complete replacement succeeds. Revisit
-  // unplaced rows only when a later move freed a previous booking.
-  for (let pass = 0; pass < rows.length; pass++) {
-    let released = false;
-    for (const row of rows) {
-      if (row.start) continue;
+  const bookings = new Map(available.filter(t => t.dueAt).map(t => [t.id,scheduleParts(t).map(spanOf).concat(reservations(t))]));
+  const rows = tasks.map(task => ({task:structuredClone(task),start:null,plannedBlocks:[],fullyTracked:false,
+    held:heldBooking(task,now,options.protectDeadlines)}));
+  const slotEnds = new Map(slots.map(slot => [slot.from,slot.to]));
+  const remaining = task => task.estimatedMinutes - Math.floor((seconds.get(task.id) ?? 0) / 60);
+  function fitsOriginal(parts, minutes, busy) {
+    return (options.split || parts.length === 1) && parts.reduce((sum,p) => sum+p.minutes,0) === minutes
+      && parts.every(p => {
+        const {from,to} = spanOf(p);
+        return to <= slotEnds.get(from)
+          && (!options.split || (p.minutes >= Math.min(options.minimum,minutes) && p.minutes <= options.maximum))
+          && !busy.some(b => b.from < to && b.to > from);
+      });
+  }
+
+  // A swap may temporarily free selected bookings. Reject the whole candidate
+  // if any of those bookings cannot be placed in full.
+  function solve(ordered, keep, swap = false) {
+    const result = ordered.map(row => ({...row}));
+    const occupied = new Map(bookings);
+    if (swap) for (const row of result) {
+      if (!row.held && remaining(row.task) > 0) occupied.delete(row.task.id);
+    }
+    for (let pass = 0; pass < result.length; pass++) {
+      let released = false;
+      for (const row of result) {
+        if (row.start || row.held) continue;
+        const task = row.task;
+        const minutes = remaining(task);
+        if (minutes <= 0) { row.fullyTracked = true; continue; }
+        const busy = blocked.slice();
+        for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
+        if (keep && fitsOriginal(scheduleParts(task),minutes,busy)) {
+          row.start = task.dueAt;
+          row.plannedBlocks = task.plannedBlocks;
+          continue;
+        }
+        // Recompute predictions from each candidate. A future collision can
+        // rule out one start time without ruling out the entire day.
+        let candidates = slots;
+        while (candidates.length) {
+          const parts = fitParts(minutes,candidates,busy,options);
+          if (!parts.length || spanOf(parts.at(-1)).to > 253402300800000) break;
+          const candidate = {...task,dueAt:parts[0].startAt};
+          if (task.dueAt && dayKey(task.dueAt) !== dayKey(candidate.dueAt)) delete candidate.recurrenceAnchorDay;
+          const projected = reservations(candidate);
+          const spans = parts.map(spanOf);
+          if (projected.some(p => spans.some(b => b.from < p.to && p.from < b.to)
+              || (task.dueAt !== candidate.dueAt && busy.some(b => b.from < p.to && p.from < b.to)))) {
+            candidates = candidates.filter(slot => slot.from > spans[0].from);
+            continue;
+          }
+          if (task.dueAt && JSON.stringify(parts) !== JSON.stringify(scheduleParts(task))) released = true;
+          occupied.set(task.id,spans.concat(projected));
+          row.start = parts[0].startAt;
+          if (parts.length !== 1 || minutes !== task.estimatedMinutes) row.plannedBlocks = parts;
+          break;
+        }
+      }
+      if (!released || swap) break;
+    }
+    if (swap && result.some(r => r.task.dueAt && !r.held && !r.fullyTracked && !r.start)) return null;
+    return result;
+  }
+  if (!options.protectDeadlines) return solve(rows,false);
+  const byDeadline = rows.slice().sort((a,b) => compare(a.task.deadlineDay || 'z',b.task.deadlineDay || 'z'));
+  function score(plan) {
+    let late = 0, unplaced = 0, moved = 0;
+    for (const row of plan) {
+      if (row.held || row.fullyTracked) continue;
+      const task = row.start ? {...row.task,dueAt:row.start,plannedBlocks:row.plannedBlocks} : row.task;
+      if (lateBooking(task)) late++;
+      if (!row.start) unplaced++;
+      if (row.task.dueAt && scheduleMoves(row)) moved++;
+    }
+    return [late,unplaced,moved];
+  }
+  let best = solve(rows,true), bestScore = score(best);
+  function consider(candidate) {
+    if (!candidate) return;
+    const value = score(candidate);
+    const first = value.findIndex((v,i) => v !== bestScore[i]);
+    if (first >= 0 && value[first] < bestScore[first]) { best = candidate; bestScore = value; }
+  }
+  if (bestScore.some(Boolean)) {
+    consider(solve(rows,false));
+    consider(solve(byDeadline,true));
+    consider(solve(byDeadline,false));
+    if (rows.some(r => !r.held && r.task.dueAt)) consider(solve(byDeadline,false,true));
+  }
+  // Keep unrelated bookings when a swap could otherwise pull them forward.
+  if (bestScore[2]) {
+    const occupied = new Map(bookings);
+    const project = row => ({...row.task,dueAt:row.start,plannedBlocks:row.plannedBlocks});
+    for (const row of best) if (scheduleMoves(row)) occupied.set(row.task.id,scheduleParts(project(row)).map(spanOf));
+    for (const row of best) {
       const task = row.task;
-      const minutes = task.estimatedMinutes - Math.floor((seconds.get(task.id) ?? 0) / 60);
-      if (minutes <= 0) { row.fullyTracked = true; continue; }
+      if (!scheduleMoves(row) || !task.dueAt || (lateBooking(task) && !lateBooking(project(row)))) continue;
       const busy = blocked.slice();
       for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
-      const parts = fitParts(minutes, slots, busy, options);
-      if (!parts.length || spanOf(parts.at(-1)).to > 253402300800000) continue;
-      // A moved series must release its old predictions and protect its new ones.
-      const candidate = {...task,dueAt:parts[0].startAt};
-      if (task.dueAt && dayKey(task.dueAt) !== dayKey(candidate.dueAt)) delete candidate.recurrenceAnchorDay;
-      const projected = reservations(candidate);
-      const spans = parts.map(spanOf);
-      if (task.dueAt !== candidate.dueAt && projected.some(p =>
-        busy.some(b => b.from < p.to && p.from < b.to) || spans.some(b => b.from < p.to && p.from < b.to))) continue;
-      if (task.dueAt && JSON.stringify(parts) !== JSON.stringify(scheduleParts(task))) released = true;
-      occupied.set(task.id, spans.concat(projected));
-      row.start = parts[0].startAt;
-      if (parts.length !== 1 || minutes !== task.estimatedMinutes) row.plannedBlocks = parts;
+      if (fitsOriginal(scheduleParts(task),remaining(task),busy)) {
+        occupied.set(task.id,bookings.get(task.id));
+        row.start = task.dueAt;
+        row.plannedBlocks = task.plannedBlocks;
+      }
     }
-    if (!released) break;
   }
-  return rows;
+  return best;
 }
 
 export function scheduleMoves(row) {
@@ -1438,8 +1562,15 @@ export function scheduleMoves(row) {
     JSON.stringify(row.plannedBlocks) !== JSON.stringify(row.task.plannedBlocks));
 }
 
-export function applySmartPlan(deck, proposal, now = new Date()) {
+// Session-only snapshots. No calendar data is stored with the workspace.
+export function scheduleContext(deck) {
+  return JSON.stringify([deck.tasks,deck.focusSessions,deck.activeFocus,new Intl.DateTimeFormat().resolvedOptions().timeZone]);
+}
+
+export function applySmartPlan(deck, proposal, now = new Date(), currentBusy = proposal.options?.busy ?? []) {
   const {day, startMinute, endMinute, rows, options} = proposal;
+  check((proposal.context == null || proposal.context === scheduleContext(deck)) &&
+    JSON.stringify(options?.busy ?? []) === JSON.stringify(currentBusy), 'Availability changed. Preview the plan again.');
   const current = smartPreview(deck, rows.map(r => r.task.id), day, startMinute, endMinute, now, options);
   check(JSON.stringify(rows) === JSON.stringify(current), 'Availability changed. Preview the plan again.');
   const moves = rows.filter(scheduleMoves);
@@ -1451,12 +1582,18 @@ export function applySmartPlan(deck, proposal, now = new Date()) {
     if (item.before && dayKey(item.before) !== dayKey(item.start)) delete item.task.recurrenceAnchorDay;
     Object.assign(item.task, {dueAt:item.start,plannedBlocks:structuredClone(item.blocks)});
   }
-  return items.map((item,i) => ({task:structuredClone(item.task), before:item.before,
+  const undo = items.map((item,i) => ({task:structuredClone(item.task), before:item.before,
     anchor:item.anchor, beforeBlocks:structuredClone(item.beforeBlocks), conflicts:previous[i]}));
+  if (options?.protectDeadlines) undo[0].guard = {context:scheduleContext(deck),busy:structuredClone(currentBusy)};
+  return undo;
 }
 
-export function undoSmartPlan(deck, undo) {
+export function undoSmartPlan(deck, undo, now = new Date(), currentBusy = []) {
   check(undo?.length, 'No plan to undo.');
+  const guard = undo[0].guard;
+  if (guard) check(guard.context === scheduleContext(deck) && JSON.stringify(guard.busy) === JSON.stringify(currentBusy)
+    && undo.every(item => Date.parse(item.task.dueAt) > +now && (!item.before || Date.parse(item.before) > +now)),
+    'The schedule, timer or calendar changed, or a booking started.');
   const ids = new Set(undo.map(item => item.task.id));
   const edits = undo.map(item => {
     const task = findTask(deck, item.task.id);

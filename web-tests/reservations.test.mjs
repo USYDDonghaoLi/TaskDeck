@@ -54,6 +54,15 @@ test('moving a repeat refreshes its reservations without blocking itself',()=>{
   const self = setup();
   assert.equal(Date.parse(smartPreview(self.deck,[self.series.id],dayKey(at(2)),540,600,now)[0].start),+at(2));
 });
+test('a split never collides with its own next occurrence and a later start can save a series',()=>{
+  const {deck,series,now} = setup({estimatedMinutes:120});
+  const split = smartPreview(deck,[series.id],dayKey(now),540,600,now,{days:2,split:true,minimum:30,maximum:60});
+  assert.equal(split[0].start,null);
+  const other = setup({dueAt:new Date(2027,2,1,11)});
+  const busy = [{startAt:at(2),endAt:new Date(2027,2,2,10)}];
+  const later = smartPreview(other.deck,[other.series.id],dayKey(now),540,660,now,{days:2,busy});
+  assert.equal(Date.parse(later[0].start),+at(1)+3600000);
+});
 test('day and range projections agree across a daylight saving change',()=>{
   const {deck} = setup({dueAt:new Date(2027,2,12,2,30)});
   const range = {start: bounds(13).start,end:bounds(17).end};

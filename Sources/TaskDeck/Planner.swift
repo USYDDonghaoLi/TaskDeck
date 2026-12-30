@@ -191,6 +191,7 @@ struct SmartPlacement: Identifiable, Equatable, Sendable {
     var id: UUID { task.id }
     var plannedBlocks: [ScheduledPart] = []
     var fullyTracked = false
+    var held = false
     var moves: Bool { start != nil && (start != task.dueAt || plannedBlocks != task.plannedBlocks) }
     var projected: TaskItem {
         guard let start else { return task }
@@ -212,6 +213,7 @@ struct ScheduleOptions: Equatable, Sendable {
     var minimum = 15
     var maximum = 120
     var reserveRepeats = true
+    var protectDeadlines = false
     var busy: [DateInterval] = []
 
     var valid: Bool {
@@ -322,12 +324,66 @@ enum SmartSchedule {
         start >= 0 && end <= 1_440 && start < end && start % 15 == 0 && end % 15 == 0
     }
 
+    // A split task is one change. Never move its remaining parts by rewriting history.
+    private static func held(_ task: TaskItem, now: Date, options: ScheduleOptions) -> Bool {
+        guard task.dueAt != nil else { return false }
+        if options.protectDeadlines {
+            return task.scheduleParts.contains { $0.startAt <= now }
+                || (task.recurrence != .none && !task.recurrenceFromCompletion && task.generatedNextTaskID == nil)
+        }
+        return task.scheduleParts.contains { $0.startAt <= now && $0.end > now }
+    }
+
+    private static func late(_ task: TaskItem, calendar: Calendar) -> Bool {
+        guard let deadline = task.deadlineDay else { return false }
+        guard let end = task.scheduleParts.last?.end else { return true }
+        return DayStamp.string(end.addingTimeInterval(-1), calendar: calendar) > deadline
+    }
+
+    static func affected(tasks: [TaskItem], activeID: UUID?, day: Date, now: Date, calendar: Calendar,
+                         options: ScheduleOptions) -> Set<UUID> {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let start = local.startOfDay(for: day)
+        guard options.valid, let end = local.date(byAdding: .day, value: options.days, to: start) else { return [] }
+        let bounds = DateInterval(start: start, end: end)
+        let open = tasks.filter { !$0.isDeleted && !$0.isCompleted && $0.dueAt != nil }
+        let holds = Planner.repeats(open, in: bounds, now: now, calendar: local)
+            .filter { !$0.task.recurrenceFromCompletion }.map { DateInterval(start: $0.start, end: $0.end) }
+        let busy = options.busy + holds
+        var safe = options
+        safe.protectDeadlines = true
+        // Sweep once. At each overlap the earlier intervals are already marked,
+        // except for the longest one when it has not yet hit a neighbour.
+        var affected = Set<UUID>()
+        var eligible = Set<UUID>()
+        var spans = [(id: UUID, part: ScheduledPart)]()
+        for task in open {
+            let parts = task.scheduleParts.filter { $0.startAt < end && $0.end > start }
+            guard !parts.isEmpty else { continue }
+            spans.append(contentsOf: parts.map { (task.id, $0) })
+            guard task.id != activeID, !task.scheduleLocked, !held(task, now: now, options: safe) else { continue }
+            eligible.insert(task.id)
+            if late(task, calendar: local) || parts.contains(where: { part in
+                busy.contains { $0.start < min(end, part.end) && $0.end > max(start, part.startAt) }
+            }) { affected.insert(task.id) }
+        }
+        var longest: (id: UUID, part: ScheduledPart)?
+        for span in spans.sorted(by: { $0.part.startAt < $1.part.startAt }) {
+            if let previous = longest, span.id != previous.id, span.part.startAt < previous.part.end {
+                affected.insert(previous.id)
+                affected.insert(span.id)
+            }
+            if longest == nil || span.part.end > longest!.part.end { longest = span }
+        }
+        return affected.intersection(eligible)
+    }
+
     static func preview(tasks: [TaskItem], ids: Set<UUID>, day: Date, startMinute: Int, endMinute: Int,
                         now: Date, calendar: Calendar, options: ScheduleOptions = ScheduleOptions(),
                         sessions: [FocusSession] = []) -> [SmartPlacement] {
         let open = tasks.filter { !$0.isDeleted && !$0.isCompleted }
         let selected = open.filter { ids.contains($0.id) && !$0.scheduleLocked }.sorted(by: ordered)
-        var rows = selected.map { SmartPlacement(task: $0, start: nil) }
+        let rows = selected.map { SmartPlacement(task: $0, start: nil, held: held($0, now: now, options: options)) }
         guard !rows.isEmpty, options.valid, validHours(start: startMinute, end: endMinute),
               day.timeIntervalSince1970.isFinite else { return rows }
         let local = DayStamp.gregorian(calendar.timeZone)
@@ -348,54 +404,144 @@ enum SmartSchedule {
             }
             for minute in stride(from: startMinute, to: endMinute, by: 15) {
                 guard let start = Planner.slot(on: target, minute: minute, calendar: local),
-                      start >= now, start < end else { continue }
+                      start >= now, (!options.protectDeadlines || start > now), start < end else { continue }
                 slots.append(DateInterval(start: start, end: end))
             }
         }
         var seconds = [UUID: Int]()
-        if options.remaining {
+        if options.remaining || options.protectDeadlines {
             for session in sessions { seconds[session.taskID, default: 0] += session.durationSeconds }
         }
         func reservations(_ task: TaskItem) -> [ScheduledPart] {
-            guard options.reserveRepeats, !task.recurrenceFromCompletion, let first = slots.first,
+            guard options.reserveRepeats || options.protectDeadlines, !task.recurrenceFromCompletion, let first = slots.first,
                   let last = slots.last else { return [] }
             let bounds = DateInterval(start: first.start, end: last.end)
             return Planner.repeats([task], in: bounds, now: now, calendar: local).map {
                 ScheduledPart(startAt: $0.start, minutes: task.estimatedMinutes)
             }
         }
-        var occupied = [UUID: [ScheduledPart]]()
-        for task in open where task.dueAt != nil { occupied[task.id] = task.scheduleParts + reservations(task) }
-        // Keep a failed task's old booking. Retry only unplaced tasks after earlier
-        // reservations are released by later moves. Each success is reserved once.
-        for _ in 0..<rows.count {
-            var released = false
-            for index in rows.indices where rows[index].start == nil {
-                let task = rows[index].task
-                let minutes = task.estimatedMinutes - (seconds[task.id] ?? 0) / 60
-                guard minutes > 0 else { rows[index].fullyTracked = true; continue }
+        var bookings = [UUID: [ScheduledPart]]()
+        for task in open where task.dueAt != nil { bookings[task.id] = task.scheduleParts + reservations(task) }
+        let slotEnds = Dictionary(slots.map { ($0.start, $0.end) }, uniquingKeysWith: max)
+        func remaining(_ task: TaskItem) -> Int { task.estimatedMinutes - (seconds[task.id] ?? 0) / 60 }
+        func fitsOriginal(_ parts: [ScheduledPart], minutes: Int, busy: [DateInterval]) -> Bool {
+            guard !parts.isEmpty, parts.reduce(0, { $0 + $1.minutes }) == minutes,
+                  options.split || parts.count == 1 else { return false }
+            return parts.allSatisfy { part in
+                guard let end = slotEnds[part.startAt], part.end <= end,
+                      !options.split || (min(options.minimum, minutes)...options.maximum).contains(part.minutes)
+                else { return false }
+                return !busy.contains { $0.start < part.end && $0.end > part.startAt }
+            }
+        }
+
+        // Solve in isolation. A speculative swap is accepted only when every
+        // booking released up front can be replaced, including all split parts.
+        func solve(_ orderedRows: [SmartPlacement], keep: Bool, swap: Bool = false) -> [SmartPlacement]? {
+            var result = orderedRows
+            var occupied = bookings
+            if swap {
+                for row in result where !row.held && remaining(row.task) > 0 {
+                    occupied.removeValue(forKey: row.id)
+                }
+            }
+            for _ in 0..<result.count {
+                var released = false
+                for index in result.indices where result[index].start == nil && !result[index].held {
+                    let task = result[index].task
+                    let minutes = remaining(task)
+                    guard minutes > 0 else { result[index].fullyTracked = true; continue }
+                    var busy = blocked
+                    for (id, parts) in occupied where id != task.id {
+                        busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
+                    }
+                    if keep && fitsOriginal(task.scheduleParts, minutes: minutes, busy: busy) {
+                        result[index].start = task.dueAt
+                        result[index].plannedBlocks = task.plannedBlocks
+                        continue
+                    }
+                    // Retry later starts if this series would collide with a future booking.
+                    var candidates = slots
+                    while !candidates.isEmpty {
+                        let parts = fit(minutes: minutes, slots: candidates, busy: busy, options: options)
+                        guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
+                              let last = parts.last, DayStamp.supportsPlan(last.end.addingTimeInterval(-1)) else { break }
+                        var candidate = task
+                        candidate.dueAt = first.startAt
+                        let projected = reservations(candidate)
+                        if projected.contains(where: { hold in
+                            parts.contains { $0.startAt < hold.end && hold.startAt < $0.end } ||
+                            (candidate.dueAt != task.dueAt && busy.contains { $0.start < hold.end && hold.startAt < $0.end })
+                        }) {
+                            candidates.removeAll { $0.start <= first.startAt }
+                            continue
+                        }
+                        if task.dueAt != nil && parts != task.scheduleParts { released = true }
+                        occupied[task.id] = parts + projected
+                        result[index].start = first.startAt
+                        result[index].plannedBlocks = parts.count == 1 && minutes == task.estimatedMinutes ? [] : parts
+                        break
+                    }
+                }
+                if !released || swap { break }
+            }
+            if swap && result.contains(where: { $0.task.dueAt != nil && !$0.held && !$0.fullyTracked && $0.start == nil }) {
+                return nil
+            }
+            return result
+        }
+
+        guard options.protectDeadlines else { return solve(rows, keep: false) ?? rows }
+        let byDeadline = rows.sorted { a, b in
+            if a.task.deadlineDay != b.task.deadlineDay {
+                return (a.task.deadlineDay ?? "z") < (b.task.deadlineDay ?? "z")
+            }
+            return ordered(a.task, b.task)
+        }
+        func score(_ plan: [SmartPlacement]) -> (Int, Int, Int) {
+            var lateCount = 0, unplaced = 0, moved = 0
+            for row in plan where !row.held && !row.fullyTracked {
+                if late(row.projected, calendar: local) { lateCount += 1 }
+                if row.start == nil { unplaced += 1 }
+                if row.moves && row.task.dueAt != nil { moved += 1 }
+            }
+            return (lateCount, unplaced, moved)
+        }
+        var best = solve(rows, keep: true) ?? rows
+        var bestScore = score(best)
+        func compare(_ candidate: [SmartPlacement]?) {
+            guard let candidate else { return }
+            let value = score(candidate)
+            if value < bestScore { best = candidate; bestScore = value }
+        }
+        if bestScore != (0, 0, 0) {
+            compare(solve(rows, keep: false))
+            compare(solve(byDeadline, keep: true))
+            compare(solve(byDeadline, keep: false))
+            if rows.contains(where: { !$0.held && $0.task.dueAt != nil }) {
+                compare(solve(byDeadline, keep: false, swap: true))
+            }
+        }
+        // A deadline swap can pull unrelated tasks forward. Restore each
+        // original booking that still fits without losing an on-time finish.
+        if bestScore.2 > 0 {
+            var occupied = bookings
+            for row in best where row.moves { occupied[row.id] = row.projected.scheduleParts }
+            for index in best.indices where best[index].moves {
+                let row = best[index], task = row.task
+                guard task.dueAt != nil, !late(task, calendar: local) || late(row.projected, calendar: local) else { continue }
                 var busy = blocked
                 for (id, parts) in occupied where id != task.id {
                     busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
                 }
-                let parts = fit(minutes: minutes, slots: slots, busy: busy, options: options)
-                guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
-                      let last = parts.last, DayStamp.supportsPlan(last.end.addingTimeInterval(-1)) else { continue }
-                var candidate = task
-                candidate.dueAt = first.startAt
-                let projected = reservations(candidate)
-                if candidate.dueAt != task.dueAt && projected.contains(where: { hold in
-                    busy.contains { $0.start < hold.end && hold.startAt < $0.end } ||
-                    parts.contains { $0.startAt < hold.end && hold.startAt < $0.end }
-                }) { continue }
-                if task.dueAt != nil && parts != task.scheduleParts { released = true }
-                occupied[task.id] = parts + projected
-                rows[index].start = first.startAt
-                rows[index].plannedBlocks = parts.count == 1 && minutes == task.estimatedMinutes ? [] : parts
+                if fitsOriginal(task.scheduleParts, minutes: remaining(task), busy: busy) {
+                    occupied[task.id] = task.scheduleParts
+                    best[index].start = task.dueAt
+                    best[index].plannedBlocks = task.plannedBlocks
+                }
             }
-            if !released { break }
         }
-        return rows
+        return best
     }
 
     private static func fit(minutes: Int, slots: [DateInterval], busy: [DateInterval],

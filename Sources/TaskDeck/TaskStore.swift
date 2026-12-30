@@ -185,6 +185,8 @@ struct SmartSchedulePreview {
     fileprivate let timeZoneID: String
     let day: Date
     let placements: [SmartPlacement]
+    fileprivate let guardedRange: DateInterval?
+    fileprivate let busy: [DateInterval]
     let budget: DailyPlan
     let otherDays: [(date: Date, plan: DailyPlan)]
 
@@ -282,6 +284,7 @@ final class TaskStore: ObservableObject {
     @Published private var lastSchedule: SmartSchedulePreview?
 
     var canUndoSchedule: Bool { lastSchedule != nil }
+    var scheduleUndoRange: DateInterval? { lastSchedule?.guardedRange }
 
     let databaseURL: URL
     private let calendar: Calendar
@@ -582,8 +585,14 @@ final class TaskStore: ObservableObject {
             task.scheduleParts.map { local.startOfDay(for: $0.startAt) }
         }).subtracting([start]).sorted()
         let otherDays = days.map { ($0, DailyPlan(tasks: projected, on: $0, calendar: local, budgetMinutes: budgetMinutes)) }
+        var range: DateInterval?
+        if options.protectDeadlines {
+            guard let end = local.date(byAdding: .day, value: options.days, to: start) else { throw SmartScheduleError.stale }
+            range = DateInterval(start: start, end: end)
+        }
         return SmartSchedulePreview(original: state, timeZoneID: local.timeZone.identifier, day: day,
-                                    placements: placements, budget: budget, otherDays: otherDays)
+                                    placements: placements, guardedRange: range, busy: options.busy,
+                                    budget: budget, otherDays: otherDays)
     }
 
     func batchState() throws -> TaskDatabase.ScheduleState {
@@ -608,8 +617,13 @@ final class TaskStore: ObservableObject {
         TaskDeckShared.notifyDataChanged()
     }
 
-    func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date()) throws {
+    func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date(), currentBusy: [DateInterval] = []) throws {
         let moved = preview.movedTasks
+        if preview.guardedRange != nil {
+            guard currentBusy == preview.busy, preview.moves.allSatisfy({ row in
+                row.task.scheduleParts.allSatisfy { $0.startAt > now } && (row.start ?? .distantPast) > now
+            }) else { throw SmartScheduleError.stale }
+        }
         guard !moved.isEmpty else { throw SmartScheduleError.noMoves }
         try changeSchedule(reason: "smart-schedule") { current in
             guard current == preview.original, calendar.timeZone.identifier == preview.timeZoneID,
@@ -621,13 +635,29 @@ final class TaskStore: ObservableObject {
         lastSchedule = preview
     }
 
-    func undoSchedule() throws {
+    func undoSchedule(now: Date = Date(), currentBusy: [DateInterval] = []) throws {
         guard let preview = lastSchedule else { throw SmartScheduleError.cannotUndo }
+        if preview.guardedRange != nil {
+            guard currentBusy == preview.busy, preview.timeZoneID == calendar.timeZone.identifier,
+                  preview.moves.allSatisfy({ row in
+                      row.task.scheduleParts.allSatisfy { $0.startAt > now } && (row.start ?? .distantPast) > now
+                  }) else { throw SmartScheduleError.cannotUndo }
+        }
         let originals = Dictionary(uniqueKeysWithValues: preview.moves.map { ($0.id, $0.task) })
         try changeSchedule(reason: "undo-smart-schedule") { current in
             guard current.workspace == preview.original.workspace else {
                 lastSchedule = nil
                 throw SmartScheduleError.cannotUndo
+            }
+            if preview.guardedRange != nil {
+                // Any new booking, recurrence edit or focus session can affect a restoration.
+                let expected = Dictionary(uniqueKeysWithValues: preview.movedTasks.map { ($0.id, $0) })
+                let original = Dictionary(uniqueKeysWithValues: preview.original.tasks.map { ($0.id, $0) })
+                guard current.tasks.count == original.count, current.sessions == preview.original.sessions,
+                      current.tasks.allSatisfy({ task in
+                          guard let prior = expected[task.id] ?? original[task.id] else { return false }
+                          return Self.matchesBlock(task, prior)
+                      }) else { throw SmartScheduleError.cannotUndo }
             }
             let byID = Dictionary(uniqueKeysWithValues: current.tasks.map { ($0.id, $0) })
             for expected in preview.movedTasks {

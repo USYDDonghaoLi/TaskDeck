@@ -11,7 +11,7 @@ import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, seri
   effectiveReminderAt, reminderQueue, inputInstant,
   visibleStart, displayMinutes, deadlineReference, lastOccupiedDay,
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
-  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
+  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
@@ -2376,6 +2376,8 @@ function openSmartPlan(preselected = []) {
         `<option value="${i+1}" ${i+1===prefs.days?'selected':''}>${i+1} ${tr(i?'days':'day','天')}</option>`).join('')}</select></label>
       ${toggle('weekdaysOnly',tr('Mon–Fri','仅周一至周五'))}
       ${toggle('reserveRepeats',tr('Reserve future repeats','预留未来重复时段'))}
+      ${toggle('protectDeadlines',tr('Protect deadlines','尽量守住截止日'))}
+      <button type="button" id="previewAffected" class="secondary">${tr('Preview affected tasks','预览受影响的安排')}</button>
       ${toggle('remaining',tr('Remaining time only','仅排剩余工时'))}
       ${toggle('lunch',tr('Lunch','午休'))}
       <label>${tr('From','从')}<select name="lunchStart">${options(0,prefs.lunchStart)}</select></label>
@@ -2384,7 +2386,8 @@ function openSmartPlan(preselected = []) {
       <label>${tr('Min','最短')}<select name="minimum">${lengths('minimum')}</select></label>
       <label>${tr('Max','最长')}<select name="maximum">${lengths('maximum')}</select></label>
     </div>
-    <p>${tr('Higher priorities first. Timed tasks are excluded. Locks save immediately.','优先安排高优先级任务，排除正在计时的任务。锁定时间立即保存。')}</p>
+    <p id="scheduleStrategy"></p>
+    <p>${tr('Timed tasks are excluded. Locks save immediately.','排除正在计时的任务。锁定时间立即保存。')}</p>
     ${calendarIntervals.length ? `<p>${tr('Avoiding imported busy times','已避开导入的忙时')} · ${calendarIntervals.length}</p>` : ''}
     <div class="smartChoices">${eligible.map(t => `<div><label class="inline"><input type="checkbox" name="task" value="${esc(t.id)}" ${t.scheduleLocked?'disabled':selectedIDs.has(t.id)?'checked':''}>
       <span>${esc(t.title)} · ${minutes(t.estimatedMinutes)}<small>${t.dueAt ? dayKey(t.dueAt)+' '+time(t.dueAt) : tr('Inbox','收件箱')}${t.deadlineDay ? ' · '+tr('Due ','截止 ')+esc(t.deadlineDay) : ''}</small></span></label>
@@ -2395,12 +2398,12 @@ function openSmartPlan(preselected = []) {
     tr('Apply schedule','确认排期'), async () => {
       if (!proposal) return false;
       let undo;
-      const ok = await change(deck => { undo = applySmartPlan(deck,proposal); });
+      const ok = await change(deck => { undo = applySmartPlan(deck,proposal,new Date(),calendarIntervals); });
       if (ok) {
         scheduleUndo = undo;
         try { localStorage.setItem(key,JSON.stringify([proposal.startMinute,proposal.endMinute])); } catch { /* Session only. */ }
         try { localStorage.setItem(prefsKey, JSON.stringify(Object.fromEntries(
-          Object.keys(scheduleDefaults).map(k => [k,proposal.options[k]])))); } catch { /* Session only. */ }
+          Object.keys(scheduleDefaults).filter(k => k !== 'protectDeadlines').map(k => [k,forced.get(k) ?? proposal.options[k]])))); } catch { /* Session only. */ }
         toast(tr('Schedule applied. Undo in Smart schedule.','已排期。可到智能排期中撤销。'));
       }
       return ok;
@@ -2431,7 +2434,7 @@ function openSmartPlan(preselected = []) {
     if (form.inert) return;
     form.inert = true;
     try {
-      if (await change(deck => undoSmartPlan(deck,scheduleUndo))) {
+      if (await change(deck => undoSmartPlan(deck,scheduleUndo,new Date(),calendarIntervals))) {
         scheduleUndo = null;
         modal.close();
         toast(tr('Schedule undone.','已撤销排期。'));
@@ -2440,9 +2443,34 @@ function openSmartPlan(preselected = []) {
   };
   let proposal;
   const output = $('#scheduleResult'), submit = form.querySelector('[type=submit]');
+  const forced = new Map();
+  $('#previewAffected').onclick = () => {
+    form.elements.protectDeadlines.checked = true;
+    const ids = new Set(affectedBookings(state.deck,form.elements.day.value,new Date(),
+      {days:Number(form.elements.days.value),busy:calendarIntervals}));
+    for (const field of form.querySelectorAll('[name=task]')) field.checked = !field.disabled && ids.has(field.value);
+    refresh();
+    if (!ids.size) output.textContent = tr('No movable future bookings with conflicts or late finishes in range.',
+      '范围内没有可移动且冲突或超期的未来安排。');
+    output.scrollIntoView({block:'nearest'});
+  };
   function refresh() {
     proposal = null;
     submit.disabled = true;
+    const protect = form.elements.protectDeadlines.checked;
+    for (const key of ['remaining','reserveRepeats']) {
+      const field = form.elements[key];
+      if (protect && !forced.has(key)) forced.set(key,field.checked);
+      if (protect) field.checked = true;
+      else if (forced.has(key)) { field.checked = forced.get(key); forced.delete(key); }
+      field.disabled = protect;
+    }
+    $('#scheduleStrategy').textContent = protect
+      ? tr('Compare remaining work to reduce late finishes and moves. Started bookings and fixed repeats stay in place.',
+        '比较剩余工时，尽量减少超期和移动。保留已开始的安排和固定重复时段。')
+        + (calendarIntervals.length ? '' : tr(' No imported busy times. Checking tasks only.',' 未导入日历忙时，仅检查任务。'))
+      : tr('Higher priorities first. Preview affected tasks to check for conflicts and late finishes.',
+        '优先安排高优先级任务。预览受影响的安排可检查冲突和超期。');
     for (const field of ['lunchStart','lunchEnd']) form.elements[field].disabled = !form.elements.lunch.checked;
     for (const field of ['minimum','maximum']) form.elements[field].disabled = !form.elements.split.checked;
     const data = new FormData(form), ids = data.getAll('task'), day = data.get('day');
@@ -2454,7 +2482,7 @@ function openSmartPlan(preselected = []) {
     try {
       const options = Object.fromEntries(Object.entries(scheduleDefaults).map(([k,v]) =>
         [k, typeof v === 'boolean' ? form.elements[k].checked : Number(form.elements[k].value)]));
-      options.busy = calendarIntervals;
+      options.busy = structuredClone(calendarIntervals);
       const rows = smartPreview(state.deck,ids,day,startMinute,endMinute,new Date(),options);
       const moves = rows.filter(scheduleMoves);
       const changed = new Map(moves.map(r => [r.task.id,{...r.task,dueAt:r.start,plannedBlocks:r.plannedBlocks}]));
@@ -2465,19 +2493,23 @@ function openSmartPlan(preselected = []) {
           const {planned,excess} = budget({...state.deck,tasks:projected},new Date(plannerBounds(d).start));
           return `<div class="smartRow"><span>${d}</span><strong>${minutes(planned)} / ${minutes(state.deck.budgetMinutes)}
             ${excess ? '<span class="late">'+tr('Over ','超出 ')+minutes(excess)+'</span>' : ''}</strong></div>`;
-        }).join('') + rows.map(({task,start,fullyTracked}) => {
+        }).join('') + rows.map(({task,start,fullyTracked,held}) => {
           const parts = scheduleParts(changed.get(task.id) ?? task);
           const last = parts.at(-1);
           const late = last && task.deadlineDay && lastOccupiedDay(last.startAt,last.minutes) > task.deadlineDay;
-          const result = fullyTracked ? tr('Estimate reached · unchanged','已达估时 · 保留原计划')
-            : !start ? tr('No room · unchanged','没有空档 · 保留原计划')
-            : (!changed.has(task.id) ? tr('Unchanged','无需调整')+'<br>' : '') + parts.map(p => {
-              const end = new Date(Date.parse(p.startAt)+p.minutes*60000);
-              return dayKey(p.startAt)+' '+time(p.startAt)+' – '+(dayKey(end) === dayKey(p.startAt) ? time(end) : '24:00');
-            }).join('<br>');
+          const span = list => list.map(p => {
+            const end = new Date(Date.parse(p.startAt)+p.minutes*60000);
+            return dayKey(p.startAt)+' '+time(p.startAt)+' – '+(dayKey(end) === dayKey(p.startAt) ? '' : dayKey(end)+' ')+time(end);
+          }).join('<br>');
+          const before = task.dueAt ? span(scheduleParts(task)) : tr('Inbox','收件箱');
+          const result = held ? tr('Started booking or fixed repeat · unchanged','已开始或固定重复计划 · 保留原时段')
+            : fullyTracked ? tr('Estimate reached · unchanged','已达估时 · 保留原计划')
+            : !start ? (options.split ? tr('No room for all parts within block limits · unchanged','分段时长或空档不足 · 保留原计划')
+              : tr('No continuous slot in work hours · unchanged','工作时间内缺少连续空档 · 保留原计划'))
+            : (changed.has(task.id) ? before+' →<br>' : tr('Unchanged','无需调整')+'<br>') + span(parts);
           return `<div class="smartRow"><span>${esc(task.title)}</span><strong class="${late || !start?'late':''}">${result}${late?' · '+tr('Past deadline','超出截止日'):''}</strong></div>`;
         }).join('');
-      proposal = {day,startMinute,endMinute,rows,options};
+      proposal = {day,startMinute,endMinute,rows,options,context:scheduleContext(state.deck)};
       submit.disabled = !moves.length;
     } catch (e) { output.textContent = ui(e.message); }
   }
