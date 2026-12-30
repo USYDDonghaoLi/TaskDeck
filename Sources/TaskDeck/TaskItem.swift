@@ -270,7 +270,12 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var planToken: String { dueAt.map { String($0.timeIntervalSince1970) } ?? "unscheduled" }
 
     var hasValidSchedule: Bool {
-        DayStamp.supportsPlan(dueAt) && (deadlineDay.map(DayStamp.isValid) ?? true)
+        DayStamp.supportsPlan(dueAt) && hasValidScheduleFields
+    }
+
+    // SQLite can retain legacy plan instants outside the shared JSON range.
+    var hasValidScheduleFields: Bool {
+        (deadlineDay.map(DayStamp.isValid) ?? true)
             && (1...99).contains(recurrenceInterval)
             && (recurrence.supportsInterval || recurrenceInterval == 1)
             && (recurrence != .none || !recurrenceFromCompletion)

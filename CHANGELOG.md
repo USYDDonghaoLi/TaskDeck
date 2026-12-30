@@ -8,6 +8,7 @@ All notable TaskDeck changes are recorded here. Version numbers follow semantic 
 - Set an interval or repeat from completion. Skip an occurrence without marking it complete. New occurrences move both dates by the same number of calendar days.
 - Save reusable searches, lists, directions, priority and date filters locally. Added deadline filters and filtering for time slot suggestions.
 - Back up the SQLite database before adding schedule fields. Version 5 JSON keeps its existing format with optional schedule fields. Preserve the newer backup before re-exporting with an older app.
+- Reject stale Mac editor, reschedule and widget actions after a skip. Existing out-of-range plan dates can be corrected without blocking unrelated work.
 
 ## 2.7.0 (Build 22) - Quick Capture and Time Slots
 

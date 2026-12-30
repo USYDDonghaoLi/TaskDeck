@@ -136,6 +136,19 @@ struct LogicCheck {
         precondition(skipped.originalEstimatedMinutes == 45 && skipped.recurrenceFromCompletion)
         let invalidPlan = Date(timeIntervalSince1970: 253_402_300_800)
         precondition(store.reschedule(skipped, to: invalidPlan) == nil)
+        var draft = edited
+        draft.notes = "Stale editor"
+        precondition(store.update(draft, expectedPlan: edited.planToken) == nil)
+        precondition(store.reschedule(edited, to: date(6)) == nil)
+        let legacyURL = root.appendingPathComponent("wide-year.sqlite3")
+        let legacyDB = try TaskDatabase(url: legacyURL)
+        let legacyTask = TaskItem(direction: "", title: "Old plan", estimatedMinutes: 15, dueAt: invalidPlan)
+        try legacyDB.replaceTasks([legacyTask])
+        let legacyStore = TaskStore(databaseURL: legacyURL)
+        precondition(legacyStore.add(direction: "", title: "Valid", estimatedMinutes: 5, dueAt: nil, reminderEnabled: false) != nil)
+        precondition(legacyStore.add(direction: "", title: "Invalid", estimatedMinutes: 5, dueAt: invalidPlan, reminderEnabled: false) == nil)
+        precondition(legacyStore.reschedule(legacyTask, to: date(9)) != nil)
+        precondition(legacyStore.tasks.count == 2 && legacyStore.tasks.allSatisfy(\.hasValidSchedule))
         precondition(focus.beginOrToggle(skipped, now: date(5)))
         let stale = try TaskDeckShared.completeTask(id: edited.id, at: url, now: date(5, 10),
                                                      calendar: calendar, expectedPlan: edited.planToken)
@@ -653,13 +666,16 @@ struct LogicCheck {
         precondition(DailyPlan.duration(over.excessMinutes) == "1h 30m")
         precondition(store.dailyPlan(on: now, budgetMinutes: 600).availableMinutes == 30)
         precondition(store.tasks(for: .nextSevenDays, reference: now).map(\.id) == [added.id])
-        _ = store.reschedule(added, to: TaskSchedule.tomorrowMorning(after: now, calendar: calendar))
+        let deferred = store.reschedule(added, to: TaskSchedule.tomorrowMorning(after: now, calendar: calendar))!
         let reopened = TaskStore(databaseURL: url, calendar: calendar)
         precondition(reopened.dailyPlan(on: now).progress == 1)
         precondition(reopened.tasks(for: .inbox, reference: now).count == 7)
         precondition(reopened.tasks(for: .tomorrow, reference: now).map(\.id) == [added.id])
         precondition(reopened.dailyPlan(on: tomorrow).plannedMinutes == 90)
-        precondition(reopened.reschedule(added, to: nil)?.dueAt == nil)
+        precondition(reopened.reschedule(added, to: nil) == nil)
+        precondition(reopened.tasks(for: .tomorrow, reference: now).map(\.id) == [deferred.id])
+        guard let returned = reopened.reschedule(deferred, to: nil) else { preconditionFailure("Current plan rejected") }
+        precondition(returned.dueAt == nil)
         precondition(reopened.tasks(for: .inbox, reference: now).count == 8)
         precondition(reopened.reschedule(done[0], to: tomorrow) == nil)
 

@@ -666,7 +666,7 @@ final class TaskDatabase {
             deleted_at = excluded.deleted_at
         """
         for task in tasks {
-            guard task.hasValidSchedule else {
+            guard task.hasValidScheduleFields else {
                 throw TaskDatabaseError(operation: "Save task", message: "Invalid deadline or repetition")
             }
             let statement = try prepare(database, sql: sql)

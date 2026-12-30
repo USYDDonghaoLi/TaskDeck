@@ -492,6 +492,7 @@ struct TaskComposerView: View {
         let interval = rule.supportsInterval ? recurrenceInterval : 1
         let fromCompletion = rule != .none && recurrenceFromCompletion
         if var task = editingTask {
+            let originalPlan = task.planToken
             task.direction = direction
             task.title = title
             task.notes = notes
@@ -504,7 +505,7 @@ struct TaskComposerView: View {
             task.recurrenceInterval = interval
             task.recurrenceFromCompletion = fromCompletion
             task.subtasks = subtasks
-            return store.update(task)
+            return store.update(task, expectedPlan: originalPlan)
         }
         return store.add(
             direction: direction,

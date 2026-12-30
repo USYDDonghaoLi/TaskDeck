@@ -327,13 +327,14 @@ final class TaskStore: ObservableObject {
     }
 
     @discardableResult
-    func update(_ task: TaskItem) -> TaskItem? {
+    func update(_ task: TaskItem, expectedPlan: String? = nil) -> TaskItem? {
         guard TaskItem.hasTitle(task.title), DayStamp.supportsPlan(task.dueAt), (1...99).contains(task.recurrenceInterval),
               task.deadlineDay.map(DayStamp.isValid) ?? true else { return nil }
         var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: {
                 $0.id == task.id && !$0.isDeleted && $0.matchesCompletion(of: task)
+                    && (expectedPlan == nil || $0.planToken == expectedPlan)
             }) else {
                 return false
             }
@@ -390,7 +391,7 @@ final class TaskStore: ObservableObject {
             guard let index = persistedTasks.firstIndex(where: { $0.id == task.id && !$0.isDeleted }) else {
                 return false
             }
-            guard !persistedTasks[index].isCompleted else { return false }
+            guard !persistedTasks[index].isCompleted, persistedTasks[index].planToken == task.planToken else { return false }
             persistedTasks[index].dueAt = date
             if date == nil {
                 persistedTasks[index].reminderEnabled = false
