@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.22.0 (Build 59) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.22.1 (Build 60) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.22.1 · Keep one-off timing changes out of the series
+
+When editing a repeat, choose Only this occurrence to keep the usual reminder, earliest start and deadline on the next task. Choose This and future occurrences to reset those defaults. Existing exceptions without recorded defaults retain their stored timing. Check the next occurrence when updating an older series.
 
 ### 3.22.0 · Hand off the active focus block with its exact goal
 

@@ -106,3 +106,21 @@ test('returning a monthly exception to the original civil day preserves the mont
   assert.equal(task.recurrenceOriginAt,undefined);
   assert.equal(repeatPreview(task,true)[0],stamp(at(3,31,11)));
 });
+
+test('one-off reminder, availability and deadline edits survive reload without changing the next occurrence', () => {
+  for (const skip of [false,true]) {
+    const {deck,task} = setup({deadlineDay:'2026-03-07',reminderAt:at(3,7,8),availableAt:at(3,7,7)});
+    saveTask(deck,{id:task.id,onlyThis:true,dueAt:at(3,8,12),reminderAt:at(3,8,11),
+      deadlineDay:'2026-03-08',availableAt:at(3,8,8)});
+    saveTask(deck,{id:task.id,onlyThis:true,reminderEnabled:false,reminderAt:null});
+    const copy = parseDeck(serializeDeck(deck));
+    if (skip) skipOccurrence(copy, task.id, at(3,8,13));
+    else toggleTask(copy, task.id, at(3,8,13));
+    const next = copy.tasks.at(-1);
+    assert.equal(next.dueAt,stamp(at(3,9)));
+    assert.equal(next.reminderAt,stamp(at(3,9,8)));
+    assert.equal(next.deadlineDay,'2026-03-09');
+    assert.equal(next.availableAt,stamp(at(3,9,7)));
+    assert.equal(next.seriesTiming,undefined);
+  }
+});

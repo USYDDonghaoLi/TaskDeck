@@ -655,7 +655,8 @@ final class TaskDatabase {
             schedule_locked INTEGER NOT NULL DEFAULT 0,
             recurrence_anchor_day INTEGER,
             recurrence_origin_at REAL,
-            available_at REAL
+            available_at REAL,
+            series_timing TEXT
         );
         CREATE INDEX IF NOT EXISTS tasks_due_at_idx ON tasks(due_at);
         CREATE INDEX IF NOT EXISTS tasks_completed_at_idx ON tasks(completed_at);
@@ -715,13 +716,14 @@ final class TaskDatabase {
             ("tasks", "schedule_locked", "INTEGER NOT NULL DEFAULT 0"),
             ("tasks", "recurrence_anchor_day", "INTEGER"),
             ("tasks", "recurrence_origin_at", "REAL"),
-            ("tasks", "available_at", "REAL")
+            ("tasks", "available_at", "REAL"),
+            ("tasks", "series_timing", "TEXT")
         ]
         let missing = try additions.filter { try !columnExists($0.1, in: $0.0, database: database) }
         let version = try scalarInt(database, sql: "PRAGMA user_version")
-        if missing.isEmpty && version >= 10 { return }
+        if missing.isEmpty && version >= 11 { return }
         if !missing.isEmpty || version > 0 {
-            try createBackup(from: database, reason: "before-schema-v10")
+            try createBackup(from: database, reason: "before-schema-v11")
         }
 
         try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
@@ -738,8 +740,8 @@ final class TaskDatabase {
                 WHERE original_estimated_minutes IS NULL;
                 CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks(deleted_at);
                 """)
-            if try scalarInt(database, sql: "PRAGMA user_version") < 10 {
-                try execute(database, sql: "PRAGMA user_version = 10")
+            if try scalarInt(database, sql: "PRAGMA user_version") < 11 {
+                try execute(database, sql: "PRAGMA user_version = 11")
             }
             try execute(database, sql: "COMMIT")
         } catch {
@@ -754,7 +756,7 @@ final class TaskDatabase {
             ("deleted_at", "NULL"), ("original_estimated_minutes", "NULL"),
             ("deadline_day", "NULL"), ("recurrence_interval", "1"), ("recurrence_from_completion", "0"),
             ("reminder_at", "NULL"), ("planned_blocks", "NULL"), ("schedule_locked", "0"), ("recurrence_anchor_day", "NULL"),
-            ("recurrence_origin_at", "NULL"), ("available_at", "NULL")
+            ("recurrence_origin_at", "NULL"), ("available_at", "NULL"), ("series_timing", "NULL")
         ]
         let columns = try additions.map { name, fallback in
             try columnExists(name, in: "tasks", database: database) ? name : fallback
@@ -806,7 +808,7 @@ final class TaskDatabase {
             let blocks = try nullableText(statement, 18).map {
                 try JSONDecoder().decode([ScheduledPart].self, from: Data($0.utf8))
             } ?? []
-            let task = TaskItem(
+            var task = TaskItem(
                 id: id,
                 direction: text(statement, 1),
                 title: text(statement, 2),
@@ -828,6 +830,7 @@ final class TaskDatabase {
                 reminderAt: reminderAt, recurrenceAnchorDay: anchor,
                 recurrenceOriginAt: date(statement, 21), availableAt: date(statement, 22), plannedBlocks: blocks, scheduleLocked: lock == 1
             )
+            task.seriesTiming = try nullableText(statement, 23).map { try JSONDecoder().decode(SeriesTiming.self, from: Data($0.utf8)) }
             guard task.hasValidBlocks && task.hasValidOrigin && DayStamp.supportsReminder(task.availableAt) else {
                 throw TaskDatabaseError(operation: "Read task", message: "Invalid task schedule")
             }
@@ -878,8 +881,8 @@ final class TaskDatabase {
             due_at, reminder_enabled, recurrence, created_at,
             completed_at, generated_next_task_id, deleted_at, original_estimated_minutes,
             deadline_day, recurrence_interval, recurrence_from_completion, reminder_at,
-            planned_blocks, schedule_locked, recurrence_anchor_day, recurrence_origin_at, available_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            planned_blocks, schedule_locked, recurrence_anchor_day, recurrence_origin_at, available_at, series_timing
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             direction = excluded.direction,
             title = excluded.title,
@@ -893,6 +896,7 @@ final class TaskDatabase {
             recurrence_anchor_day = excluded.recurrence_anchor_day,
             recurrence_origin_at = excluded.recurrence_origin_at,
             available_at = excluded.available_at,
+            series_timing = excluded.series_timing,
             planned_blocks = excluded.planned_blocks,
             schedule_locked = excluded.schedule_locked,
             recurrence = excluded.recurrence,
@@ -933,6 +937,7 @@ final class TaskDatabase {
             else { sqlite3_bind_null(statement, 21) }
             bind(task.recurrenceOriginAt, to: statement, at: 22)
             bind(task.availableAt, to: statement, at: 23)
+            try bind(task.seriesTiming.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }, to: statement, at: 24, database: database)
             try stepDone(database, statement: statement)
         }
         try syncSubtasks(for: tasks, in: database)

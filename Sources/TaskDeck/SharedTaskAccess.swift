@@ -164,7 +164,7 @@ enum TaskDeckShared {
                 estimatedMinutes: completed.estimatedMinutes,
                 priority: completed.priority,
                 dueAt: schedule.dueAt,
-                reminderEnabled: completed.reminderEnabled,
+                reminderEnabled: completed.seriesTiming?.reminderEnabled ?? completed.reminderEnabled,
                 recurrence: completed.recurrence,
                 createdAt: now,
                 subtasks: completed.subtasks.enumerated().map { position, subtask in

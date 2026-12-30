@@ -307,6 +307,26 @@ struct ScheduledPart: Codable, Equatable, Sendable, Hashable {
     }
 }
 
+// Absent fields within a saved series mean "off", even when the occurrence has a value.
+struct SeriesTiming: Codable, Equatable, Sendable {
+    let reminderEnabled: Bool
+    let reminderAt: Date?
+    let availableAt: Date?
+    let deadlineDay: String?
+
+    init(_ item: TaskItem) {
+        reminderEnabled = item.reminderEnabled
+        reminderAt = item.reminderAt
+        availableAt = item.availableAt
+        deadlineDay = item.deadlineDay
+    }
+
+    var valid: Bool {
+        (reminderEnabled || reminderAt == nil) && DayStamp.supportsReminder(reminderAt)
+            && DayStamp.supportsReminder(availableAt) && (deadlineDay.map(DayStamp.isValid) ?? true)
+    }
+}
+
 struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     static let minimumEstimatedMinutes = 1
     static let maximumEstimatedMinutes = 60 * 60
@@ -346,6 +366,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var recurrenceFromCompletion: Bool
     var recurrenceAnchorDay: Int?
     var recurrenceOriginAt: Date?
+    var seriesTiming: SeriesTiming?
     var availableAt: Date?
 
     func isWaiting(at now: Date) -> Bool {
@@ -373,6 +394,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
                 recurrenceAnchorDay = nil
             }
             recurrenceOriginAt = nil
+            seriesTiming = nil
             return
         }
         if unchanged { return }
@@ -522,7 +544,16 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     var hasValidOrigin: Bool {
-        recurrenceOriginAt == nil || (dueAt != nil && recurrence != .none && DayStamp.supportsReminder(recurrenceOriginAt))
+        (seriesTiming == nil || (dueAt != nil && recurrence != .none && seriesTiming?.valid == true))
+            && (recurrenceOriginAt == nil || (dueAt != nil && recurrence != .none && DayStamp.supportsReminder(recurrenceOriginAt)))
+    }
+
+    mutating func preserveTiming(of previous: TaskItem, onlyThis: Bool) {
+        guard onlyThis, recurrence != .none, previous.recurrence == recurrence,
+              previous.recurrenceInterval == recurrenceInterval,
+              previous.recurrenceFromCompletion == recurrenceFromCompletion else { seriesTiming = nil; return }
+        let baseline = previous.seriesTiming ?? SeriesTiming(previous)
+        seriesTiming = baseline == SeriesTiming(self) ? nil : baseline
     }
 
     func nextOccurrence(
@@ -536,6 +567,8 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
             interval: recurrenceInterval, fromCompletion: recurrenceFromCompletion && !skipping,
             anchorDay: monthlyAnchor(calendar)
         ) else { return nil }
+        let timing = seriesTiming ?? SeriesTiming(self)
+        let deadlineDay = timing.deadlineDay, reminderAt = timing.reminderAt, availableAt = timing.availableAt
         let deadline = deadlineDay.flatMap { DayStamp.shifted($0, from: origin, to: next, calendar: calendar) }
         let reminder = reminderAt.flatMap { DayStamp.shiftedReminder($0, from: origin, to: next, calendar: calendar) }
         let available = availableAt.flatMap { DayStamp.shiftedReminder($0, from: origin, to: next, calendar: calendar) }
@@ -589,6 +622,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case recurrenceInterval
         case recurrenceFromCompletion
         case recurrenceAnchorDay
+        case seriesTiming
         case recurrenceOriginAt
         case availableAt
         case createdAt
@@ -647,6 +681,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrenceInterval = recurrence.supportsInterval ? interval : 1
         recurrenceFromCompletion = recurrence != .none && fromCompletion
         recurrenceAnchorDay = try container.decodeIfPresent(Int.self, forKey: .recurrenceAnchorDay)
+        seriesTiming = try container.decodeIfPresent(SeriesTiming.self, forKey: .seriesTiming)
         recurrenceOriginAt = try container.decodeIfPresent(Date.self, forKey: .recurrenceOriginAt)
         availableAt = try container.decodeIfPresent(Date.self, forKey: .availableAt)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()

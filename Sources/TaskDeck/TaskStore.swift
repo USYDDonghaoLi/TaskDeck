@@ -485,6 +485,7 @@ final class TaskStore: ObservableObject {
             current.priority = task.priority
             current.dueAt = task.dueAt
             current.recurrenceOriginAt = task.recurrenceOriginAt
+            current.seriesTiming = task.seriesTiming
             current.recurrenceAnchorDay = task.recurrenceAnchorDay
             current.reminderEnabled = task.effectiveReminderAt != nil
             current.reminderAt = task.reminderEnabled ? task.reminderAt : nil
@@ -735,7 +736,7 @@ final class TaskStore: ObservableObject {
               current.notes == expected.notes, current.priority == expected.priority,
               current.estimatedMinutes == expected.estimatedMinutes,
               current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
-              current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
+              current.seriesTiming == expected.seriesTiming, current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
               same(current.recurrenceOriginAt, expected.recurrenceOriginAt), same(current.availableAt, expected.availableAt),
               current.plannedBlocks == expected.plannedBlocks, current.scheduleLocked == expected.scheduleLocked,
               current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
@@ -767,7 +768,7 @@ final class TaskStore: ObservableObject {
                   current.reminderAt?.timeIntervalSince1970 == task.reminderAt?.timeIntervalSince1970,
                   current.priority == task.priority,
                   current.estimatedMinutes == task.estimatedMinutes,
-                  current.recurrenceAnchorDay == task.recurrenceAnchorDay,
+                  current.seriesTiming == task.seriesTiming, current.recurrenceAnchorDay == task.recurrenceAnchorDay,
                   current.recurrenceOriginAt?.timeIntervalSince1970 == task.recurrenceOriginAt?.timeIntervalSince1970,
                   current.availableAt?.timeIntervalSince1970 == task.availableAt?.timeIntervalSince1970,
                   current.plannedBlocks == task.plannedBlocks, current.scheduleLocked == task.scheduleLocked,
@@ -781,6 +782,8 @@ final class TaskStore: ObservableObject {
             tasks[index].plannedBlocks = []
             tasks[index].scheduleLocked = false
             tasks[index].deadlineDay = next.deadlineDay
+            tasks[index].reminderEnabled = current.seriesTiming?.reminderEnabled ?? current.reminderEnabled
+            tasks[index].seriesTiming = nil
             tasks[index].reminderAt = next.reminderAt
             tasks[index].availableAt = next.availableAt
             updated = tasks[index]
@@ -1324,7 +1327,7 @@ struct CapturePreview {
               lhs.plannedBlocks == rhs.plannedBlocks, lhs.scheduleLocked == rhs.scheduleLocked,
               lhs.reminderEnabled == rhs.reminderEnabled, lhs.reminderAt == rhs.reminderAt,
               lhs.recurrence == rhs.recurrence, lhs.recurrenceInterval == rhs.recurrenceInterval,
-              lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
+              lhs.seriesTiming == rhs.seriesTiming, lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
               lhs.recurrenceOriginAt == rhs.recurrenceOriginAt,
               lhs.availableAt == rhs.availableAt,
               lhs.recurrenceFromCompletion == rhs.recurrenceFromCompletion else { return false }

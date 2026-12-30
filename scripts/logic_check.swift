@@ -1906,7 +1906,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 10)
+        precondition(schemaVersion == 11)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -1942,7 +1942,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v10") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v11") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -2008,8 +2008,8 @@ struct LogicCheck {
         let database = try TaskDatabase(url: url)
         let upgraded = try database.loadTasks()
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(upgraded == [task] && version == 10)
-        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v10") }!
+        precondition(upgraded == [task] && version == 11)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v11") }!
         let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         precondition(backupVersion == 4)
         var edited = task
@@ -2068,10 +2068,10 @@ struct LogicCheck {
         precondition(legacy == [task] && legacy[0].effectiveReminderAt == date && before == unchanged)
         let db = try TaskDatabase(url: url)
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v10") }!
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v11") }!
         let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         let afterUpgrade = try db.loadTasks()
-        precondition(version == 10 && oldVersion == 5 && afterUpgrade == [task])
+        precondition(version == 11 && oldVersion == 5 && afterUpgrade == [task])
         var custom = task
         custom.reminderAt = date.addingTimeInterval(-123)
         let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 5, reminderEnabled: true,
@@ -2109,7 +2109,7 @@ struct LogicCheck {
         let restored = try db.loadTasks()
         let runtime = try db.loadActiveFocus()
         let restoredVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(restoredVersion == 10 && restored == [task] && runtime == active)
+        precondition(restoredVersion == 11 && restored == [task] && runtime == active)
     }
 
     private static func checkEstimateAndTimingArchive() throws {
@@ -3159,7 +3159,7 @@ extension LogicCheck {
             precondition(legacy == [task] && before == unchanged)
             let db = try TaskDatabase(url: url)
             let migrated = try db.loadTasks()
-            let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v10") }!
+            let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v11") }!
             let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
             precondition(oldVersion == version && migrated == [task])
 
@@ -3244,6 +3244,23 @@ extension LogicCheck {
         let initial = store.add(direction: "", title: "Standup", estimatedMinutes: 25, dueAt: at(3, 7),
                                 reminderEnabled: true, recurrence: .daily, deadlineDay: "2026-03-07",
                                 reminderAt: at(3, 7, 8))!
+        var moved = initial
+        moved.moveOccurrence(to: at(3, 8, 12), calendar: calendar)
+        moved.deadlineDay = "2026-03-08"
+        moved.reminderEnabled = false
+        moved.availableAt = at(3, 8, 8)
+        moved.preserveTiming(of: initial, onlyThis: true)
+        let shadow = TaskStore(databaseURL: root.appendingPathComponent("shadow/taskdeck.sqlite3"), calendar: calendar)
+        let sample = shadow.add(direction: "", title: "Timing", estimatedMinutes: 25, dueAt: initial.dueAt, reminderEnabled: false, recurrence: .daily)!
+        var draft = sample
+        draft.moveOccurrence(to: moved.dueAt)
+        draft.seriesTiming = moved.seriesTiming
+        draft.availableAt = moved.availableAt
+        draft.deadlineDay = moved.deadlineDay
+        let stored = shadow.update(draft)!
+        let restored = shadow.skipOccurrence(stored, now: at(3, 8, 13))!
+        precondition(restored.reminderEnabled && restored.reminderAt == at(3, 9, 8) && restored.availableAt == nil)
+        precondition(restored.deadlineDay == "2026-03-09" && restored.seriesTiming == nil)
         let first = store.moveBlock(initial, to: at(3, 7, 11))!
         precondition(first.recurrenceOriginAt == initial.dueAt && first.reminderAt == initial.reminderAt)
         let reloaded = TaskStore(databaseURL: url, calendar: calendar).tasks.first!

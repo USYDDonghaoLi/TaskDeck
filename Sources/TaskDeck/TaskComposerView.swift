@@ -559,7 +559,7 @@ struct TaskComposerView: View {
     }
 
     private var keepRule: Bool {
-        sameRule && (editingTask?.dueAt == dueAt || onlyThis)
+        sameRule && onlyThis
     }
 
     private var repeatPreview: String {
@@ -609,7 +609,7 @@ struct TaskComposerView: View {
                 Text(language.text("完成日期", "Completion date")).tag(true)
             }
             .pickerStyle(.segmented)
-            if sameRule, editingTask?.dueAt != dueAt {
+            if sameRule {
                 Picker(language.text("改期范围", "Move"), selection: $onlyThis) {
                     Text(language.text("仅这一次", "Only this occurrence")).tag(true)
                     Text(language.text("本次及以后", "This and future occurrences")).tag(false)
@@ -697,6 +697,7 @@ struct TaskComposerView: View {
             task.recurrence = rule
             task.recurrenceInterval = interval
             task.recurrenceFromCompletion = fromCompletion
+            if let previous = editingTask { task.preserveTiming(of: previous, onlyThis: keepRule) }
             task.subtasks = subtasks
             return store.update(task, expectedPlan: originalPlan)
         }

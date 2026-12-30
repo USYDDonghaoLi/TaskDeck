@@ -242,6 +242,15 @@ function readSchedule(input, previous, dueAt, estimate) {
   return {scheduleLocked,plannedBlocks};
 }
 
+function seriesTiming(task) {
+  check(typeof task?.reminderEnabled === 'boolean' && (task.reminderEnabled || !task.reminderAt), 'Invalid reminder.');
+  const timing = {reminderEnabled:task.reminderEnabled};
+  if (task.reminderAt) timing.reminderAt = readReminder(task.reminderAt);
+  if (task.availableAt) timing.availableAt = readAvailability(task.availableAt);
+  if (task.deadlineDay) timing.deadlineDay = readDeadline(task.deadlineDay);
+  return timing;
+}
+
 function readTask(fields, now, previous) {
   const input = {...previous, ...fields};
   const dueAt = optionalDate(input.dueAt);
@@ -282,6 +291,13 @@ function readTask(fields, now, previous) {
     return {id, title: title(merged.title), position, createdAt: iso(merged.createdAt ?? now),
       completedAt: optionalDate(merged.completedAt)};
   });
+  let defaults = input.seriesTiming;
+  if (previous && !Object.hasOwn(fields,'seriesTiming')) {
+    const temporary = sameRule && (fields.onlyThis ?? (dueAt !== previous.dueAt || !!previous.seriesTiming || !!previous.recurrenceOriginAt));
+    defaults = temporary ? previous.seriesTiming || seriesTiming(previous) : null;
+    if (defaults && JSON.stringify(defaults) === JSON.stringify(seriesTiming({...input,reminderAt: input.reminderEnabled ? reminderAt : null}))) defaults = null;
+  }
+  check(defaults == null || (recurrence !== 'none' && dueAt), 'Invalid task schedule.');
   return {
     id: input.id == null ? newID() : uuid(input.id),
     title: title(input.title), direction: text(input.direction), notes: text(input.notes),
@@ -296,6 +312,7 @@ function readTask(fields, now, previous) {
     deletedAt: optionalDate(input.deletedAt), subtasks: unique(subtasks),
     generatedNextTaskID: input.generatedNextTaskID == null ? null : uuid(input.generatedNextTaskID),
     ...(availableAt ? {availableAt} : {}),
+    ...(defaults != null ? {seriesTiming:seriesTiming(defaults)} : {}),
     ...(origin ? {recurrenceOriginAt:origin} : {})
   };
 }
@@ -326,7 +343,7 @@ export function parseDeck(source) {
   const legacy = Array.isArray(input);
   const deck = newDeck();
   if (!legacy) {
-    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 8,
+    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 9,
       'Unsupported TaskDeck archive.');
     deck.budgetMinutes = input.budgetMinutes ?? deck.budgetMinutes;
     check(Number.isInteger(deck.budgetMinutes) && deck.budgetMinutes >= 15 && deck.budgetMinutes <= 1440,
@@ -368,7 +385,7 @@ export function keepSample(workspace, id) {
 export function serializeDeck(deck, slotGoal, {includeCurrentBlock = false} = {}) {
   const focusGoalSeconds = matchingSlotGoal(deck, slotGoal)?.seconds;
   const focusBlock = includeCurrentBlock ? transferableBlock(deck,slotGoal) : undefined;
-  const schemaVersion = focusBlock ? 8 : deck.tasks.some(t => t.availableAt) ? 7 :
+  const schemaVersion = deck.tasks.some(t => t.seriesTiming) ? 9 : focusBlock ? 8 : deck.tasks.some(t => t.availableAt) ? 7 :
     deck.tasks.some(t => t.recurrenceOriginAt) ? 6 : 5;
   // The native reader ignores the extra budget preference.
   return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, focusBlock, exportedAt: iso(new Date())}, (key, value) =>
@@ -664,6 +681,7 @@ export function occurrenceMove(task, start, onlyThis = true) {
 }
 
 function applyOccurrenceMove(task, start, onlyThis = true) {
+  if (!onlyThis) delete task.seriesTiming;
   const move = occurrenceMove(task,start,onlyThis);
   for (const [key,value] of Object.entries(move)) {
     if (value == null && key !== 'dueAt') delete task[key];
@@ -757,6 +775,7 @@ export function saveTask(deck, fields, now = new Date()) {
     // Keep optional fields in the same order as a freshly loaded task.
     delete previous.availableAt;
     delete previous.recurrenceOriginAt;
+    delete previous.seriesTiming;
     Object.assign(previous, task);
   }
   else deck.tasks.push(task);
@@ -773,6 +792,7 @@ function calendarStamp(value) {
 
 function nextOccurrence(task, now, skipping = false) {
   const origin = date(task.recurrenceOriginAt || task.dueAt);
+  const timing = task.seriesTiming || task;
   if (task.recurrenceOriginAt && (!task.recurrenceFromCompletion || skipping) && now < date(task.dueAt)) {
     now = date(task.dueAt);
   }
@@ -808,25 +828,25 @@ function nextOccurrence(task, now, skipping = false) {
     }
     const shift = calendarStamp(candidate) - calendarStamp(origin);
     let deadlineDay = null;
-    if (task.deadlineDay) {
-      const moved = new Date(Date.parse(task.deadlineDay) + shift);
+    if (timing.deadlineDay) {
+      const moved = new Date(Date.parse(timing.deadlineDay) + shift);
       check(moved.getUTCFullYear() >= 1583 && moved.getUTCFullYear() <= 9999,
         'The next deadline is outside the supported range.');
       deadlineDay = moved.toISOString().slice(0, 10);
     }
-    let reminderAt = task.reminderAt;
+    let reminderAt = timing.reminderAt ?? null;
     if (reminderAt && shift) {
       const moved = new Date(reminderAt);
       moved.setDate(moved.getDate() + shift / 86400000);
       reminderAt = readReminder(moved);
     }
-    let availableAt = task.availableAt ?? null;
+    let availableAt = timing.availableAt ?? null;
     if (availableAt && shift) {
       const moved = new Date(availableAt);
       moved.setDate(moved.getDate() + shift / 86400000);
       availableAt = readAvailability(moved);
     }
-    return {dueAt: iso(candidate), deadlineDay, reminderAt, availableAt, recurrenceOriginAt:null,
+    return {dueAt: iso(candidate), deadlineDay, reminderAt, availableAt, reminderEnabled:timing.reminderEnabled, seriesTiming:null, recurrenceOriginAt:null,
       ...(monthly && !task.recurrenceFromCompletion ? {recurrenceAnchorDay: task.recurrenceAnchorDay ?? origin.getDate()} : {})};
   }
 }
@@ -2428,7 +2448,7 @@ const mergeTaskGroups = {
   title:['title'], notes:['notes'], priority:['priority'], direction:['direction'], subtasks:['subtasks'],
   plan:['estimatedMinutes','originalEstimatedMinutes','dueAt','plannedBlocks','scheduleLocked','deadlineDay',
     'reminderEnabled','reminderAt','recurrence','recurrenceInterval','recurrenceFromCompletion',
-    'recurrenceAnchorDay','recurrenceOriginAt','availableAt','completedAt','generatedNextTaskID']
+    'seriesTiming','recurrenceAnchorDay','recurrenceOriginAt','availableAt','completedAt','generatedNextTaskID']
 };
 
 function mergeGroups(key, field, here, incoming, differences) {
@@ -2661,7 +2681,7 @@ export function previewCapture(deck, raw, {templateID, direction = '', now = new
     task.direction.normalize('NFC'), task.notes.normalize('NFC'), task.estimatedMinutes, task.priority,
     task.dueAt, task.deadlineDay, task.scheduleLocked, task.plannedBlocks.map(p=>[p.startAt,p.minutes]),
     task.reminderEnabled, task.reminderAt, task.recurrence, task.recurrenceInterval, task.recurrenceAnchorDay,
-    task.recurrenceOriginAt, task.availableAt, task.recurrenceFromCompletion, task.subtasks.map(s=>[s.title.normalize('NFC'),!!s.completedAt])
+    task.recurrenceOriginAt, task.seriesTiming, task.availableAt, task.recurrenceFromCompletion, task.subtasks.map(s=>[s.title.normalize('NFC'),!!s.completedAt])
   ]);
   const indexed = new Map();
   const inspect = task => {

@@ -1429,7 +1429,7 @@ function editor(t) {
       reminderAt: data.get('reminderMode') === 'custom' ? customReminder(data.get('reminderAt')) : null,
       recurrence: data.get('recurrence') === 'selectedDays' ? 'days-' + selectedMask() : data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
       recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks,
-      onlyThis: unchanged || data.get('moveScope') !== 'series'
+      onlyThis: data.get('moveScope') !== 'series'
     }, now);
     if (data.has('keepSample')) keepSample(copy, t.id);
   }), trash);
@@ -1485,8 +1485,8 @@ function editor(t) {
         const sameRule = t && Object.keys(rule).every(key => t[key] === rule[key]);
         const unchanged = t && initial && dayKey(initial) === fields.day.value && localTime(initial) === fields.time.value;
         const dueAt = unchanged ? t.dueAt : new Date(fields.day.value+'T'+fields.time.value);
-        scope.hidden = !sameRule || unchanged;
-        const move = sameRule ? occurrenceMove(t,dueAt,unchanged || fields.moveScope.value !== 'series') : {dueAt};
+        scope.hidden = !sameRule;
+        const move = sameRule ? occurrenceMove(t,dueAt,fields.moveScope.value !== 'series') : {dueAt};
         nextLabel.textContent = repeatSummary({...move,...rule});
       } catch { nextLabel.textContent = fields.recurrence.validationMessage || tr('Check the repeat settings.', '请检查重复设置。'); }
     }
@@ -3593,6 +3593,7 @@ function fileMergeDialog(preview, file, handle) {
     recurrence: tr('Repeat rule', '重复规则'),
     recurrenceInterval: tr('Repeat interval', '重复间隔'),
     recurrenceFromCompletion: tr('Repeat after completion', '按完成日重复'),
+    seriesTiming: tr('Series timing','系列时间'),
     recurrenceAnchorDay: tr('Monthly anchor day', '每月基准日'),
     recurrenceOriginAt: tr('Original repeat time', '原重复时间'),
     availableAt: tr('Earliest start','最早可开始'),

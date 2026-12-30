@@ -25,6 +25,8 @@ cycle({dueAt:'2027-05-01T11:00:00Z',recurrence:'daily',recurrenceOriginAt:'2027-
 cycle({dueAt:'2027-05-01T11:00:00Z',recurrence:'daily',recurrenceOriginAt:'2027-05-01T09:00:00Z',
   reminderEnabled:true, reminderAt:'2027-05-01T08:30:00Z',availableAt:'2027-05-01T08:15:00Z'}, 7);
 
+cycle({dueAt:'2027-05-02T11:00:00Z',recurrence:'daily',recurrenceOriginAt:'2027-05-01T09:00:00Z',
+  seriesTiming:{reminderEnabled:true,reminderAt:'2027-05-01T08:30:00Z',deadlineDay:'2027-05-01'}}, 9);
 assert.equal(deck.schemaVersion, 5);
 assert.equal(scheduled.originalEstimatedMinutes, 60);
 assert.equal(scheduled.estimatedMinutes, 25);
