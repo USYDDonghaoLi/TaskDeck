@@ -19,6 +19,25 @@ The first visit includes sample tasks and sample activity. Select **Remove sampl
 - Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
 - Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
+### Quick entry
+
+Try `Draft @tomorrow/14:30 30m #Design !1`. Separate details with spaces and check the preview before submitting. **Use as typed** keeps the entire line as the title. The Mac menu bar and Quick Capture panel share a draft. Clear **Parse details** there to keep the original wording.
+
+| Detail | Examples | Behavior |
+| --- | --- | --- |
+| Schedule | `@today`, `@tomorrow/14:30`, `@2027-01-05`, `@inbox` | Uses local time, defaulting to 09:00. Inbox removes the date. The aliases `@今天`, `@明天` and `@收件箱` work too. |
+| Estimate | `15m`, `2h`, `1h30m` | One minute through 60 hours. |
+| Direction | `#Design`, `#Work-2` | Start with a letter. Use the full editor for names containing spaces. |
+| Priority | `!1`, `!2`, `!3` | Urgent, important and normal respectively. |
+
+Repeated fields, impossible dates, nonexistent local times and unrecognized tokens stay in the title. If the line consists entirely of tokens, it becomes a literal title. Without a schedule, Mac Quick Capture and Web Inbox create an unscheduled task. Web Tomorrow selects tomorrow. Other web quick entries default to today. Quick entry leaves reminders off.
+
+The optional Mac shortcut `Control-Option-Command-N` works while the app is running. If the shortcut is taken, use the menu bar. Web shortcuts work only with the page focused.
+
+### Time available
+
+Select a slot in Today or a direction. Select it again to hide the suggestions. TaskDeck considers open tasks scheduled today or earlier and the Inbox. It skips the active task, including a paused timer. It subtracts lifetime recorded seconds from the latest estimate, excludes nonpositive results and shows up to three tasks that fit. Remaining minutes round up for display. Ties after priority use the earliest scheduled time, then the longest remaining work. Unscheduled tasks follow dated ones at the same priority. Starting a recommendation keeps the existing schedule and daily budget.
+
 ### Estimate review
 
 Choose a day, week or month in **Reports**. The period determines which completions appear. For each completed task the comparison uses all recorded sessions, including earlier days. The separate period total includes time on unfinished tasks. The percentage compares the difference in seconds with the original estimate and rounds to the nearest whole percent, with ties away from zero. The summary compares the sums for tracked completions only.
@@ -44,7 +63,7 @@ zsh scripts/check_repository_privacy.sh
 
 Run the TaskDeck scheme tests on macOS with full Xcode. For the optional desktop and mobile smoke test, install Playwright and Chromium in a development environment, or point `NODE_PATH` and `CHROME_PATH` to an existing installation. Run `node web-tests/browser.mjs`. The test uses a temporary browser profile and synthetic tasks.
 
-The builder takes its version from native packaging and checks the Xcode targets and example release settings. The archive test compiles the actual Swift codec, exercises paused and running timers, and verifies Mac → web → Mac round trips including edits. Extend both clients and the corresponding fixtures whenever shared behavior changes.
+The builder takes its version from native packaging and checks the Xcode targets and example release settings. The archive test compiles the actual Swift codec, exercises paused and running timers, and verifies Mac → web → Mac round trips including edits. It also compares quick entry and recommendations in Shanghai and Los Angeles, including both daylight saving transitions. Extend both clients and the corresponding fixtures whenever shared behavior changes.
 
 ## Serve TaskDeck on its own subdomain
 

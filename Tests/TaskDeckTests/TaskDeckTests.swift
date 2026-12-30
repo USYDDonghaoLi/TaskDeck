@@ -277,6 +277,49 @@ final class TaskDeckTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testQuickEntryRejectsBlankTitlesBeforeSaving() throws {
+        try withTemporaryDatabase { url in
+            let store = TaskStore(databaseURL: url)
+            for raw in ["\u{200B} 15m", "\u{0085} @today", "\u{200B}\u{FEFF}"] {
+                let draft = QuickEntry.parse(raw)
+                XCTAssertNil(store.add(direction: "Check", title: draft.title,
+                                       estimatedMinutes: 25, dueAt: nil, reminderEnabled: false))
+            }
+            XCTAssertTrue(TaskStore(databaseURL: url).tasks.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testQuickEntryAndFocusSwitchMatchTimeSlotsAfterReopening() throws {
+        try withTemporaryDatabase { url in
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let store = TaskStore(databaseURL: url)
+            let draft = QuickEntry.parse("Draft @inbox 45m #Design !1", now: now)
+            let first = try XCTUnwrap(store.add(direction: try XCTUnwrap(draft.direction),
+                                                title: draft.title,
+                                                estimatedMinutes: try XCTUnwrap(draft.estimatedMinutes),
+                                                priority: try XCTUnwrap(draft.priority),
+                                                dueAt: draft.dueAt, reminderEnabled: false))
+            let other = try XCTUnwrap(store.add(direction: "Test", title: "Check", estimatedMinutes: 10,
+                                                dueAt: nil, reminderEnabled: false))
+            let focus = FocusStore(databaseURL: url)
+            XCTAssertTrue(focus.beginOrToggle(first, now: now.addingTimeInterval(-1800)))
+            XCTAssertTrue(focus.switchTo(other, now: now))
+            let reopened = FocusStore(databaseURL: url)
+            let matches = SlotSuggestion.matches(tasks: store.tasks(for: .allTasks), sessions: reopened.sessions,
+                                                  activeID: reopened.active?.taskID, minutes: 15, now: now)
+            XCTAssertEqual(matches.map(\.task.id), [first.id])
+            XCTAssertEqual(matches.first?.remainingSeconds, 900)
+            let choice = try XCTUnwrap(matches.first?.task)
+            XCTAssertTrue(reopened.switchTo(choice, now: now.addingTimeInterval(30)))
+            let final = FocusStore(databaseURL: url)
+            XCTAssertEqual(final.active?.taskID, first.id)
+            XCTAssertEqual(final.sessions.map(\.durationSeconds).sorted(), [30, 1800])
+            XCTAssertEqual(TaskStore(databaseURL: url).tasks(for: .inbox).count, 2)
+        }
+    }
+
     func testPointSessionsBelongToOnlyOnePeriodAndRetainNotes() {
         let boundary = Date(timeIntervalSince1970: 1_800_000_000)
         let before = DateInterval(start: boundary.addingTimeInterval(-60), end: boundary)

@@ -70,9 +70,35 @@
           </svg>
           <div id="planBody"></div>
         </div>
-        <div id="listHead"></div>
+        <div id="listHead">
+          <h2 id="listHeading"></h2>
+          <label class="selectLabel"><span data-icon="sort"></span><select aria-label="Sort tasks" id="sort">
+            <option value="default">Default order</option>
+            <option value="due">Due date</option>
+            <option value="estimate">Longest first</option>
+            <option value="newest">Newest first</option>
+          </select><span data-icon="down"></span></label>
+          <div id="slotPicker" role="group" aria-label="Available time" hidden>
+            <span class="slotLabel"><span data-icon="clock"></span>Time available</span>
+            <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="15" aria-label="15 minutes">15m</button>
+            <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="30" aria-label="30 minutes">30m</button>
+            <button type="button" aria-pressed="false" aria-controls="slotResults" data-minutes="60" aria-label="60 minutes">60m</button>
+          </div>
+        </div>
+        <div id="slotResults" role="region" aria-label="Suggested tasks" aria-live="polite" hidden></div>
         <div id="list"></div>
-        <form id="quick"><span data-icon="plus"></span><input autocomplete="off" aria-label="Quick add task" placeholder="Add a task" required><button type="submit" aria-label="Save task" data-icon="enter"></button></form>
+        <form id="quick">
+          <div class="quickLine">
+            <span data-icon="plus"></span>
+            <input autocomplete="off" aria-label="Quick add task" aria-describedby="quickHint quickSummary" placeholder="Add a task" required>
+            <button type="submit" aria-label="Save task" data-icon="enter"></button>
+          </div>
+          <p id="quickHint">Try “Draft @tomorrow/09:00 30m #Work !2”</p>
+          <div id="quickPreview" hidden>
+            <div id="quickSummary" role="status"><strong></strong><span></span></div>
+            <button id="quickToggle" type="button" class="small">Use as typed</button>
+          </div>
+        </form>
       </section>
       <aside class="insights" aria-label="Focus and activity">
         <section id="focus" class="panel"></section>

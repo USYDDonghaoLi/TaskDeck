@@ -2,11 +2,132 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
-  restoreTask, saveTask, serializeDeck, tasksFor, toggleTask, trashTask
+  parseQuickEntry, restoreTask, saveTask, serializeDeck, slotSuggestions, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
 const day = '2026-03-06';
 const at = time => new Date(day + 'T' + time);
+const iso = date => new Date(date).toISOString().replace('.000Z', 'Z');
+
+test('invisible quick-entry titles never create or overwrite a task', () => {
+  const deck = newDeck();
+  const existing = saveTask(deck, {title: 'Keep this task'});
+  for (const raw of ['\u200B 15m', '\u0085 @today', '\u200B\uFEFF']) {
+    const {title} = parseQuickEntry(raw);
+    assert.throws(() => saveTask(deck, {title}), /title/);
+    assert.throws(() => saveTask(deck, {id:existing.id, title}), /title/);
+  }
+  assert.deepEqual(deck.tasks.map(task => task.title), ['Keep this task']);
+});
+
+test('one-line capture resolves complete tokens in any order and preserves direction spelling', () => {
+  const now = at('23:55');
+  assert.deepEqual(parseQuickEntry(' !2  Check\t#QA_版本-2   1H05M   layout @TomOrRow/07:06 ', now), {
+    title: 'Check layout', direction: 'QA_版本-2', priority: 'important', estimatedMinutes: 65,
+    dueAt: iso('2026-03-07T07:06'), isInbox: false, hasTokens: true
+  });
+  for (const token of ['@今天', '@TODAY']) {
+    assert.equal(parseQuickEntry('Plan ' + token, now).dueAt, iso(at('09:00')));
+  }
+  assert.equal(parseQuickEntry('Review @明天/00:15', now).dueAt, iso('2026-03-07T00:15'));
+  for (const token of ['@收件箱', '@inBox']) {
+    assert.deepEqual(parseQuickEntry('Read ' + token + ' !1', now), {
+      title: 'Read', direction: null, priority: 'urgent', estimatedMinutes: null,
+      dueAt: null, isInbox: true, hasTokens: true
+    });
+  }
+  const literal = parseQuickEntry('Email name@localhost C# #123 #Équipe\u0301٢ !3', now);
+  assert.equal(literal.title, 'Email name@localhost C# #123');
+  assert.equal(literal.direction, 'Équipe\u0301٢');
+  assert.equal(literal.priority, 'normal');
+  for (const [duration, expected] of [
+    ['1m', 1], ['05M', 5], ['3600m', 3600], ['1h', 60], ['60H', 3600],
+    ['01h05m', 65], ['1h1m', 61], ['59H59M', 3599]
+  ]) assert.equal(parseQuickEntry('Test ' + duration, now).estimatedMinutes, expected);
+});
+
+test('invalid, ambiguous or title-only entries keep their original text', () => {
+  const now = at('12:15');
+  const literal = title => ({title, priority: null, direction: null, estimatedMinutes: null,
+    dueAt: null, isInbox: false, hasTokens: false});
+  for (const raw of [
+    '', 'Title   only', '#Work', '!1  @today  #Work  30m', '!1 !2 15m',
+    'Ship   @today @inbox !1 !2 #QA #Dev  1h 15m', 'Read #123 #_abc #1st #a.b # 😀',
+    'Build 0m 3601m 61h 0h20m 1h60m 1h0m 60h1m 1.5h 1h005m -5m !4 !01 １m',
+    'Call @2025-02-29 @1900-02-29 @1582-10-10 @2026-04-31 @2026-13-01',
+    'Call @today/24:00 @tomorrow/12:60 @today/9:00 @inbox/09:00 @明天10:00 @2026-3-06',
+    'Plan today, sync@today v1h30m #tag, story#12'
+  ]) assert.deepEqual(parseQuickEntry('  ' + raw + '  ', now), literal(raw));
+  const partial = parseQuickEntry('  Ship  !1   !2 @tomorrow @inbox #Ops #QA  15m ', now);
+  assert.deepEqual(partial, {...literal('Ship !1 !2 @tomorrow @inbox #Ops #QA'), estimatedMinutes: 15, hasTokens: true});
+  assert.deepEqual(parseQuickEntry('Review 20m 1h !3', now),
+    {...literal('Review 20m 1h'), priority: 'normal', hasTokens: true});
+  assert.equal(parseQuickEntry('Plan @2000-02-29/23:59', now).dueAt, iso('2000-02-29T23:59'));
+});
+
+test('local quick dates reject skipped clock times and unsupported UTC overflow', t => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = 'America/New_York';
+  const now = new Date('2026-03-07T08:30');
+  for (const token of ['@2026-03-08/02:30', '@tomorrow/02:30', '@9999-12-31/23:01']) {
+    assert.equal(parseQuickEntry('Call ' + token, now).title, 'Call ' + token);
+  }
+  assert.equal(parseQuickEntry('Call @tomorrow/03:00', now).dueAt, '2026-03-08T07:00:00Z');
+  assert.equal(parseQuickEntry('Call @2026-11-01/01:30', now).dueAt, '2026-11-01T05:30:00Z');
+  assert.equal(parseQuickEntry('Review @1583-01-01', now).title, 'Review');
+});
+
+test('slot suggestions use remaining seconds against current estimates across the full history', () => {
+  const deck = newDeck(), now = at('09:00');
+  const work = saveTask(deck, {title: 'Prepare', estimatedMinutes: 90, dueAt: at('18:30')}, '2026-03-05');
+  focusStart(deck, work.id, '2026-03-05T11:00');
+  focusStop(deck, '2026-03-05T11:14:59');
+  saveTask(deck, {id: work.id, estimatedMinutes: 30}, now);
+  assert.equal(work.originalEstimatedMinutes, 90);
+  assert.deepEqual(slotSuggestions(deck, 15, now), []);
+  assert.deepEqual(slotSuggestions(deck, 30, now), [{task: work, remainingSeconds: 901}]);
+  focusStart(deck, work.id, at('08:30'));
+  assert.deepEqual(slotSuggestions(deck, 60, now), []);
+  focusPause(deck, at('08:30:01'));
+  assert.deepEqual(slotSuggestions(deck, 60, now), []);
+  focusStop(deck, at('08:31'));
+  assert.deepEqual(slotSuggestions(deck, 15, now), [{task: work, remainingSeconds: 900}]);
+  focusStart(deck, work.id, at('08:32'));
+  focusStop(deck, at('08:46:59'));
+  assert.equal(slotSuggestions(deck, 15, now)[0].remainingSeconds, 1);
+  focusStart(deck, work.id, at('08:47'));
+  focusStop(deck, at('08:47:01'));
+  assert.deepEqual(slotSuggestions(deck, 60, now), []);
+  saveTask(deck, {id: work.id, estimatedMinutes: 20}, now);
+  assert.deepEqual(slotSuggestions(deck, 60, now), []);
+});
+
+test('suggestions rank priority, schedule, remaining time and ID without modifying the plan', () => {
+  const deck = newDeck(), now = at('09:00');
+  const add = (title, dueAt, estimatedMinutes, priority = 'normal', id) =>
+    saveTask(deck, {title, priority, estimatedMinutes, dueAt, id}, now);
+  const yesterday = add('Overdue', '2026-03-05', 15);
+  const inbox = add('Inbox', null, 15);
+  const urgent = add('Urgent idea', null, 4, 'urgent');
+  const important = add('Project', at('19:30'), 15, 'important');
+  const second = add('Second', day, 5, 'normal', '00000000-0000-4000-8000-000000000002');
+  const first = add('First', day, 5, 'normal', '00000000-0000-4000-8000-000000000001');
+  const largest = add('Longest', day, 10);
+  const later = add('Later', at('21:00'), 15);
+  add('Future', '2026-03-07', 5, 'urgent');
+  add('Too long', day, 16, 'urgent');
+  toggleTask(deck, add('Done', day, 1, 'urgent').id, now);
+  trashTask(deck, add('Trash', day, 1, 'urgent').id, now);
+  const before = structuredClone(deck);
+  assert.deepEqual(slotSuggestions(deck, 15, now).map(row => row.task),
+    [urgent, important, yesterday, largest, first, second, later, inbox]);
+  assert.deepEqual(slotSuggestions(deck, 0, now), []);
+  assert.deepEqual(deck, before);
+});
 
 test('the original estimate survives edits, rescheduling and backups while a new occurrence starts fresh', () => {
   const deck = newDeck();

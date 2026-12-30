@@ -77,6 +77,56 @@ function plusDays(value, count) {
   return d;
 }
 
+function quickToken(word, now) {
+  if (/^@(inbox|收件箱)$/i.test(word)) return ['dueAt', null];
+  const schedule = /^@(today|tomorrow|今天|明天|[1-9]\d{3}-\d{2}-\d{2})(?:\/([01]\d|2[0-3]):([0-5]\d))?$/i.exec(word);
+  if (schedule) {
+    const [, target, hour = '09', minute = '00'] = schedule;
+    if (dateOnly.test(target) && Number(target.slice(0, 4)) < 1583) return null;
+    const day = dateOnly.test(target) ? target
+      : dayKey(/^(tomorrow|明天)$/i.test(target) ? plusDays(now, 1) : now);
+    const local = new Date(day + 'T' + hour + ':' + minute + ':00');
+    // Date normalizes impossible days and times skipped by daylight saving.
+    if (!Number.isFinite(local.getTime()) || dayKey(local) !== day || local.getHours() !== Number(hour)
+        || local.getMinutes() !== Number(minute) || local.getUTCFullYear() > 9999) return null;
+    return ['dueAt', iso(local)];
+  }
+  if (/^#[\p{L}][\p{L}\p{M}\p{Nd}_-]*$/u.test(word)) return ['direction', word.slice(1)];
+  if (/^![123]$/.test(word)) return ['priority', priorities[3 - Number(word[1])]];
+  const duration = /^(?:(\d+)m|(\d+)h(?:(\d{1,2})m)?)$/i.exec(word);
+  if (duration) {
+    const [, minutes, hours, extra] = duration;
+    if (hours && (Number(hours) < 1 || (extra && (Number(extra) < 1 || Number(extra) > 59)))) return null;
+    const total = minutes ? Number(minutes) : Number(hours) * 60 + Number(extra || 0);
+    if (validEstimate(total)) return ['estimatedMinutes', total];
+  }
+  return null;
+}
+
+export function parseQuickEntry(raw, now = new Date()) {
+  const entry = {title: raw.trim(), estimatedMinutes: null, direction: null, priority: null,
+    dueAt: null, isInbox: false, hasTokens: false};
+  const words = entry.title.split(/\s+/);
+  const tokens = words.map(word => quickToken(word, now));
+  // Metadata alone is a literal title. Ambiguous fields always stay in the title.
+  if (tokens.every(Boolean)) return entry;
+  const counts = new Map();
+  for (const token of tokens) {
+    if (token) counts.set(token[0], (counts.get(token[0]) ?? 0) + 1);
+  }
+  const title = words.filter((word, index) => {
+    const token = tokens[index];
+    if (!token || counts.get(token[0]) !== 1) return true;
+    const [key, value] = token;
+    entry[key] = value;
+    if (key === 'dueAt' && value === null) entry.isInbox = true;
+    entry.hasTokens = true;
+    return false;
+  });
+  if (entry.hasTokens) entry.title = title.join(' ');
+  return entry;
+}
+
 function readTask(fields, now, previous) {
   const input = {...previous, ...fields};
   const dueAt = optionalDate(input.dueAt);
@@ -208,12 +258,35 @@ export function budget(deck, now = new Date()) {
     completed: tasks.filter(task => task.completedAt).length, total: tasks.length};
 }
 
-// Select tasks by completion period, but compare against all their recorded work.
-export function estimateReview(completed, sessions) {
+function lifetimeFocusByTask(sessions) {
   const seconds = new Map();
   for (const session of sessions) {
     seconds.set(session.taskID, (seconds.get(session.taskID) ?? 0) + session.durationSeconds);
   }
+  return seconds;
+}
+
+export function slotSuggestions(deck, minutes, now = new Date()) {
+  if (!Number.isSafeInteger(minutes) || minutes <= 0) return [];
+  const today = dayKey(now);
+  const seconds = lifetimeFocusByTask(deck.focusSessions);
+  const matches = [];
+  for (const task of deck.tasks) {
+    if (task.deletedAt || task.completedAt || task.id === deck.activeFocus?.taskID) continue;
+    if (task.dueAt && dayKey(task.dueAt) > today) continue;
+    const remainingSeconds = task.estimatedMinutes * 60 - (seconds.get(task.id) ?? 0);
+    if (remainingSeconds > 0 && remainingSeconds <= minutes * 60) matches.push({task, remainingSeconds});
+  }
+  // Stored due dates are UTC ISO strings. Missing dates follow scheduled work.
+  const compare = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+  return matches.sort((a, b) => priorities.indexOf(b.task.priority) - priorities.indexOf(a.task.priority)
+    || compare(a.task.dueAt ?? 'z', b.task.dueAt ?? 'z')
+    || b.remainingSeconds - a.remainingSeconds || compare(a.task.id, b.task.id));
+}
+
+// Select tasks by completion period, but compare against all their recorded work.
+export function estimateReview(completed, sessions) {
+  const seconds = lifetimeFocusByTask(sessions);
   function compare(originalMinutes, actualSeconds) {
     const originalSeconds = originalMinutes * 60;
     const deltaSeconds = actualSeconds - originalSeconds;
@@ -242,6 +315,10 @@ export function saveTask(deck, fields, now = new Date()) {
   const task = readTask({...fields, id,
     originalEstimatedMinutes: previous?.originalEstimatedMinutes ?? previous?.estimatedMinutes
   }, now, previous);
+  // Keep old workspaces readable, but never save a title the native client trims to empty.
+  if (!previous || Object.hasOwn(fields, 'title')) {
+    check(/[^\s\u0085\u200B]/u.test(task.title), 'Enter a visible task title.');
+  }
   if (task.subtasks.length) {
     const ids = new Set(task.subtasks.map(step => step.id));
     check(!deck.tasks.some(other => other !== previous && other.subtasks.some(step => ids.has(step.id))),

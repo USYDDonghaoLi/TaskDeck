@@ -2,6 +2,13 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.7.0 (Build 22) - Quick Capture and Time Slots
+
+- Preview schedules, estimates, directions and priorities in a single line. Keep the literal title with one toggle.
+- Added an opt-in Mac shortcut for Quick Capture. The menu bar remains available if another application owns the shortcut.
+- Find up to three tasks for 15, 30 or 60 minutes, taking recorded focus and current estimates into account.
+- Added shared checks for date parsing, daylight saving transitions, priority order and exact remaining seconds. Existing backups remain compatible.
+
 ## 2.6.0 (Build 21) - Estimate Review
 
 - Added original estimates to Mac and Web. Revisions still change daily planning. Each new recurrence starts with the latest estimate.

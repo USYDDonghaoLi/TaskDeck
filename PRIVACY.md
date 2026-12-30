@@ -24,6 +24,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 
 ### Widget 与系统提醒
 
+可选的 Mac 快速录入快捷键默认关闭。启用后，仅向系统注册指定组合键，不监听其他应用中的文本。录入解析和空档推荐均在本地进行。
+
 TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数据库。提醒使用 macOS 本地通知服务，用户可以在系统设置中撤销通知权限。
 
 ### 导入与导出
@@ -59,6 +61,8 @@ Both clients keep the original and current estimates with each task and include 
 Tasks, subtasks, focus history, and active timers are stored in an App Group SQLite database belonging to the current macOS user. Before each modification, TaskDeck creates a local database backup and retains the latest 30 backups.
 
 ### Widget and notifications
+
+The optional Mac capture shortcut is off by default. It registers only the specified key combination with macOS and does not monitor text in other applications. Quick entry parsing and task suggestions run locally.
 
 The app and Widget share the same database locally through Apple App Groups. Reminders use the local macOS notification service, and notification permission can be revoked in System Settings.
 

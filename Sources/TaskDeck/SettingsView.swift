@@ -8,6 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var focus: FocusStore
     @EnvironmentObject private var experience: FocusExperienceController
     @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var quickCapture: QuickCaptureController
 
     @State private var statusMessage = ""
     @State private var statusIsError = false
@@ -95,6 +96,31 @@ struct SettingsView: View {
                 editBadge("timer", language.text("时长", "DURATION"))
                 editBadge("bolt.fill", language.text("优先级", "PRIORITY"))
             }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { quickCapture.shortcutEnabled },
+                    set: { quickCapture.setShortcutEnabled($0) }
+                )) {
+                    Label(language.text("全局快速添加", "Global Quick Capture") + "  ⌃⌥⌘N", systemImage: "keyboard")
+                }
+                .toggleStyle(.switch)
+                .font(.system(size: 10, weight: .bold))
+                if quickCapture.shortcutFailed {
+                    Text(quickCapture.shortcutEnabled
+                         ? language.text("暂时无法关闭快捷键，请重试。", "Could not release the shortcut. Try again.")
+                         : language.text("快捷键不可用，可能已被占用。仍可从菜单栏快速添加。", "Shortcut unavailable or already in use. Quick Capture is still available from the menu bar."))
+                        .foregroundStyle(DeckTheme.warning)
+                } else {
+                    Text(language.text(
+                        "TaskDeck 运行时，按 Control + Option + Command + N 即可从其他应用快速添加任务。",
+                        "Press Control + Option + Command + N from another app while TaskDeck is running."
+                    ))
+                    .foregroundStyle(DeckTheme.muted)
+                }
+            }
+            .font(.system(size: 9))
+            .fixedSize(horizontal: false, vertical: true)
             Divider()
             DailyBudgetEditor()
         }

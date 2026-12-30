@@ -129,6 +129,11 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     static let minimumEstimatedMinutes = 1
     static let maximumEstimatedMinutes = 60 * 60
 
+    static func hasTitle(_ value: String) -> Bool {
+        let blank = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FEFF}"))
+        return value.rangeOfCharacter(from: blank.inverted) != nil
+    }
+
     let id: UUID
     var direction: String
     var title: String

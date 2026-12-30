@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Combine
 import QuartzCore
 import SwiftUI
@@ -12,6 +13,7 @@ struct TaskDeckApp: App {
     @StateObject private var language: LanguageStore
     @StateObject private var focusExperience: FocusExperienceController
     @StateObject private var focusHUD: FocusHUDController
+    @StateObject private var quickCapture: QuickCaptureController
 
     init() {
         let store = TaskStore()
@@ -27,6 +29,9 @@ struct TaskDeckApp: App {
         _notifications = StateObject(wrappedValue: notifications)
         _focus = StateObject(wrappedValue: focus)
         _language = StateObject(wrappedValue: language)
+        let capture = QuickCaptureController(store: store, language: language)
+        _quickCapture = StateObject(wrappedValue: capture)
+        DispatchQueue.main.async { [weak capture] in capture?.restoreShortcut() }
         _focusExperience = StateObject(wrappedValue: focusExperience)
         _focusHUD = StateObject(
             wrappedValue: FocusHUDController(
@@ -58,6 +63,10 @@ struct TaskDeckApp: App {
                     NotificationCenter.default.post(name: .taskDeckNewTask, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
+
+                Button(language.text("快速添加", "Quick Capture")) {
+                    quickCapture.present()
+                }
 
                 Button(language.text("全局搜索", "Global Search")) {
                     NotificationCenter.default.post(name: .taskDeckFocusSearch, object: nil)
@@ -112,7 +121,7 @@ struct TaskDeckApp: App {
         }
 
         MenuBarExtra("TaskDeck", systemImage: "command") {
-            MenuBarQuickAddView()
+            MenuBarQuickAddView(draft: quickCapture.draft)
                 .environmentObject(store)
                 .environmentObject(language)
                 .environment(\.locale, language.current.locale)
@@ -133,6 +142,7 @@ struct TaskDeckApp: App {
 
         Settings {
             SettingsView()
+                .environmentObject(quickCapture)
                 .environmentObject(store)
                 .environmentObject(notifications)
                 .environmentObject(focus)
@@ -157,68 +167,256 @@ struct TaskDeckApp: App {
     }
 }
 
+private extension Notification.Name {
+    static let taskDeckCapturePressed = Notification.Name("TaskDeck.capturePressed")
+}
+
+@MainActor
+protocol CaptureShortcut {
+    func register() -> Bool
+    func unregister() -> Bool
+}
+
+@MainActor
+private final class GlobalCaptureShortcut: CaptureShortcut {
+    private var handler: EventHandlerRef?
+    private var shortcut: EventHotKeyRef?
+    private static let signature: UInt32 = 0x54445143 // TDQC
+
+    func register() -> Bool {
+        if shortcut != nil { return true }
+        let target = GetApplicationEventTarget()
+        if handler == nil {
+            var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            let status = InstallEventHandler(target, { _, event, _ in
+                var key = EventHotKeyID()
+                let result = GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                               EventParamType(typeEventHotKeyID), nil,
+                                               MemoryLayout<EventHotKeyID>.size, nil, &key)
+                guard result == noErr, key.signature == GlobalCaptureShortcut.signature, key.id == 1 else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .taskDeckCapturePressed, object: nil)
+                }
+                return noErr
+            }, 1, &type, nil, &handler)
+            guard status == noErr else { return false }
+        }
+        let identifier = EventHotKeyID(signature: Self.signature, id: 1)
+        // Nonexclusive registration can silently share a shortcut with another app.
+        let status = RegisterEventHotKey(UInt32(kVK_ANSI_N), UInt32(controlKey | optionKey | cmdKey),
+                                         identifier, target, OptionBits(kEventHotKeyExclusive), &shortcut)
+        guard status == noErr else {
+            _ = unregister()
+            return false
+        }
+        return true
+    }
+
+    func unregister() -> Bool {
+        if let shortcut {
+            guard UnregisterEventHotKey(shortcut) == noErr else { return false }
+            self.shortcut = nil
+        }
+        if let handler, RemoveEventHandler(handler) == noErr { self.handler = nil }
+        return true
+    }
+}
+
+@MainActor
+final class QuickCaptureController: ObservableObject {
+    private static let preference = "TaskDeck.globalQuickCapture"
+    @Published private(set) var shortcutEnabled = false
+    @Published private(set) var shortcutFailed = false
+
+    let draft = QuickCaptureDraft()
+    private let store: TaskStore
+    private let language: LanguageStore
+    private let defaults: UserDefaults
+    private let shortcut: any CaptureShortcut
+    private var shortcutAction: AnyCancellable?
+    private var panel: QuickCapturePanel?
+
+    init(store: TaskStore, language: LanguageStore, defaults: UserDefaults = .standard,
+         shortcut: any CaptureShortcut = GlobalCaptureShortcut()) {
+        self.store = store
+        self.language = language
+        self.defaults = defaults
+        self.shortcut = shortcut
+        shortcutAction = NotificationCenter.default.publisher(for: .taskDeckCapturePressed)
+            .sink { [weak self] _ in
+                guard let self, self.shortcutEnabled else { return }
+                self.present()
+            }
+    }
+
+    func restoreShortcut() {
+        if defaults.bool(forKey: Self.preference) { setShortcutEnabled(true) }
+    }
+
+    func setShortcutEnabled(_ enable: Bool) {
+        guard enable != shortcutEnabled else { return }
+        let success = enable ? shortcut.register() : shortcut.unregister()
+        shortcutFailed = !success
+        if success { shortcutEnabled = enable }
+        defaults.set(shortcutEnabled, forKey: Self.preference)
+    }
+
+    func present() {
+        if let panel, panel.isVisible {
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let panel = QuickCapturePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                      backing: .buffered, defer: true)
+        panel.level = .floating
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.isFloatingPanel = true
+        panel.isReleasedWhenClosed = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.isMovableByWindowBackground = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.setAccessibilityLabel(language.text("快速添加", "Quick Capture"))
+        let view = MenuBarQuickAddView(draft: draft, close: { [weak panel] in panel?.orderOut(nil) })
+            .environmentObject(store)
+            .environmentObject(language)
+            .environment(\.locale, language.current.locale)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        let content = NSHostingView(rootView: view)
+        panel.contentView = content
+        panel.setContentSize(content.fittingSize)
+        panel.center()
+        self.panel = panel
+        panel.makeKeyAndOrderFront(nil)
+    }
+}
+
+private final class QuickCapturePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        guard (firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        orderOut(nil)
+    }
+}
+
+/// Both entry points share a single in-memory draft. Parsing never rewrites the text.
+@MainActor
+final class QuickCaptureDraft: ObservableObject {
+    @Published var raw = ""
+    @Published var parseDetails = true
+    @Published var direction = ""
+    @Published var estimatedMinutes = 25
+    @Published var priority: TaskPriority = .normal
+    @Published private(set) var saveFailed = false
+
+    func preview(at date: Date) -> QuickEntry {
+        parseDetails ? QuickEntry.parse(raw, now: date) : QuickEntry(title: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func save(to store: TaskStore, at date: Date) -> Bool {
+        let entry = preview(at: date)
+        guard TaskItem.hasTitle(entry.title) else { return false }
+        guard store.add(
+            direction: entry.direction ?? direction,
+            title: entry.title,
+            estimatedMinutes: entry.estimatedMinutes ?? estimatedMinutes,
+            priority: entry.priority ?? priority,
+            dueAt: entry.dueAt,
+            reminderEnabled: false
+        ) != nil else {
+            saveFailed = true
+            return false
+        }
+        saveFailed = false
+        raw = ""
+        parseDetails = true
+        return true
+    }
+}
+
 private struct MenuBarQuickAddView: View {
     @EnvironmentObject private var store: TaskStore
     @EnvironmentObject private var language: LanguageStore
-    @State private var direction = ""
-    @State private var title = ""
-    @State private var estimatedMinutes = 25
-    @State private var priority: TaskPriority = .normal
+    @ObservedObject var draft: QuickCaptureDraft
+    var close: (() -> Void)?
+    @State private var reference = Date()
     @State private var didSave = false
-    @State private var saveFailed = false
+    @FocusState private var titleFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        let entry = draft.preview(at: reference)
+        let canSave = TaskItem.hasTitle(entry.title)
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("TASKDECK // QUICK INJECT")
-                        .font(.system(size: 8, weight: .black))
-                        .tracking(1.0)
-                        .foregroundStyle(DeckTheme.cyan)
-                    Text(language.text("菜单栏快速添加", "Menu Bar Quick Add"))
-                        .font(.system(size: 14, weight: .black))
-                }
+                Text(language.text("快速添加", "Quick Capture"))
+                    .font(.system(size: 15, weight: .black))
                 Spacer()
-                if didSave {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(DeckTheme.lime)
+                Toggle(language.text("解析详情", "Parse details"), isOn: $draft.parseDetails)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 10, weight: .semibold))
+                    .help(language.text("关闭后，将整行作为任务名称。", "Turn off to keep the entire line as the title."))
+                if let close {
+                    Button(action: close) {
+                        Image(systemName: "xmark").frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(language.text("关闭并保留草稿", "Close and keep draft"))
                 }
             }
+            VStack(alignment: .leading, spacing: 6) {
+                TextField(language.text("输入任务", "Enter a task"), text: $draft.raw)
+                    .quickAddField()
+                    .focused($titleFocused)
+                    .onSubmit(save)
+                    .accessibilityLabel(language.text("任务描述", "Task description"))
+                Text(language.text("示例  撰写初稿 @明天/14:30 30m #设计 !1", "e.g. Draft @tomorrow/14:30 30m #Design !1"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(DeckTheme.muted)
+            }
 
+            preview(entry)
             VStack(alignment: .leading, spacing: 5) {
-                Text(language.text("大方向 · 可搜索或新建", "Direction · Search or create").uppercased())
-                    .font(.system(size: 7, weight: .black))
-                    .foregroundStyle(DeckTheme.cyan)
+                Text(language.text("方向", "Direction").uppercased())
+                    .font(.system(size: 8, weight: .black))
+                    .foregroundStyle(DeckTheme.muted)
                 DirectionInputField(
-                    direction: $direction,
+                    direction: entry.direction.map { .constant($0) } ?? $draft.direction,
                     directions: store.directions,
                     compact: true
                 )
+                .disabled(entry.direction != nil)
             }
-            TextField(language.text("精准任务描述", "Precise task description"), text: $title)
-                .quickAddField()
-                .onSubmit(save)
-                .accessibilityLabel(language.text("精准任务描述", "Precise task description"))
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(language.text("预计时间", "Estimate").uppercased())
-                    .font(.system(size: 7, weight: .black))
+                    .font(.system(size: 8, weight: .black))
                     .foregroundStyle(DeckTheme.muted)
-                DurationInputField(estimatedMinutes: $estimatedMinutes, showsHint: false)
+                DurationInputField(
+                    estimatedMinutes: entry.estimatedMinutes.map { .constant($0) } ?? $draft.estimatedMinutes,
+                    showsHint: false
+                )
+                .id(entry.estimatedMinutes)
+                .disabled(entry.estimatedMinutes != nil)
             }
 
-            Picker(language.text("优先级", "Priority"), selection: $priority) {
+            Picker(language.text("优先级", "Priority"), selection: entry.priority.map { .constant($0) } ?? $draft.priority) {
                 ForEach(TaskPriority.allCases) { item in
                     Text(item.title(in: language.current)).tag(item)
                 }
             }
-            .labelsHidden()
+            .disabled(entry.priority != nil)
             .frame(maxWidth: .infinity)
-            .accessibilityLabel(language.text("优先级", "Priority"))
+            .font(.system(size: 10, weight: .medium))
 
             Button(action: save) {
-                Label(language.text("写入任务队列", "Add to Task Queue"), systemImage: "plus")
-                    .font(.system(size: 10, weight: .black))
+                Label(language.text("添加任务", "Add Task"), systemImage: "plus")
+                    .font(.system(size: 11, weight: .black))
                     .foregroundStyle(DeckTheme.void)
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
@@ -227,49 +425,73 @@ private struct MenuBarQuickAddView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canSave)
-            .keyboardShortcut(.defaultAction)
 
-            if saveFailed {
-                TaskSaveFailureNotice()
-            } else {
-                Label(
-                    "\(TaskFilter.inbox.title(in: language.current)) · \(TaskDateFilter.unscheduled.title(in: language.current)) · ⌘4",
-                    systemImage: TaskFilter.inbox.symbol
-                )
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(DeckTheme.muted)
+            Group {
+                if draft.saveFailed {
+                    TaskSaveFailureNotice()
+                } else if didSave && draft.raw.isEmpty {
+                    Label(language.text("已添加", "Task added"), systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(DeckTheme.lime)
+                } else {
+                    Text(entry.hasTokens
+                         ? language.text("修改上方文字，或关闭解析以保留原文。", "Edit the line or turn off parsing to keep it as typed.")
+                         : language.text("按回车添加。未指定日期的任务将进入收件箱。", "Return adds the task. Undated tasks go to Inbox."))
+                        .foregroundStyle(DeckTheme.muted)
+                }
             }
+            .font(.system(size: 9, weight: .medium))
+            .frame(height: 26, alignment: .topLeading)
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: 360)
         .background(DeckTheme.void)
         .foregroundStyle(DeckTheme.text)
         .fontDesign(.monospaced)
         .environment(\.colorScheme, .dark)
+        .onAppear {
+            reference = Date()
+            titleFocused = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in reference = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in reference = Date() }
     }
 
-    private var canSave: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private func preview(_ entry: QuickEntry) -> some View {
+        let direction = (entry.direction ?? draft.direction).trimmingCharacters(in: .whitespacesAndNewlines)
+        let estimate = DailyPlan.duration(entry.estimatedMinutes ?? draft.estimatedMinutes)
+        let priority = (entry.priority ?? draft.priority).title(in: language.current)
+        let date = entry.dueAt?.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(language.current.locale))
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(TaskItem.hasTitle(entry.title) ? entry.title : language.text("任务预览", "Task preview"))
+                .font(.system(size: 12, weight: .bold))
+                .lineLimit(1)
+                .help(entry.title)
+            HStack {
+                Label(date ?? TaskFilter.inbox.title(in: language.current), systemImage: date == nil ? "tray" : "calendar")
+                Spacer()
+                Text("\(estimate) · \(priority)")
+            }
+            .foregroundStyle(DeckTheme.cyan)
+            Text(direction.isEmpty ? language.text("未分类", "Uncategorized") : direction)
+                .foregroundStyle(DeckTheme.muted)
+                .lineLimit(1)
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .padding(10)
+        .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func save() {
-        guard canSave else { return }
-        guard store.add(
-            direction: direction,
-            title: title,
-            estimatedMinutes: estimatedMinutes,
-            priority: priority,
-            dueAt: nil,
-            reminderEnabled: false
-        ) != nil else {
-            didSave = false
-            saveFailed = true
-            return
+        // Let the text input system finish choosing an IME candidate first.
+        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        guard draft.save(to: store, at: reference) else { return }
+        if let close {
+            close()
+        } else {
+            titleFocused = true
+            didSave = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { didSave = false }
         }
-        saveFailed = false
-        title = ""
-        didSave = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { didSave = false }
     }
 }
 

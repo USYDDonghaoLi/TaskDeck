@@ -9,6 +9,8 @@ struct WebArchiveCheck {
         case "export":
             let archive = fixture(paused: arguments[2] == "paused")
             FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(archive))
+        case "planning":
+            try verifyPlanning(zone: arguments[2])
         case "verify":
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let original = try load(directory.appendingPathComponent("native.json"))
@@ -25,7 +27,51 @@ struct WebArchiveCheck {
             precondition(copy.focusSessions == original.focusSessions, "Focus history changed during web import/export")
             verifyEdits(edited, original: original)
         default:
-            preconditionFailure("Expected export or verify")
+            preconditionFailure("Expected export, verify or planning")
+        }
+    }
+
+    private struct PlanningFixture: Decodable {
+        struct Entry: Decodable {
+            var raw, title: String
+            var direction, priority: String?
+            var dueAt: Date?
+            var estimatedMinutes: Int?
+            var isInbox, hasTokens: Bool
+        }
+        struct Slot: Decodable {
+            var minutes: Int
+            var ids: [UUID]
+            var remaining: [Int]
+        }
+        var now: Date
+        var entries: [Entry]
+        var deck: TaskDeckArchive
+        var slots: [Slot]
+    }
+
+    private static func verifyPlanning(zone: String) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        let input = try decoder.decode(PlanningFixture.self, from: data)
+        var calendar = Calendar(identifier: .gregorian)
+        guard let timeZone = TimeZone(identifier: zone) else { preconditionFailure("Unknown time zone") }
+        calendar.timeZone = timeZone
+        for item in input.entries {
+            let result = QuickEntry.parse(item.raw, now: input.now, calendar: calendar)
+            guard result.title == item.title, result.direction == item.direction,
+                  result.priority?.rawValue == item.priority, result.estimatedMinutes == item.estimatedMinutes,
+                  result.dueAt == item.dueAt, result.isInbox == item.isInbox, result.hasTokens == item.hasTokens else {
+                preconditionFailure("Quick entry mismatch in \(zone): \(item.raw) -> \(result) vs \(item)")
+            }
+        }
+        for slot in input.slots {
+            let result = SlotSuggestion.matches(tasks: input.deck.tasks, sessions: input.deck.focusSessions,
+                                                 activeID: input.deck.activeFocus?.taskID, minutes: slot.minutes,
+                                                 now: input.now, calendar: calendar)
+            precondition(result.map(\.task.id) == slot.ids && result.map(\.remainingSeconds) == slot.remaining,
+                         "Time slot mismatch in \(zone) for \(slot.minutes) minutes")
         }
     }
 

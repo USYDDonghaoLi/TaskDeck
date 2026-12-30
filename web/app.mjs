@@ -1,5 +1,6 @@
 import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, trashTask, restoreTask,
-  focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview} from './model.mjs';
+  focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
+  parseQuickEntry, slotSuggestions} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
 const modal = $('#modal');
@@ -113,6 +114,7 @@ try {
   }
 }
 let view = 'today', direction = '', sort = 'default', selected = '', today = dayKey();
+let slotMinutes = null;
 let toastTimeout;
 function toast(message) {
   clearTimeout(toastTimeout);
@@ -226,12 +228,43 @@ function renderList() {
   const groupDone = !!q || view==='today';
   const shown = tasks.filter(t=>!groupDone||!t.completedAt);
   const finished = groupDone ? tasks.filter(t=>t.completedAt) : [];
-  $('#listHead').innerHTML = `<h2>${q?'Matches':view==='completed'?'Finished':view==='trash'?'Deleted':'Tasks'} <span class="badge">${shown.length}</span></h2>
-    <label class="selectLabel">${icon('sort')}<select aria-label="Sort tasks" id="sort">${[['default','Default order'],['due','Due date'],['estimate','Longest first'],['newest','Newest first']].map(([key,label])=>option(key,label,sort)).join('')}</select>${icon('down')}</label>`;
+  $('#listHeading').innerHTML = `${q?'Matches':view==='completed'?'Finished':view==='trash'?'Deleted':'Tasks'} <span class="badge">${shown.length}</span>`;
+  $('#sort').value = sort;
+  renderSlots();
   $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} Completed <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
     (tasks.length?'':`<p class="empty">${q?'No matching tasks.':view==='trash'?'Trash is empty.':view==='completed'?'Completed tasks will appear here.':'No tasks here yet.'}</p>`);
   $('#quick').hidden = !!q || ['trash','completed','overdue'].includes(view);
+  renderQuickPreview();
 }
+
+function renderSlots() {
+  const picker = $('#slotPicker'), results = $('#slotResults');
+  picker.hidden = !!query() || !(view === 'today' || (view === 'all' && direction));
+  for (const control of picker.querySelectorAll('button')) {
+    control.setAttribute('aria-pressed', String(Number(control.dataset.minutes) === slotMinutes));
+  }
+  results.hidden = picker.hidden || !slotMinutes;
+  if (results.hidden) {
+    results.replaceChildren();
+    return;
+  }
+  const suggestions = slotSuggestions(state.deck, slotMinutes)
+    .filter(({task}) => !direction || task.direction === direction).slice(0, 3);
+  const action = state.deck.activeFocus ? 'Switch focus to' : 'Start focus on';
+  const hadFocus = results.contains(document.activeElement);
+  results.innerHTML = suggestions.length ? suggestions.map(({task, remainingSeconds}) => {
+    const remaining = Math.ceil(remainingSeconds / 60) + 'm left';
+    const when = !task.dueAt ? 'Inbox' : dayKey(task.dueAt) === today ? 'Today' : 'Overdue';
+    const label = `${action} ${task.title} · ${when} · ${remaining}`;
+    return `<button type="button" class="slotMatch" data-id="${task.id}" data-action="play"
+        title="${esc(label)}" aria-label="${esc(label)}">
+      ${icon('play')}<span class="slotName">${esc(task.title)}</span>
+      <span>${when}</span><strong>${remaining}</strong>
+    </button>`;
+  }).join('') : `<p>No tasks fit ${slotMinutes} minutes. Try another time.</p>`;
+  if (hadFocus) picker.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+}
+
 function targetDay() {
   return view==='inbox'?null:dateAt(view==='tomorrow'?1:0);
 }
@@ -430,7 +463,14 @@ document.addEventListener('click',e=>{
   }
 });
 $('#query').oninput=()=>{renderNav();renderList();};
-$('#listHead').onchange=e=>{sort=e.target.value;renderList();};
+$('#sort').onchange=e=>{sort=e.target.value;renderList();};
+$('#slotPicker').onclick = e => {
+  const control = e.target.closest('[data-minutes]');
+  if (!control) return;
+  const minutes = Number(control.dataset.minutes);
+  slotMinutes = slotMinutes === minutes ? null : minutes;
+  renderSlots();
+};
 $('#focus').onchange=e=>{
   const input=e.target;
   if(input.id==='choose') {
@@ -445,13 +485,68 @@ $('#focus').onchange=e=>{
     if(!change(deck=>saveTask(deck,{id:selected,subtasks}))) input.checked=!input.checked;
   }
 };
-$('#quick').onsubmit=e=>{
-  e.preventDefault();
-  const field=$('#quick input');
-  if(change(deck=>saveTask(deck,{title:field.value,direction,dueAt:targetDay()}))) field.value='';
+const quickField = $('#quick input');
+let literalTitle = false, composing = false;
+
+// Preview and save resolve missing fields against the same list context.
+function quickDraft() {
+  const parsed = parseQuickEntry(quickField.value);
+  const values = literalTitle ? {} : parsed;
+  const task = {
+    title: values.title ?? quickField.value.trim(),
+    direction: values.direction ?? direction,
+    dueAt: values.isInbox ? null : values.dueAt ?? targetDay(),
+    estimatedMinutes: values.estimatedMinutes ?? 25,
+    priority: values.priority ?? 'normal'
+  };
+  const schedule = task.dueAt ? dayKey(task.dueAt) + ' ' + time(task.dueAt) : 'Inbox';
+  return {task, schedule, hasTokens: parsed.hasTokens};
+}
+
+function renderQuickPreview() {
+  if (!quickField.value.trim()) literalTitle = false;
+  const {task, schedule, hasTokens} = quickDraft();
+  $('#quickHint').hidden = hasTokens;
+  $('#quickPreview').hidden = !hasTokens;
+  quickField.setAttribute('aria-describedby', hasTokens ? 'quickSummary' : 'quickHint');
+  if (!hasTokens) return;
+  $('#quickSummary strong').textContent = task.title;
+  $('#quickSummary span').textContent = [
+    schedule, minutes(task.estimatedMinutes), task.direction || 'Uncategorized', task.priority
+  ].join(' · ');
+  $('#quickToggle').textContent = literalTitle ? 'Use detected fields' : 'Use as typed';
+}
+
+quickField.addEventListener('compositionstart', () => { composing = true; });
+quickField.addEventListener('compositionend', () => { composing = false; renderQuickPreview(); });
+quickField.onkeydown = event => {
+  // Safari can end composition before dispatching its Enter keydown.
+  if (event.key === 'Enter' && (composing || event.isComposing || event.keyCode === 229)) event.preventDefault();
+};
+quickField.oninput = () => { if (!composing) renderQuickPreview(); };
+$('#quickToggle').onclick = () => {
+  literalTitle = !literalTitle;
+  renderQuickPreview();
+  quickField.focus({preventScroll: true});
+};
+$('#quick').onsubmit = event => {
+  event.preventDefault();
+  if (composing) return;
+  const {task, hasTokens, schedule} = quickDraft();
+  if (change(deck => saveTask(deck, task))) {
+    if (hasTokens) toast(`Task added · ${schedule}`);
+    quickField.value = '';
+    renderQuickPreview();
+  }
 };
 document.addEventListener('keydown',e=>{
   if(modal.open||e.isComposing||e.ctrlKey||e.altKey||e.metaKey) return;
+  if (e.key === 'Escape' && slotMinutes && e.target.closest('#slotPicker, #slotResults')) {
+    $('#slotPicker [aria-pressed=true]').focus({preventScroll:true});
+    slotMinutes = null;
+    renderSlots();
+    return;
+  }
   if(e.key==='Escape') drawer(false);
   if(e.target.matches('input,textarea,select')) return;
   if(e.key==='/') {e.preventDefault();$('#query').focus();}

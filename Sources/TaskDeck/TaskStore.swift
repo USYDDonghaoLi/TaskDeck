@@ -2,6 +2,177 @@ import Combine
 import Foundation
 import WidgetKit
 
+struct QuickEntry: Equatable, Sendable {
+    let title: String
+    var estimatedMinutes: Int?
+    var direction: String?
+    var priority: TaskPriority?
+    var dueAt: Date?
+    var isInbox = false
+
+    var hasTokens: Bool {
+        estimatedMinutes != nil || direction != nil || priority != nil || dueAt != nil || isInbox
+    }
+
+    private enum Schedule {
+        case inbox
+        case date(Date)
+    }
+
+    // Match JavaScript trim and whitespace splitting, including pasted byte-order marks.
+    private static let whitespace = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{FEFF}"))
+        .subtracting(CharacterSet(charactersIn: "\u{0085}\u{200B}"))
+    private static let directionPattern = try? NSRegularExpression(pattern: #"\A#\p{L}[\p{L}\p{M}\p{Nd}_-]*\z"#)
+
+    static func parse(_ raw: String, now: Date = Date(), calendar: Calendar = .current) -> QuickEntry {
+        let literal = QuickEntry(title: raw.trimmingCharacters(in: whitespace))
+        let words = literal.title.unicodeScalars.split(whereSeparator: whitespace.contains).map { Substring($0) }
+        guard words.count > 1 else { return literal }
+
+        // Keep every occurrence of an ambiguous field in the title. Token kinds
+        // have disjoint syntax, so each recognized word contributes exactly once.
+        var recognized = 0
+        var consumed = Set<Int>()
+        func single<Value>(_ read: (Substring) -> Value?) -> Value? {
+            var count = 0
+            var match: (index: Int, value: Value)?
+            for (index, word) in words.enumerated() {
+                guard let value = read(word) else { continue }
+                count += 1
+                match = (index, value)
+            }
+            recognized += count
+            guard count == 1, let match else { return nil }
+            consumed.insert(match.index)
+            return match.value
+        }
+
+        let duration = single(parseDuration)
+        let direction = single { word -> String? in
+            guard word.first == "#" else { return nil }
+            let token = String(word)
+            let range = NSRange(token.startIndex..., in: token)
+            guard directionPattern?.firstMatch(in: token, range: range) != nil else { return nil }
+            return String(word.dropFirst())
+        }
+        let priority = single { word -> TaskPriority? in
+            switch word {
+            case "!1": return .urgent
+            case "!2": return .important
+            case "!3": return .normal
+            default: return nil
+            }
+        }
+        let schedule = single { parseSchedule($0, now: now, timeZone: calendar.timeZone) }
+        guard !consumed.isEmpty, recognized < words.count else { return literal }
+        let title = words.indices.filter { !consumed.contains($0) }.map { words[$0] }.joined(separator: " ")
+        var entry = QuickEntry(title: title, estimatedMinutes: duration, direction: direction, priority: priority)
+        switch schedule {
+        case .inbox: entry.isInbox = true
+        case .date(let date): entry.dueAt = date
+        case nil: break
+        }
+        return entry
+    }
+
+    private static func number(_ text: Substring) -> Int? {
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Int(text)
+    }
+
+    private static func parseDuration(_ word: Substring) -> Int? {
+        guard let first = word.utf8.first, (48...57).contains(first) else { return nil }
+        let parts = word.lowercased().split(separator: "h", omittingEmptySubsequences: false)
+        if parts.count == 1 {
+            guard parts[0].last == "m", let minutes = number(parts[0].dropLast()),
+                  (1...TaskItem.maximumEstimatedMinutes).contains(minutes) else { return nil }
+            return minutes
+        }
+        guard parts.count == 2, let hours = number(parts[0]), (1...60).contains(hours) else { return nil }
+        if parts[1].isEmpty { return hours * 60 }
+        guard parts[1].last == "m", parts[1].count <= 3, let minutes = number(parts[1].dropLast()),
+              (1...59).contains(minutes), hours * 60 + minutes <= TaskItem.maximumEstimatedMinutes else { return nil }
+        return hours * 60 + minutes
+    }
+
+    private static func parseSchedule(_ word: Substring, now: Date, timeZone: TimeZone) -> Schedule? {
+        guard word.first == "@" else { return nil }
+        let text = word.dropFirst().lowercased()
+        if text == "inbox" || text == "收件箱" { return .inbox }
+        let pieces = text.split(separator: "/", omittingEmptySubsequences: false)
+        guard pieces.count <= 2 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var parts: DateComponents
+        switch pieces[0] {
+        case "today", "今天":
+            parts = calendar.dateComponents([.year, .month, .day], from: now)
+        case "tomorrow", "明天":
+            guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) else { return nil }
+            parts = calendar.dateComponents([.year, .month, .day], from: tomorrow)
+        default:
+            let day = pieces[0].split(separator: "-", omittingEmptySubsequences: false)
+            guard day.map(\.count) == [4, 2, 2], let year = number(day[0]),
+                  let month = number(day[1]), let date = number(day[2]) else { return nil }
+            // Use complete Gregorian years shared by both clients.
+            guard (1583...9999).contains(year) else { return nil }
+            parts = DateComponents(year: year, month: month, day: date)
+        }
+        parts.hour = 9
+        parts.minute = 0
+        if pieces.count == 2 {
+            let clock = pieces[1].split(separator: ":", omittingEmptySubsequences: false)
+            guard clock.map(\.count) == [2, 2], let hour = number(clock[0]),
+                  let minute = number(clock[1]) else { return nil }
+            parts.hour = hour
+            parts.minute = minute
+        }
+        // Reject normalized dates and daylight-saving gaps. Backups require
+        // a four-digit UTC year even when the local day is still in range.
+        guard let date = calendar.date(from: parts), calendar.date(date, matchesComponents: parts) else { return nil }
+        calendar.timeZone = .gmt
+        guard calendar.component(.year, from: date) <= 9999 else { return nil }
+        return .date(date)
+    }
+}
+
+struct SlotSuggestion: Equatable, Sendable {
+    let task: TaskItem
+    let remainingSeconds: Int
+
+    static func matches(
+        tasks: [TaskItem], sessions: [FocusSession], activeID: UUID?, minutes: Int,
+        now: Date = Date(), calendar: Calendar = .current
+    ) -> [SlotSuggestion] {
+        guard minutes > 0, let tomorrow = calendar.dateInterval(of: .day, for: now)?.end else { return [] }
+        let limit = min(minutes, TaskItem.maximumEstimatedMinutes) * 60
+        var recorded = [UUID: Int]()
+        for session in sessions {
+            recorded[session.taskID, default: 0] += session.durationSeconds
+        }
+        return tasks.compactMap { task -> SlotSuggestion? in
+            guard !task.isCompleted, !task.isDeleted, task.id != activeID,
+                  task.dueAt.map({ $0 < tomorrow }) ?? true else { return nil }
+            let remaining = task.estimatedMinutes * 60 - recorded[task.id, default: 0]
+            guard remaining > 0, remaining <= limit else { return nil }
+            return SlotSuggestion(task: task, remainingSeconds: remaining)
+        }.sorted { left, right in
+            if left.task.priority != right.task.priority {
+                return left.task.priority.sortOrder > right.task.priority.sortOrder
+            }
+            switch (left.task.dueAt, right.task.dueAt) {
+            case let (a?, b?) where a != b: return a < b
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: break
+            }
+            if left.remainingSeconds != right.remainingSeconds { return left.remainingSeconds > right.remainingSeconds }
+            return left.task.id.uuidString < right.task.id.uuidString
+        }
+    }
+}
+
 @MainActor
 final class TaskStore: ObservableObject {
     @Published private(set) var tasks: [TaskItem] = []
@@ -129,6 +300,7 @@ final class TaskStore: ObservableObject {
         recurrence: TaskRecurrence = .none,
         subtasks: [Subtask] = []
     ) -> TaskItem? {
+        guard TaskItem.hasTitle(title) else { return nil }
         let task = TaskItem(
             direction: direction,
             title: title,
@@ -149,6 +321,7 @@ final class TaskStore: ObservableObject {
 
     @discardableResult
     func update(_ task: TaskItem) -> TaskItem? {
+        guard TaskItem.hasTitle(task.title) else { return nil }
         var updated: TaskItem?
         let changed = mutateTasks(reason: "task-edit") { persistedTasks in
             guard let index = persistedTasks.firstIndex(where: {

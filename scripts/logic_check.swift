@@ -12,6 +12,8 @@ struct LogicCheck {
         try checkCorruptDatabaseProtection()
         try checkSchedulesAndWidgetCompletion()
         try checkDailyPlanning()
+        checkQuickEntry()
+        checkSlotSuggestions()
         try checkTaskLifecycleAndBackups()
         try checkTrashUndoAndSafeRestore()
         try checkVersionOneDatabaseMigration()
@@ -23,7 +25,121 @@ struct LogicCheck {
         try checkArchiveRoundTrip()
         try checkCompletionStreak()
         checkLanguagePreference()
-        print("TaskDeck storage, migration, backup, editing, planning, focus, widget and JSON checks passed")
+        print("TaskDeck storage, migration, backup, editing, planning, quick entry, slots, focus, widget and JSON checks passed")
+    }
+
+    private static func checkQuickEntry() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        }
+        let now = date(2026, 3, 7, 16)
+        func parse(_ raw: String) -> QuickEntry {
+            QuickEntry.parse(raw, now: now, calendar: calendar)
+        }
+        let full = parse("  !1 Write   @ToMoRrOw/09:15  release\t#Studio_设计-7 01H05M   ")
+        precondition(full.hasTokens && full.title == "Write release")
+        precondition(full.estimatedMinutes == 65 && full.direction == "Studio_设计-7" && full.priority == .urgent)
+        precondition(full.dueAt == date(2026, 3, 8, 9, 15) && !full.isInbox)
+        let plain = parse("  Draft   with\ttabs  ")
+        precondition(!plain.hasTokens && plain.title == "Draft   with\ttabs")
+        precondition(!parse("  \t ").hasTokens && parse("  \t ").title.isEmpty)
+        precondition(parse("Work 30m").dueAt == nil && !parse("Work 30m").isInbox)
+        precondition(parse("\u{FEFF}Work\u{FEFF}30m").estimatedMinutes == 30)
+        precondition(!parse("Work\u{0085}!1").hasTokens)
+        precondition(parse("Work @TODAY").dueAt == date(2026, 3, 7, 9))
+        precondition(parse("Work @今天/00:00").dueAt == date(2026, 3, 7, 0))
+        precondition(parse("Work @明天").dueAt == date(2026, 3, 8, 9))
+        precondition(parse("Work @tomorrow/03:00").dueAt == date(2026, 3, 8, 3))
+        precondition(parse("Work @2028-02-29/23:59").dueAt == date(2028, 2, 29, 23, 59))
+        precondition(parse("Work @1583-01-01").dueAt == date(1583, 1, 1, 9))
+        precondition(parse("Work @9999-12-31/15:59").dueAt == date(9999, 12, 31, 15, 59))
+        let overlap = parse("Work @2026-11-01/01:30")
+        precondition(overlap.dueAt == ISO8601DateFormatter().date(from: "2026-11-01T08:30:00Z"))
+        var otherCalendar = Calendar(identifier: .buddhist)
+        otherCalendar.timeZone = calendar.timeZone
+        let gregorian = QuickEntry.parse("Work @2026-03-08", now: now, calendar: otherCalendar)
+        precondition(gregorian.dueAt == date(2026, 3, 8, 9))
+        for token in ["@INBOX", "@收件箱"] {
+            let entry = parse("Work \(token) !3")
+            precondition(entry.isInbox && entry.dueAt == nil && entry.priority == .normal)
+        }
+        for (word, minutes) in ["1m": 1, "05M": 5, "24h": 1440, "1h30m": 90, "59h59m": 3599,
+                                "60h": 3600, "3600m": 3600] {
+            precondition(parse("Work \(word)").estimatedMinutes == minutes)
+        }
+        let mixed = parse("Work #123 @later #Cafe\u{301}-2 !2 9m,")
+        precondition(mixed.direction == "Cafe\u{301}-2" && mixed.priority == .important)
+        precondition(mixed.title == "Work #123 @later 9m,")
+
+        for token in [
+            "0m", "-9m", "0h5m", "60h1m", "1h00m", "1h003m", "1h60m", "1.5h", "3601m", "３m",
+            "18446744073709551616h", "@", "@today/", "@today/9:00", "@today/24:00", "@today/23:60",
+            "@today/90:00", "@inbox/11:45", "@today/09:00/", "@2026-3-07", "@2025-02-29",
+            "@1582-12-31", "@9999-12-31/16:00", "@2026-04-31", "@2026-03-08/02:30",
+            "@tomorrow/02:00", "@tomorrow/０３:00", "#", "#123", "#-abc", "#Name.", "#a\u{200D}",
+            "x#Tag", "!4", "!１"
+        ] {
+            let raw = "Keep   \(token)"
+            let entry = parse(raw)
+            precondition(!entry.hasTokens && entry.title == raw, "Invalid token consumed: \(token)")
+        }
+        for raw in ["!1", "@today  20m #A", "!1 !2 15m", "Work   !2 !3  #A #B  10m 10m @inbox @today"] {
+            let entry = parse(raw)
+            precondition(!entry.hasTokens && entry.title == raw)
+        }
+        let repeated = parse("Write #A  #B  @today @inbox 20m !1 !2")
+        precondition(repeated.title == "Write #A #B @today @inbox !1 !2")
+        precondition(repeated.estimatedMinutes == 20 && !repeated.isInbox && repeated.dueAt == nil)
+    }
+
+    private static func checkSlotSuggestions() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 11))!
+        let tomorrow = calendar.dateInterval(of: .day, for: now)!.end
+        let earlier = now.addingTimeInterval(-86_400)
+        func task(_ id: Int, _ minutes: Int, _ due: Date? = nil, _ priority: TaskPriority = .normal) -> TaskItem {
+            TaskItem(id: UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", id))!,
+                     direction: "Test", title: "Task \(id)", estimatedMinutes: minutes, priority: priority, dueAt: due)
+        }
+        var revised = task(1, 55, now, .urgent)
+        revised.estimatedMinutes = 20
+        let late = task(2, 5, earlier, .urgent)
+        let inbox = task(3, 15, nil, .urgent)
+        let important = task(4, 10, earlier, .important)
+        let lastSecond = task(5, 1, tomorrow.addingTimeInterval(-1))
+        let tieA = task(6, 14)
+        let tieB = task(7, 14)
+        let shorter = task(8, 10)
+        let overByOne = task(9, 20)
+        let spent = task(10, 1)
+        let exceeded = task(11, 1)
+        var completed = task(12, 1)
+        completed.completedAt = now
+        var deleted = task(13, 1)
+        deleted.deletedAt = now
+        let active = task(14, 1)
+        let tasks = [shorter, tieB, lastSecond, important, late, inbox, tieA, revised, overByOne, spent,
+                     exceeded, completed, deleted, active, task(15, 1, tomorrow), task(16, 31), task(17, 61)]
+        func session(_ task: TaskItem, _ seconds: Int, end: Date) -> FocusSession {
+            FocusSession(taskID: task.id, taskTitle: task.title, direction: task.direction,
+                         startedAt: end.addingTimeInterval(-Double(seconds)), endedAt: end, durationSeconds: seconds)
+        }
+        let sessions = [session(revised, 200, end: earlier), session(revised, 100, end: now),
+                        session(lastSecond, 59, end: now), session(overByOne, 299, end: now),
+                        session(spent, 60, end: now), session(exceeded, 61, end: now)]
+        func matches(_ minutes: Int) -> [SlotSuggestion] {
+            SlotSuggestion.matches(tasks: tasks, sessions: sessions, activeID: active.id,
+                                   minutes: minutes, now: now, calendar: calendar)
+        }
+        let fits = matches(15)
+        precondition(fits.map(\.task.id) == [late, revised, inbox, important, lastSecond, tieA, tieB, shorter].map(\.id))
+        precondition(fits.map(\.remainingSeconds) == [300, 900, 900, 600, 1, 840, 840, 600])
+        precondition(matches(0).isEmpty && matches(-1).isEmpty)
+        precondition(matches(30).count == 9 && matches(60).count == 10 && matches(Int.max).count == 11)
+        precondition(matches(30).first { $0.task.id == overByOne.id }?.remainingSeconds == 901)
     }
 
     @MainActor

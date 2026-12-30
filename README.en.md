@@ -12,6 +12,12 @@ Web data stays in the current browser. Transfer JSON backups manually through **
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
+## Capture a task and fill a gap
+
+Type `Draft @tomorrow/14:30 30m #Design !1` in the Mac menu bar or below the web task list. Check the preview and press Return to schedule an urgent 30-minute Design task for 2:30 PM tomorrow. Turn off parsing to keep the whole line. On Mac, you can enable the global shortcut `⌃⌥⌘N` in Settings.
+
+Choose 15, 30 or 60 minutes in Today or a direction. Suggestions subtract recorded focus from the current estimate and rank urgent tasks first. Starting focus keeps the task's scheduled date. See the [syntax and matching rules](docs/WEB.md#quick-entry).
+
 ## Review your estimates
 
 Suppose you plan 60 minutes, revise that to 90 and record 85 minutes of focus. Your daily budget uses 90 minutes. The completion report compares all 85 recorded minutes with the original 60 and shows +25 minutes (+42%). Only completed tasks with recorded focus count toward the comparison. An explicit zero counts. Tasks with no sessions appear as untracked.
@@ -183,6 +189,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.6.0 (Build 21).
+Current version: TaskDeck 2.7.0 (Build 22).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

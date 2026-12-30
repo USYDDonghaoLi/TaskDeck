@@ -30,3 +30,7 @@ for state in paused running; do
     "$WORK_DIR/archive-check" verify "$WORK_DIR"
 done
 print "TaskDeck macOS and web archive checks passed (paused and running timers)."
+
+for zone in Asia/Shanghai America/Los_Angeles; do
+    TZ="$zone" node web-tests/planning-parity.mjs "$WORK_DIR/archive-check"
+done

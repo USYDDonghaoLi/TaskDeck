@@ -43,6 +43,10 @@ struct TaskBoardView: View {
                     if filter == .today || filter == .inbox || filter == .overdue {
                         TodayPulse(compact: filter != .today)
                     }
+                    if (filter == .today || (filter == .allTasks && direction != nil))
+                        && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        TimeSlotPicker(direction: direction, priorityFilter: priorityFilter, dateFilter: dateFilter)
+                    }
 
                     if groups.isEmpty {
                         EmptyTasksView(filter: filter)
@@ -86,6 +90,140 @@ struct TaskBoardView: View {
                 }
             }
         }
+    }
+}
+
+private struct TimeSlotPicker: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var experience: FocusExperienceController
+    @EnvironmentObject private var language: LanguageStore
+    @State private var minutes: Int?
+    @State private var couldNotStart = false
+
+    let direction: String?
+    let priorityFilter: TaskPriorityFilter
+    let dateFilter: TaskDateFilter
+
+    private var focusBlocked: Bool {
+        experience.pendingIdleReview != nil || experience.pomodoroBreak != nil
+    }
+
+    private func matches(for minutes: Int, now: Date) -> [SlotSuggestion] {
+        let candidates = store.tasks(for: .allTasks, direction: direction, priorityFilter: priorityFilter,
+                                     dateFilter: dateFilter, reference: now)
+        return SlotSuggestion.matches(tasks: candidates, sessions: focus.sessions, activeID: focus.active?.taskID,
+                                      minutes: minutes, now: now)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Label("Time available", systemImage: "clock")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DeckTheme.text)
+                Spacer(minLength: 4)
+                ForEach([15, 30, 60], id: \.self) { slot in
+                    let selected = minutes == slot
+                    Button {
+                        minutes = selected ? nil : slot
+                        couldNotStart = false
+                    } label: {
+                        Text("\(slot)m")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .frame(minWidth: 44, minHeight: 28)
+                            .background(selected ? DeckTheme.cyan : DeckTheme.panelRaised,
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .foregroundStyle(selected ? DeckTheme.void : DeckTheme.text)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(slot) minutes available")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(selected ? "Hide suggestions" : "Find tasks with up to \(slot) minutes remaining")
+                }
+            }
+            if minutes != nil && focusBlocked {
+                Text(experience.pendingIdleReview == nil
+                     ? "Finish your break before starting another task."
+                     : "Review your idle time before switching tasks.")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(DeckTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let minutes {
+                let suggestions = matches(for: minutes, now: Date())
+                Text(suggestions.isEmpty
+                     ? "Nothing fits. Try another slot or check your filters."
+                     : "Time left is based on your latest estimate and recorded focus.")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(DeckTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(suggestions.prefix(3), id: \.task.id) { suggestion in
+                    row(suggestion)
+                }
+                if couldNotStart {
+                    Label("Could not start focus. Check the task and timer, then try again.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DeckTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .deckPanel(radius: 12, padding: 12)
+    }
+
+    private func row(_ suggestion: SlotSuggestion) -> some View {
+        let task = suggestion.task
+        let remaining = (suggestion.remainingSeconds + 59) / 60
+        let action = focus.active == nil ? "Start" : "Switch"
+        let list: TaskFilter = task.dueAt.map { Calendar.current.isDateInToday($0) ? .today : .overdue } ?? .inbox
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(task.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(task.title)
+                Text("\(list.title(in: language.current)) · \(task.priority.title(in: language.current)) · \(task.displayDirection(in: language.current))")
+                    .font(.system(size: 10))
+                    .foregroundStyle(DeckTheme.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text("\(remaining)m left")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(DeckTheme.text)
+                .fixedSize()
+            Button { start(task.id) } label: {
+                Label(action, systemImage: "play.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 72, height: 28)
+                    .foregroundStyle(DeckTheme.cyan)
+                    .background(DeckTheme.cyan.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("\(action) focus on \(task.title), \(remaining) minutes left")
+            .help(focus.active == nil ? "Start focus" : "Save the current session and switch to this task")
+        }
+    }
+
+    private func start(_ id: UUID) {
+        guard let minutes, !focusBlocked else { return }
+        let previous = focus.active
+        store.refreshFromDisk()
+        focus.refreshFromDatabase()
+        let now = Date()
+        guard !focusBlocked, store.persistenceError == nil, focus.persistenceError == nil, focus.active == previous,
+              let choice = matches(for: minutes, now: now).first(where: { $0.task.id == id }),
+              focus.switchTo(choice.task, now: now) else {
+            couldNotStart = true
+            return
+        }
+        experience.recordRecentTask(id)
+        self.minutes = nil
+        couldNotStart = false
     }
 }
 

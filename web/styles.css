@@ -74,14 +74,42 @@ main{display:grid;grid-template-columns:minmax(0,1fr) clamp(286px,24vw,365px);ga
 .excess{color:#ffbd80;gap:3px}
 .excess .i{width:14px}
 #listHead,.sectionTitle,footer{display:flex;justify-content:space-between;align-items:center;gap:10px}
-#listHead{margin:29px 0 15px}
+#listHead{margin:25px 0 15px;flex-wrap:wrap;gap:12px 18px}
+#listHeading{margin-right:auto}
 #plan[hidden]+#listHead{margin-top:0}
 h2{font-size:18px;line-height:1.4;gap:10px;letter-spacing:-.35px;font-weight:610}
 .badge{background:#212b36;min-width:23px;justify-content:center;border:0;line-height:1.75;color:#acbbc9}
 .selectLabel{position:relative;gap:7px;font-size:12px}
+.selectLabel [data-icon]{pointer-events:none}
 .selectLabel .i{pointer-events:none;width:15px}
 .selectLabel select{padding:6px 20px 6px 23px;margin:0 -20px 0 -23px;cursor:pointer}
 select option{background:var(--panel);color:var(--text)}
+.tasks{container-type:inline-size}
+#slotPicker,.slotLabel,.slotMatch{display:flex;align-items:center;font-size:12px;color:var(--muted)}
+#slotPicker{gap:4px}
+.slotLabel{gap:6px;margin-right:5px}
+.slotLabel .i{width:15px}
+#slotPicker button{min-height:32px;min-width:42px;border-radius:8px;background:#19232e;border:1px solid var(--line);color:#bfcedc;font-variant-numeric:tabular-nums}
+#slotPicker button:hover{border-color:#466663}
+#slotPicker button[aria-pressed=true]{border-color:#438d7e;background:var(--tint);color:var(--accent)}
+#slotResults{background:#122327;border-radius:12px;border:1px solid #27433f;padding:2px 14px;margin-bottom:12px}
+#slotResults p{font-size:13px;color:#b5c8cd;padding:10px 0}
+.slotMatch{width:100%;gap:12px;min-height:43px;text-align:left}
+.slotMatch+.slotMatch{border-top:1px solid #223a3a}
+.slotName{flex:1;min-width:0;color:var(--text);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slotMatch .i,.slotMatch:hover .slotName,.slotMatch strong{color:var(--accent)}
+.slotMatch .i{width:15px}
+.slotMatch strong{font-weight:550;font-variant-numeric:tabular-nums}
+@container (max-width:550px){
+  #slotPicker{width:100%;gap:6px}
+  .slotLabel{margin-right:auto}
+  #slotPicker button{min-height:38px;min-width:45px}
+  .slotMatch{gap:8px;min-height:45px}
+}
+@container (max-width:300px){
+  .slotLabel .i{display:none}
+  #slotPicker{flex-wrap:wrap}
+}
 .task,#quick{display:flex;align-items:center;gap:15px;min-height:78px;padding:12px 17px;background:var(--panel);border:1px solid var(--line);border-radius:13px;margin-bottom:9px;transition:border-color .2s}
 .task:hover{border-color:#3b4a5a}
 .task.current{border-color:#34796e;background:#152728}
@@ -111,9 +139,16 @@ summary{font-size:14px;gap:8px;margin:12px 0;list-style:none;color:#adbccc;font-
 summary::-webkit-details-marker{display:none}
 summary .i{width:16px;transform:rotate(-90deg)}
 details[open] summary .i{transform:none}
-#quick{width:100%;border-style:dashed;min-height:50px;background:transparent;padding:0 16px;font-size:14px}
-#quick button{width:32px;height:32px}
-#quick button:hover,#quick .plus{color:var(--accent)}
+#quick{display:block;width:100%;border-style:dashed;min-height:50px;background:transparent;padding:0 16px;font-size:14px}
+.quickLine{display:flex;align-items:center;gap:15px;min-height:48px}
+.quickLine button{width:34px;height:38px}
+.quickLine button:hover,#quick .plus,#quickToggle{color:var(--accent)}
+#quick:not(:focus-within) #quickHint{display:none}
+#quickHint{font-size:12px;padding-bottom:12px}
+#quickPreview{display:flex;align-items:center;gap:10px 15px;flex-wrap:wrap;border-top:1px solid var(--line);padding:11px 0 13px}
+#quickSummary{flex:1 1 215px;min-width:0;overflow-wrap:anywhere;font-size:12px}
+#quickSummary strong{display:block;color:var(--text);font-size:14px;font-weight:540;white-space:pre-wrap;margin-bottom:3px}
+#quickToggle{min-height:36px}
 .empty{padding:38px;text-align:center}
 .insights{min-width:0}
 .insights section{padding:19px 22px 22px}
