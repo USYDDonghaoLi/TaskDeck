@@ -24,6 +24,7 @@ struct LogicCheck {
         try checkPlannerMoves()
         checkSmartScheduleSlots()
         try checkSmartScheduleTransactions()
+        try checkDailyReview()
         checkQuickEntry()
         checkSlotSuggestions()
         try checkTaskLifecycleAndBackups()
@@ -685,6 +686,100 @@ struct LogicCheck {
             preconditionFailure("Do not undo across a workspace replacement")
         } catch SmartScheduleError.cannotUndo {}
         precondition(!store.canUndoSchedule)
+    }
+
+    private static func checkDailyReview() throws {
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        let day = ISO8601DateFormatter().date(from: "2026-03-08T08:00:00Z")!
+        let next = calendar.date(byAdding: .day, value: 1, to: day)!
+        precondition(next.timeIntervalSince(day) == 23 * 3_600)
+        let now = day.addingTimeInterval(42_000)
+        let yesterday = day.addingTimeInterval(-90)
+        let today = DayStamp.string(day, calendar: calendar)
+        let early = TaskItem(direction: "", title: "Previous week", estimatedMinutes: 40,
+                             dueAt: day.addingTimeInterval(-259_200))
+        let late = TaskItem(direction: "", title: "Yesterday", estimatedMinutes: 15, dueAt: yesterday,
+                            deadlineDay: today)
+        let open = TaskItem(direction: "", title: "Open", estimatedMinutes: 45,
+                            originalEstimatedMinutes: 20, dueAt: now)
+        let live = TaskItem(direction: "", title: "Timer", estimatedMinutes: 15, dueAt: day)
+        let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 10, deadlineDay: today)
+        let future = TaskItem(direction: "", title: "Next day", estimatedMinutes: 30, dueAt: next)
+        let done = TaskItem(direction: "", title: "Prior plan", estimatedMinutes: 12,
+                            originalEstimatedMinutes: 5, dueAt: yesterday, completedAt: day)
+        let point = TaskItem(direction: "", title: "Recorded zero", estimatedMinutes: 5,
+                             dueAt: now, completedAt: now)
+        let untracked = TaskItem(direction: "", title: "Untracked", estimatedMinutes: 25, completedAt: now)
+        let removed = TaskItem(direction: "", title: "Trash", estimatedMinutes: 10, dueAt: day,
+                               completedAt: now, deletedAt: now)
+        let tomorrow = TaskItem(direction: "", title: "Later", estimatedMinutes: 10, completedAt: next)
+        let tasks = [early, late, open, live, inbox, future, done, point, untracked, removed, tomorrow]
+        let missing = UUID()
+        let sessions = [
+            FocusSession(taskID: done.id, taskTitle: done.title, direction: "", startedAt: yesterday,
+                         endedAt: day.addingTimeInterval(30), durationSeconds: 120),
+            FocusSession(taskID: point.id, taskTitle: point.title, direction: "",
+                         startedAt: now, endedAt: now, durationSeconds: 0),
+            FocusSession(taskID: missing, taskTitle: "Historical title", direction: "",
+                         startedAt: day, endedAt: day.addingTimeInterval(40), durationSeconds: 40),
+            FocusSession(taskID: live.id, taskTitle: live.title, direction: "",
+                         startedAt: day, endedAt: day.addingTimeInterval(100), durationSeconds: 100),
+            FocusSession(taskID: open.id, taskTitle: open.title, direction: "",
+                         startedAt: next, endedAt: next.addingTimeInterval(12), durationSeconds: 12)
+        ]
+        var timer = ActiveFocus(taskID: live.id, taskTitle: live.title, direction: "", initiatedAt: day,
+                                estimatedMinutes: 15, runningSince: now.addingTimeInterval(-30), accumulatedSeconds: 100)
+        let review = DailyReview(tasks: tasks, sessions: sessions, active: timer, now: now, calendar: calendar,
+                                 topIDs: [open.id, done.id, removed.id], budgetMinutes: 60)
+        precondition(Set(review.carryover.map(\.id)) == [early.id, late.id])
+        precondition(Set(review.dueToday.map(\.id)) == [inbox.id, late.id])
+        precondition(review.plan.tasks.count == 3 && review.plan.plannedMinutes == 65 && review.plan.excessMinutes == 5)
+        precondition(review.tomorrowIDs == [early.id, late.id, open.id])
+        precondition(review.top.map(\.id) == [open.id, done.id] && review.topCompleted == 1)
+        precondition(Set(review.completed.map(\.id)) == [done.id, point.id, untracked.id])
+        precondition(review.completedRows.first { $0.id == done.id }?.seconds == 30)
+        precondition(review.completedRows.first { $0.id == done.id }?.estimatedMinutes == 12)
+        precondition(review.completedRows.first { $0.id == point.id }?.seconds == 0)
+        precondition(review.completedRows.first { $0.id == untracked.id }?.seconds == nil)
+        precondition(review.focusSeconds == 200 && review.otherFocus.count == 2)
+        precondition(review.otherFocus.first?.id == live.id && review.otherFocus.first?.seconds == 130)
+        precondition(review.otherFocus.last?.title == "Historical title" && review.otherFocus.last?.estimatedMinutes == nil)
+        timer.runningSince = nil
+        let paused = DailyReview(tasks: tasks, sessions: sessions, active: timer, now: now, calendar: calendar)
+        precondition(paused.tomorrowIDs == review.tomorrowIDs && paused.focusSeconds == 170)
+
+        let suite = "TaskDeckDailyReviewCheck-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = temporaryRoot("TaskDeckDailyReview")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try TaskDatabase(url: root.appendingPathComponent("taskdeck.sqlite3"))
+        try db.replaceTasks(tasks)
+        let original = try db.loadScheduleState()
+        var picks = DailyTopPicks(day: today, workspace: original.workspace, tasks: tasks, defaults: defaults)
+        precondition(!picks.toggle(done, defaults: defaults) && !picks.toggle(removed, defaults: defaults))
+        precondition(picks.toggle(open, defaults: defaults) && picks.toggle(late, defaults: defaults))
+        precondition(picks.toggle(inbox, defaults: defaults) && !picks.toggle(early, defaults: defaults))
+        let after = try db.loadScheduleState()
+        precondition(after == original)
+        var finished = open
+        finished.completedAt = now
+        let reloaded = [finished, late, inbox]
+        var saved = DailyTopPicks(day: today, workspace: original.workspace, tasks: reloaded, defaults: defaults)
+        precondition(saved.ids == [open.id, late.id, inbox.id])
+        precondition(saved.toggle(finished, defaults: defaults) && !saved.toggle(finished, defaults: defaults))
+        let nextDay = DailyTopPicks(day: DayStamp.string(next, calendar: calendar), workspace: original.workspace,
+                                   tasks: tasks, defaults: defaults)
+        precondition(nextDay.ids.isEmpty)
+        let imported = try db.previewImport(encodeLegacyTasks(tasks))
+        try db.applyImport(imported)
+        let replaced = try db.loadScheduleState()
+        precondition(DailyTopPicks(day: today, workspace: replaced.workspace, tasks: tasks, defaults: defaults).ids.isEmpty)
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("-legacy-json-import-") }!
+        try db.restoreBackup(at: backup.url)
+        let restored = try db.loadScheduleState()
+        precondition(restored.workspace != replaced.workspace)
+        precondition(DailyTopPicks(day: today, workspace: restored.workspace, tasks: tasks, defaults: defaults).ids.isEmpty)
     }
 
     private static func checkQuickEntry() {

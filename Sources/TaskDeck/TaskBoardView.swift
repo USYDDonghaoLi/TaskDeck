@@ -243,33 +243,47 @@ private struct TodayPulse: View {
     @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
     @State private var editingBudget = false
     @State private var expanded = false
+    @State private var reviewingDay = false
 
     var body: some View {
         let plan = store.dailyPlan(budgetMinutes: budget)
         let overloaded = plan.excessMinutes > 0
         VStack(alignment: .leading, spacing: 0) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 12) {
-                    metric(language.text("今日完成", "Done today"), "\(plan.completedCount)/\(plan.tasks.count)",
-                           plan.completedCount == 0 ? DeckTheme.text : DeckTheme.lime)
-                    separator
-                    metric(language.text("已安排", "Planned"), DailyPlan.duration(plan.plannedMinutes), DeckTheme.text)
-                    separator
-                    metric(overloaded ? language.text("超出预算", "Over budget") : language.text("剩余", "Free"),
-                           DailyPlan.duration(overloaded ? plan.excessMinutes : plan.availableMinutes),
-                           overloaded ? DeckTheme.warning : DeckTheme.text)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DeckTheme.muted)
-                        .accessibilityHidden(true)
+            HStack(spacing: 10) {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 10) {
+                        metric(language.text("今日完成", "Done today"), "\(plan.completedCount)/\(plan.tasks.count)",
+                               plan.completedCount == 0 ? DeckTheme.text : DeckTheme.lime)
+                        separator
+                        metric(language.text("已安排", "Planned"), DailyPlan.duration(plan.plannedMinutes), DeckTheme.text)
+                        separator
+                        metric(overloaded ? language.text("超出预算", "Over budget") : language.text("剩余", "Free"),
+                               DailyPlan.duration(overloaded ? plan.excessMinutes : plan.availableMinutes),
+                               overloaded ? DeckTheme.warning : DeckTheme.text)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DeckTheme.muted)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 42)
+                    .contentShape(Rectangle())
                 }
-                .frame(minHeight: 42)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? language.text("已展开", "Expanded") : language.text("已收起", "Collapsed"))
+                .help(expanded ? language.text("收起今日计划", "Collapse today's plan")
+                               : language.text("查看今日计划和时间预算", "Show today's plan and time budget"))
+                separator
+                Button { reviewingDay = true } label: {
+                    Label(language.text("每日回顾", "Daily review"), systemImage: "sun.horizon")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DeckTheme.cyan)
+                        .fixedSize()
+                        .frame(height: 30)
+                }
+                .buttonStyle(.plain)
+                .help(language.text("早间规划与晚间复盘", "Morning plan and evening review"))
+                .sheet(isPresented: $reviewingDay) { DailyReviewView() }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(expanded ? language.text("已展开", "Expanded") : language.text("已收起", "Collapsed"))
-            .help(expanded ? language.text("收起今日计划", "Collapse today's plan")
-                           : language.text("查看今日计划和时间预算", "Show today's plan and time budget"))
 
             if expanded {
                 details(plan)

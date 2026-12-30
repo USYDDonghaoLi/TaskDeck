@@ -1,6 +1,6 @@
 import {newDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
-  workspaceUpdate, withStorageLock, saveWorkspace,
+  workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startSlotFocus, matchingSlotGoal, focusTimerTarget,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
@@ -169,6 +169,7 @@ async function change(mutate, replacing = false) {
     const copy = structuredClone(state);
     if (mutate(copy.deck,copy) === false) return true;
     copy.slotGoal = matchingSlotGoal(copy.deck, copy.slotGoal);
+    copy.daily = replacing ? undefined : dailyPreferences(copy.deck, copy.daily);
     if (saved !== null) {
       const written = await withStorageLock(storageKey, () => {
         if (saved !== expected) return false;
@@ -767,6 +768,7 @@ document.addEventListener('click',async e=>{
     case 'menu': drawer($('#shade').hidden);break;
     case 'filters': filterEditor();break;
     case 'planner': planner();break;
+    case 'daily': openDailyReview();break;
     case 'smart': openSmartPlan();break;
     case 'clearFilters': priorityFilter = dateFilter = 'all';slotMinutes = null;renderList();break;
     case 'nav': navigate(el.dataset.view);break;
@@ -941,7 +943,11 @@ $('#dismissReminders').onclick = () => {
 let lastCheck=Date.now();
 function refresh() {
   const now=Date.now();
-  if(dayKey()!==today) {today=dayKey();render();}
+  if (dayKey() !== today) {
+    today = dayKey();
+    render();
+    if (modal.open && $('#dailyReview')) openDailyReview();
+  }
   if(state.deck.activeFocus?.runningSince) {
     tick();
     if(Math.floor(lastCheck/15000)!==Math.floor(now/15000)) renderActivity();
@@ -2048,6 +2054,7 @@ function commandEntries(raw, tasksOnly, tasks) {
     add('new', 'plus', 'Add task', '添加任务', 'N', 'new create 新建 创建');
     add('search', 'search', 'Search tasks', '全局搜索', '/', 'find 查找');
     add('choose', 'play', 'Start focus on a task', '选择任务开始专注', '', 'timer 计时');
+    add('daily', 'today', 'Daily review', '每日回顾', '', '早间规划 晚间复盘 重点 morning evening top 3');
     add('planner', 'week', 'Planner', '日程', '', 'schedule calendar 日历 计划');
     if (typeof openSmartPlan === 'function') {
       add('smart', 'clock', 'Smart schedule', '智能排期', '', 'auto schedule 智能安排 自动规划 智能计划');
@@ -2092,6 +2099,7 @@ function openCommandDestination(id) {
     case 'new': editor(); break;
     case 'search': $('#query').focus(); $('#query').select(); break;
     case 'planner': planner(); break;
+    case 'daily': openDailyReview(); break;
     case 'smart': openSmartPlan(); break;
     case 'filters': filterEditor(); break;
     case 'budget': budgetEditor(); break;
@@ -2273,3 +2281,173 @@ function installCommands() {
 }
 
 installCommands();
+
+
+function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morning') {
+  const form = dialog(tr('Daily review', '每日回顾'), `
+    <div id="dailyReview">
+      <div class="dailyTabs">
+        <div role="group" aria-label="${tr('Review type', '回顾类型')}">
+          <button type="button" data-daily-mode="morning">${tr('Morning plan', '早间规划')}</button>
+          <button type="button" data-daily-mode="evening">${tr('Evening review', '晚间复盘')}</button>
+        </div>
+        <time id="dailyDate"></time>
+      </div>
+      <div id="dailyTop" aria-live="polite"></div>
+      <div id="dailyBody"></div>
+    </div>`);
+  let review, scope = 'open', limit = 30, query = '';
+  const body = $('#dailyBody');
+  const filters = {
+    open: tr('All open', '全部待办'), overdue: tr('Carried over', '此前遗留'),
+    deadlines: tr('Due today', '今日截止'), planned: tr('Planned today', '今日安排')
+  };
+  const heading = (title, detail) => `<div class="dailyHeading"><h3>${title}</h3><span>${detail}</span></div>`;
+  const empty = message => `<p class="dailyEmpty">${message}</p>`;
+
+  function paintTop() {
+    const count = review.top.filter(task => task.completedAt).length;
+    $('#dailyTop').innerHTML = heading(tr("Today's top 3", '今天最重要的三项'),
+      `${count}/${review.top.length} ${tr('done', '已完成')}`) +
+      (review.top.length ? review.top.map((task, index) => `
+        <div class="dailyChoice${task.completedAt ? ' isDone' : ''}">
+          <span>${task.completedAt ? icon('check') : '0' + (index + 1)}</span>
+          <strong>${esc(task.title)}</strong><time>${minutes(task.estimatedMinutes)}</time>
+          ${mode === 'morning' ? `<button type="button" class="icon" data-daily-remove="${task.id}"
+            aria-label="${tr('Remove from top 3', '从重点中移除')} · ${esc(task.title)}">${icon('close')}</button>` : ''}
+        </div>`).join('') : empty(mode === 'morning'
+          ? tr('Pick up to three open tasks below. Your choices reset tomorrow.', '从下方选择最多三项待办，次日自动重置。')
+          : tr('No priorities chosen today.', '今天未设置重点任务。')));
+  }
+
+  function morning() {
+    const {plan} = review;
+    body.innerHTML = `
+      <div class="dailyBudget">
+        <span>${tr('Scheduled', '已安排')} <b>${minutes(plan.planned)}</b> / ${minutes(state.deck.budgetMinutes)}</span>
+        <strong class="${plan.excess ? 'isLate' : ''}">${minutes(plan.excess || plan.available)}
+          ${plan.excess ? tr('over budget', '超出预算') : tr('left', '剩余')}</strong>
+      </div>
+      <div class="dailyFilters" role="group" aria-label="${tr('Filter tasks', '筛选任务')}">
+        ${Object.entries(filters).map(([key,label]) => `<button type="button" data-daily-scope="${key}" aria-pressed="${key === scope}">
+          <span>${label}</span><b>${review[key].length}</b></button>`).join('')}
+      </div>
+      <input type="search" id="dailySearch" autocomplete="off" value="${esc(query)}"
+        aria-label="${tr('Search tasks or directions', '搜索任务或方向')}" placeholder="${tr('Search tasks or directions', '搜索任务或方向')}">
+      <p class="dailyHint" role="status">${review.top.length === 3
+        ? tr('Remove a priority above to choose another.', '先移除上方的一项重点，再选择其他任务。')
+        : tr('Choosing a priority does not change the plan.', '选择重点不会调整原计划。')}</p>
+      <div id="dailyList"></div>`;
+    $('#dailySearch').oninput = event => {
+      query = event.target.value;
+      limit = 30;
+      candidates();
+    };
+    candidates();
+  }
+
+  function candidates() {
+    const needle = query.trim().toLowerCase();
+    const tasks = review[scope].filter(task => !needle || [task.title,task.direction].some(s => s.toLowerCase().includes(needle)));
+    const selected = new Set(review.top.map(task => task.id));
+    $('#dailyList').innerHTML = tasks.length ? tasks.slice(0, limit).map(task => {
+      const chosen = selected.has(task.id);
+      const day = task.dueAt && dayKey(task.dueAt);
+      const plan = !day ? tr('Inbox', '收件箱') : day === review.day ? time(task.dueAt) : day;
+      const deadline = task.deadlineDay ? tr('Deadline ', '截止 ') + task.deadlineDay : '';
+      const info = [task.direction, plan, deadline, task.completedAt && tr('Done', '已完成')].filter(Boolean).join(' · ');
+      return `<button type="button" class="dailyCandidate" data-daily-pick="${task.id}" aria-pressed="${chosen}"
+          ${task.completedAt || (!chosen && selected.size === 3) ? 'disabled' : ''}>
+        ${icon(chosen ? 'check' : task.completedAt ? 'completed' : 'plus')}
+        <span>${esc(task.title)}<small>${esc(info)}</small></span>
+        <time>${minutes(task.estimatedMinutes)}</time>
+      </button>`;
+    }).join('') + (tasks.length > limit ? `<button type="button" class="small" data-daily-more>${tr('Show more', '显示更多')}</button>` : '')
+      : empty(needle ? tr('No matches.', '没有匹配项。') : tr('No tasks here.', '这里暂无任务。'));
+  }
+
+  function evening(now) {
+    const rows = items => items.map(row => `
+      <div class="dailyResult">
+        <span>${esc(row.title)}${row.archived ? `<small>${tr('Deleted task', '已删除任务')}</small>` : ''}</span>
+        <time>${row.actual === null ? tr('Untracked', '未记录') : recordDuration(row.actual)}
+          <span>/ ${row.estimate === null ? '—' : minutes(row.estimate)}</span></time>
+      </div>`).join('');
+    const total = review.tomorrowIDs.length;
+    const description = tr('Focus today / current estimate', '今日专注 / 当前预估');
+    body.innerHTML = `
+      <div class="dailyBudget">
+        <span>${tr('Focused today', '今日专注')} <b>${recordDuration(review.seconds)}</b></span>
+        <span>${tr('As of', '截至')} ${time(now)}</span>
+      </div>
+      <div class="dailyTomorrow">
+        <p>${tr('Review unfinished plans through today. Running and paused timers are excluded.',
+          '预览今天及此前的未完成计划，不含正在计时或已暂停的任务。')}</p>
+        <button type="button" class="primary" data-daily-tomorrow ${total ? '' : 'disabled'}>
+          ${tr('Plan for tomorrow', '预排到明天')} · ${total}${icon('arrow')}
+        </button>
+      </div>
+      ${heading(tr('Completed today', '今日完成') + ' · ' + review.done.length, description)}
+      ${rows(review.done) || empty(tr('No tasks completed today.', '今天还没有完成的任务。'))}
+      ${review.other.length ? heading(tr('Other focus', '其他专注') + ' · ' + review.other.length, description) + rows(review.other) : ''}`;
+  }
+
+  function draw() {
+    const now = new Date();
+    review = dailyReview(state.deck, state.daily, now);
+    $('#dailyDate').dateTime = review.day;
+    $('#dailyDate').textContent = fmt(now, {month: 'short', day: 'numeric', weekday: 'short'});
+    for (const button of form.querySelectorAll('[data-daily-mode]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.dailyMode === mode));
+    }
+    paintTop();
+    if (mode === 'morning') morning();
+    else evening(now);
+  }
+
+  form.addEventListener('click', async event => {
+    const control = event.target.closest('#dailyReview button');
+    if (!control || form.inert) return;
+    const data = control.dataset;
+    if (review.day !== dayKey()) return openDailyReview();
+    if (data.dailyMode) {
+      mode = data.dailyMode;
+      draw();
+    } else if (data.dailyScope) {
+      scope = data.dailyScope;
+      limit = 30;
+      for (const button of form.querySelectorAll('[data-daily-scope]')) {
+        button.setAttribute('aria-pressed', String(button === control));
+      }
+      candidates();
+    } else if (data.dailyMore !== undefined) {
+      const first = limit;
+      limit += 30;
+      candidates();
+      $('#dailyList').children[first]?.focus();
+    } else if (data.dailyTomorrow !== undefined) {
+      if (pendingRefresh) return error(draftWarning);
+      if (review.tomorrowIDs.length) openSmartPlan(review.tomorrowIDs);
+    } else if (data.dailyPick || data.dailyRemove) {
+      const id = data.dailyPick || data.dailyRemove;
+      const ids = review.top.map(task => task.id);
+      const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id];
+      form.inert = true;
+      let ok;
+      try {
+        ok = await change((deck, copy) => {
+          const result = setDailyPriorities(deck, copy.daily, next, review.day);
+          if (result === null) throw new Error(tr('Tasks or date changed. Reopen the daily review.', '任务或日期已变更，请重新打开每日回顾。'));
+          copy.daily = result;
+        });
+      } finally { form.inert = false; }
+      if (!ok || !form.isConnected || !modal.open) return;
+      const scroll = modal.scrollTop;
+      draw();
+      const focus = data.dailyRemove ? form.querySelector('[data-daily-remove]') : form.querySelector(`[data-daily-pick="${id}"]`);
+      (focus || $('#dailySearch')).focus({preventScroll:true});
+      modal.scrollTop = scroll;
+    }
+  });
+  draw();
+}

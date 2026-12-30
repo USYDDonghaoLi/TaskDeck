@@ -159,6 +159,118 @@ struct SmartPlacement: Identifiable, Equatable, Sendable {
     var moves: Bool { start != nil && start != task.dueAt }
 }
 
+// A daily selection is local to this installation. No task fields or archive
+// data change when the user chooses a priority for the day.
+struct DailyTopPicks: Codable, Equatable, Sendable {
+    static let key = "TaskDeck.dailyTopPicks.v1"
+    static let limit = 3
+    let day: String
+    let workspace: String?
+    private(set) var ids: [UUID] = []
+
+    init(day: String, workspace: String?, tasks: [TaskItem], defaults: UserDefaults = .standard) {
+        self.day = day
+        self.workspace = workspace
+        guard let data = defaults.data(forKey: Self.key),
+              let saved = try? JSONDecoder().decode(Self.self, from: data),
+              saved.day == day, saved.workspace == workspace else { return }
+        let visible = Set(tasks.lazy.filter { !$0.isDeleted }.map(\.id))
+        for id in saved.ids where visible.contains(id) && !ids.contains(id) {
+            ids.append(id)
+            if ids.count == Self.limit { break }
+        }
+    }
+
+    @discardableResult
+    mutating func toggle(_ task: TaskItem, defaults: UserDefaults = .standard) -> Bool {
+        var next = self
+        if let index = ids.firstIndex(of: task.id) {
+            next.ids.remove(at: index)
+        } else {
+            guard !task.isCompleted, !task.isDeleted, ids.count < Self.limit else { return false }
+            next.ids.append(task.id)
+        }
+        guard let data = try? JSONEncoder().encode(next) else { return false }
+        defaults.set(data, forKey: Self.key)
+        self = next
+        return true
+    }
+}
+
+struct DailyReview: Sendable {
+    struct FocusRow: Identifiable, Sendable {
+        let id: UUID
+        let title: String
+        let seconds: Int?
+        let estimatedMinutes: Int?
+    }
+
+    let plan: DailyPlan
+    let open: [TaskItem]
+    let carryover: [TaskItem]
+    let dueToday: [TaskItem]
+    let top: [TaskItem]
+    let completed: [TaskItem]
+    let completedRows: [FocusRow]
+    let otherFocus: [FocusRow]
+    let focusSeconds: Int
+    let tomorrowIDs: Set<UUID>
+
+    var topCompleted: Int { top.lazy.filter(\.isCompleted).count }
+
+    init(tasks: [TaskItem], sessions: [FocusSession], active: ActiveFocus?, now: Date, calendar: Calendar,
+         topIDs: [UUID] = [], budgetMinutes: Int = DailyPlan.defaultBudget) {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let today = DayStamp.string(now, calendar: local)
+        let start = local.startOfDay(for: now)
+        let end = local.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        let interval = local.dateInterval(of: .day, for: now) ?? DateInterval(start: start, end: end)
+        plan = DailyPlan(tasks: tasks, on: now, calendar: local, budgetMinutes: budgetMinutes)
+        open = tasks.filter { !$0.isCompleted && !$0.isDeleted }.sorted(by: SmartSchedule.ordered)
+        carryover = open.filter { ($0.dueAt ?? .distantFuture) < interval.start }
+        dueToday = open.filter { $0.deadlineDay == today }
+        tomorrowIDs = Set(open.compactMap { task in
+            guard task.id != active?.taskID, let date = task.dueAt, date < interval.end else { return nil }
+            return task.id
+        })
+        let index = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        var seen = Set<UUID>()
+        top = Array(topIDs.compactMap { id -> TaskItem? in
+            guard let task = index[id], !task.isDeleted, seen.insert(id).inserted else { return nil }
+            return task
+        }.prefix(DailyTopPicks.limit))
+        completed = tasks.filter { task in
+            guard !task.isDeleted, let date = task.completedAt else { return false }
+            return date >= interval.start && date < interval.end
+        }.sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
+
+        // Measured zero and missing records have different meanings. A paused
+        // timer's saved segments are already in history, so count only its live tail.
+        var seconds: [UUID: Int] = [:]
+        var titles: [UUID: String] = [:]
+        for record in sessions {
+            guard let slice = record.clipped(to: interval) else { continue }
+            seconds[record.taskID, default: 0] += slice.durationSeconds
+            if titles[record.taskID] == nil { titles[record.taskID] = record.taskTitle }
+        }
+        if let active, let running = active.runningSince, running <= now {
+            seconds[active.taskID, default: 0] += Int(now.timeIntervalSince(max(interval.start, running)))
+            titles[active.taskID] = active.taskTitle
+        }
+        focusSeconds = seconds.values.reduce(0, +)
+        func row(_ id: UUID) -> FocusRow {
+            FocusRow(id: id, title: index[id]?.title ?? titles[id] ?? "",
+                     seconds: seconds[id], estimatedMinutes: index[id]?.estimatedMinutes)
+        }
+        completedRows = completed.map { row($0.id) }
+        let finished = Set(completed.map(\.id))
+        otherFocus = seconds.keys.filter { !finished.contains($0) }.map(row).sorted {
+            if $0.seconds != $1.seconds { return ($0.seconds ?? 0) > ($1.seconds ?? 0) }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+    }
+}
+
 enum SmartSchedule {
     static let startKey = "TaskDeck.workStartMinute"
     static let endKey = "TaskDeck.workEndMinute"

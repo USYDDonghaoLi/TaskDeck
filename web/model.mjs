@@ -937,8 +937,9 @@ export function focusStop(deck, now = new Date(), note = '') {
 }
 
 export function focusedSeconds(deck, key = dayKey(), now = new Date()) {
-  const start = date(key).getTime();
-  const end = plusDays(key, 1).getTime();
+  // A skipped midnight can make a day start at 01:00. Compute the next
+  // civil midnight independently to avoid counting its first hour twice.
+  const {start, end} = plannerBounds(dayKey(key));
   let total = 0;
   for (const session of deck.focusSessions) {
     const from = Date.parse(session.startedAt);
@@ -966,7 +967,7 @@ function workspacePayload({deck, samples, slotGoal}) {
 }
 
 export function encodeWorkspace(workspace) {
-  return JSON.stringify({...workspacePayload(workspace), recovery: workspace.recovery, revision: newID()});
+  return JSON.stringify({...workspacePayload(workspace), daily:dailyPreferences(workspace.deck,workspace.daily), recovery: workspace.recovery, revision: newID()});
 }
 
 function readPayload(data) {
@@ -978,7 +979,8 @@ function readPayload(data) {
 export function decodeWorkspace(raw) {
   const data = JSON.parse(raw);
   // Defer validation of the recovery point. A bad snapshot must not lock a healthy workspace.
-  return {...readPayload(data), recovery: data.recovery};
+  const parsed = readPayload(data);
+  return {...parsed, daily:dailyPreferences(parsed.deck,data.daily), recovery:data.recovery};
 }
 
 export function previewWorkspaceImport(current, source) {
@@ -1141,4 +1143,72 @@ export function undoSmartPlan(deck, undo) {
     return {task, before:item.before};
   });
   for (const {task, before} of edits) task.dueAt = before;
+}
+
+
+// Priorities are a local workspace preference, separate from portable tasks and snapshots.
+export function dailyPreferences(deck, daily, now = new Date()) {
+  const day = dayKey(now);
+  if (daily?.day !== day || !Array.isArray(daily.ids) || daily.ids.length > 3) return undefined;
+  const tasks = new Map(deck.tasks.map(task => [task.id, task]));
+  const ids = [...new Set(daily.ids)].filter(id => {
+    const task = tasks.get(id);
+    return task && !task.deletedAt && (!task.completedAt || dayKey(task.completedAt) === day);
+  });
+  return ids.length ? {day, ids} : undefined;
+}
+
+// null rejects a stale or invalid edit. undefined explicitly clears the selection.
+export function setDailyPriorities(deck, current, ids, expectedDay, now = new Date()) {
+  if (expectedDay !== dayKey(now) || !Array.isArray(ids) || ids.length > 3 || new Set(ids).size !== ids.length) return null;
+  if (!ids.length) return undefined;
+  const previous = new Set(dailyPreferences(deck, current, now)?.ids);
+  const next = dailyPreferences(deck, {day: expectedDay, ids}, now);
+  if (!next || next.ids.length !== ids.length) return null;
+  if (deck.tasks.some(task => task.completedAt && ids.includes(task.id) && !previous.has(task.id))) return null;
+  return next;
+}
+
+export function dailyReview(deck, daily, now = new Date()) {
+  const day = dayKey(now);
+  const {start, end} = plannerBounds(day);
+  const tasks = new Map(deck.tasks.map(task => [task.id, task]));
+  const top = (dailyPreferences(deck, daily, now)?.ids ?? []).map(id => tasks.get(id));
+  const open = tasksFor(deck, 'all', now);
+  const overdue = open.filter(task => task.dueAt && dayKey(task.dueAt) < day);
+  const deadlines = open.filter(task => task.deadlineDay === day);
+  const planned = tasksFor(deck, 'today', now);
+  const tomorrowIDs = open.filter(task => task.dueAt && dayKey(task.dueAt) <= day && task.id !== deck.activeFocus?.taskID)
+    .map(task => task.id);
+  const completed = tasksFor(deck, 'completed', now).filter(task => dayKey(task.completedAt) === day);
+
+  // Use the activity chart's day clipping and fractional rounding. Zero is distinct from no record.
+  const groups = new Map();
+  function group(record) {
+    if (!groups.has(record.taskID)) groups.set(record.taskID, {title: record.taskTitle, focusSessions: []});
+    return groups.get(record.taskID);
+  }
+  for (const session of deck.focusSessions) {
+    const from = Date.parse(session.startedAt), to = Date.parse(session.endedAt);
+    if (from < end && (to > start || from === start)) group(session).focusSessions.push(session);
+  }
+  if (deck.activeFocus?.runningSince && Date.parse(deck.activeFocus.runningSince) <= +date(now)) {
+    group(deck.activeFocus).activeFocus = deck.activeFocus;
+  }
+  const focus = new Map();
+  let seconds = 0;
+  for (const [id, records] of groups) {
+    const actual = focusedSeconds(records, day, now);
+    focus.set(id, actual);
+    seconds += actual;
+  }
+  function detail(id) {
+    const task = tasks.get(id);
+    return {id, title: task?.title ?? groups.get(id).title, estimate: task?.estimatedMinutes ?? null,
+      actual: focus.get(id) ?? null, archived: !task || !!task.deletedAt};
+  }
+  const done = completed.map(task => detail(task.id));
+  const finished = new Set(done.map(row => row.id));
+  const other = [...focus.keys()].filter(id => !finished.has(id)).map(detail).sort((a,b) => b.actual - a.actual);
+  return {day, top, open, overdue, deadlines, planned, plan: budget(deck, now), tomorrowIDs, done, other, seconds};
 }

@@ -607,3 +607,60 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
   #commandResults small{max-width:35%}
   #commandStatus{flex-basis:100%;text-align:left}
 }
+
+
+/* Daily priorities and focus review */
+#modal:has(#dailyReview){width:min(650px,95vw)}
+#dailyReview{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;font-size:14px}
+.dailyTabs,.dailyTabs>div,.dailyBudget,.dailyTomorrow,.dailyHeading,.dailyResult{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.dailyTabs{border-bottom:1px solid var(--line);flex-wrap:wrap-reverse;gap:2px 12px}
+.dailyTabs>div{gap:20px}
+.dailyTabs button{min-height:38px;border-bottom:2px solid transparent;color:var(--muted);font-weight:550}
+.dailyTabs button[aria-pressed=true]{color:var(--accent);border-bottom-color:var(--accent)}
+#dailyDate,.dailyHeading span,#dailyReview p,#dailyReview small,.dailyResult time span{font-size:12px;color:var(--muted)}
+.dailyHeading{margin-bottom:5px;flex-wrap:wrap;gap:3px 10px}
+.dailyHeading h3{color:var(--text);font-size:12px;letter-spacing:.04em}
+.dailyChoice,.dailyCandidate{display:grid;align-items:center;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;min-height:40px}
+.dailyChoice:has(button){grid-template-columns:20px minmax(0,1fr) auto 34px}
+.dailyChoice>span{font:12px var(--mono);color:var(--muted)}
+.dailyChoice.isDone>span{color:var(--success)}
+.dailyChoice.isDone strong{color:var(--muted);text-decoration:line-through}
+.dailyChoice strong,.dailyCandidate span,.dailyResult>span{overflow-wrap:anywhere;min-width:0;text-align:left;font-size:14px;font-weight:550}
+#dailyBody{display:grid;grid-template-columns:minmax(0,1fr)}
+.dailyBudget{background:var(--nav);padding:11px 14px;flex-wrap:wrap;gap:5px 12px;border-radius:7px;color:var(--muted);font-size:13px}
+.dailyChoice time,.dailyCandidate time,.dailyResult time,.dailyBudget b,.dailyFilters b{font:500 13px/1.5 var(--mono);font-variant-numeric:tabular-nums}
+.dailyBudget b,.dailyBudget strong{color:var(--text);font-weight:550}
+.dailyBudget .isLate{color:var(--warning)}
+.dailyFilters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:12px 0}
+.dailyFilters button{display:flex;justify-content:space-between;gap:3px;min-height:39px;padding:5px 9px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:12px}
+.dailyFilters button[aria-pressed=true]{color:var(--accent);background:var(--tint);border-color:#34645f}
+.dailyChoice time,.dailyCandidate time{color:var(--muted)}
+.dailyCandidate,.dailyResult{width:100%;border-bottom:1px solid var(--line);padding:10px 3px}
+.dailyCandidate:last-child,.dailyResult:last-child{border-bottom:0}
+.dailyCandidate .i{color:var(--muter)}
+.dailyCandidate[aria-pressed=true] .i{color:var(--accent)}
+#dailyReview small{display:block;font-weight:400;margin-top:2px}
+.dailyCandidate:hover:not(:disabled),.dailyFilters button:hover:not([aria-pressed=true]){background:#ffffff08}
+.dailyHint{padding:8px 0}
+.dailyEmpty{padding:12px 0}
+.dailyTomorrow{padding:15px 0;border-bottom:1px solid var(--line)}
+.dailyTomorrow button{white-space:normal;max-width:100%;min-height:40px}
+.dailyResult time{overflow-wrap:anywhere;text-align:right;flex-shrink:0;max-width:48%}
+#dailyBody .dailyHeading,[data-daily-more]{margin-top:16px}
+@media(max-width:600px){
+  #modal:has(#dailyReview) form{padding:15px}
+  .dailyFilters{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dailyTabs>div{gap:14px}
+  .dailyTabs button,.dailyFilters button,.dailyChoice button{min-height:42px}
+  .dailyTomorrow{display:grid;grid-template-columns:minmax(0,1fr)}
+  .dailyChoice,.dailyCandidate{gap:6px}
+  .dailyHeading{align-items:flex-start;flex-direction:column}
+  .dailyResult{gap:8px}
+}
+
+#dailyButton{flex-shrink:0;gap:5px;margin-inline:4px;color:var(--accent)}
+#dailyButton .i{width:16px;height:16px}
+@media(max-width:1050px){
+ #dailyButton span:last-child{display:none}
+ #dailyButton{width:32px;min-height:34px;margin:0;justify-content:center;padding:0}
+}

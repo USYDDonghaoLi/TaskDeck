@@ -470,6 +470,298 @@ struct PlannerView: View {
     }
 }
 
+struct DailyReviewView: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var focus: FocusStore
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
+    @State private var evening = Calendar.current.component(.hour, from: Date()) >= 17
+    @State private var picks: DailyTopPicks?
+    @State private var query = ""
+    @State private var tomorrow: TomorrowSelection?
+    @State private var selectionError = false
+
+    private struct TomorrowSelection: Identifiable {
+        let id = UUID()
+        let ids: Set<UUID>
+    }
+
+    private var calendar: Calendar { DayStamp.gregorian(.current) }
+
+    var body: some View {
+        let size = NSScreen.main?.visibleFrame.size ?? CGSize(width: 960, height: 740)
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            content(now: context.date)
+        }
+        .frame(width: min(732, max(640, size.width - 110)), height: min(508, max(390, size.height - 130)))
+        .font(.system(size: 13))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+        .environment(\.locale, language.current.locale)
+        .onReceive(store.$tasks) { _ in refreshPicks() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refreshPicks() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in refreshPicks() }
+        .sheet(item: $tomorrow) { selected in
+            SmartScheduleView(preselected: selected.ids, didApply: { _ in })
+        }
+    }
+
+    private func content(now: Date) -> some View {
+        let today = DayStamp.string(now, calendar: calendar)
+        let topIDs = picks?.day == today ? picks?.ids ?? [] : []
+        let review = DailyReview(tasks: store.tasks, sessions: focus.sessions, active: focus.active, now: now,
+                                 calendar: calendar, topIDs: topIDs, budgetMinutes: budget)
+        return VStack(spacing: 0) {
+            HStack {
+                Text(today).monospacedDigit().foregroundStyle(DeckTheme.muted)
+                Spacer()
+                Picker(language.text("每日回顾", "Daily review"), selection: $evening) {
+                    Text(language.text("早间规划", "Morning plan")).tag(false)
+                    Text(language.text("晚间复盘", "Evening review")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 250)
+                Spacer()
+                Button(language.text("完成", "Done")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 54)
+            Divider()
+            HStack(spacing: 0) {
+                priorities(review)
+                    .frame(width: 290)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .background(DeckTheme.panel)
+                Divider()
+                if evening {
+                    recap(review)
+                } else {
+                    overview(review)
+                }
+            }
+        }
+    }
+
+    private func priorities(_ review: DailyReview) -> some View {
+        let eligible = review.open.filter { task in
+            !review.top.contains(where: { $0.id == task.id }) &&
+            (query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
+                || task.direction.localizedCaseInsensitiveContains(query))
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(language.text("今日重点", "Today's top 3")).font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Text(language.format("已完成 %d/%d", "%d/%d done", review.topCompleted, review.top.count))
+                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(review.topCompleted > 0 ? DeckTheme.lime : DeckTheme.muted)
+            }
+            if selectionError {
+                Text(language.text("无法更新今日重点，请重新打开每日回顾。", "Reopen Daily review to refresh your picks."))
+                    .foregroundStyle(DeckTheme.warning)
+            }
+            if review.top.isEmpty {
+                Text(language.text("从待办中选择最多 3 项。", "Choose up to three open tasks."))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            ForEach(review.top) { task in
+                HStack(spacing: 8) {
+                    Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "star.fill")
+                        .foregroundStyle(task.isCompleted ? DeckTheme.lime : DeckTheme.cyan)
+                        .accessibilityLabel(task.isCompleted ? language.text("已完成", "Completed") : language.text("待办", "Open"))
+                    Text(task.title).lineLimit(1).help(task.title)
+                    Spacer(minLength: 0)
+                    Button { toggle(task) } label: {
+                        Image(systemName: "xmark").frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DeckTheme.muted)
+                    .accessibilityLabel(language.text("移出今日重点 ", "Remove from top 3 ") + task.title)
+                }
+            }
+            Divider()
+            if evening {
+                pending(review)
+            } else if review.top.count < DailyTopPicks.limit {
+                TextField(language.text("搜索待办或方向", "Search tasks or directions"), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if eligible.isEmpty { emptyLabel }
+                        ForEach(eligible) { task in
+                            Button { toggle(task) } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "plus").foregroundStyle(DeckTheme.cyan)
+                                    Text(task.title).lineLimit(1).help(task.title)
+                                    Spacer(minLength: 0)
+                                    Text(DailyPlan.duration(task.estimatedMinutes))
+                                        .monospacedDigit().foregroundStyle(DeckTheme.muted)
+                                }
+                                .frame(minHeight: 32)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(language.text("加入今日重点 ", "Add to top 3 ") + task.title)
+                            Divider()
+                        }
+                    }
+                }
+            } else {
+                Text(language.text("移出一项后可重新选择。明天会自动重置。",
+                                   "Remove a pick to choose another. Your list resets tomorrow."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+        }
+        .padding(16)
+    }
+
+    private func overview(_ review: DailyReview) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading(language.text("今日安排", "Planned today"), count: review.plan.tasks.count)
+            Text(language.text("已安排 ", "Planned ") + DailyPlan.duration(review.plan.plannedMinutes)
+                 + language.text("  /  预算 ", "  /  Budget ") + DailyPlan.duration(review.plan.budgetMinutes))
+                .monospacedDigit()
+                .foregroundStyle(review.plan.excessMinutes > 0 ? DeckTheme.warning : DeckTheme.muted)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    taskGroup(language.text("昨日及此前遗留", "Carried over"), tasks: review.carryover)
+                    taskGroup(language.text("今日截止", "Due today"), tasks: review.dueToday)
+                    taskGroup(language.text("今日待办", "Today's open tasks"), tasks: review.plan.pending)
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func taskGroup(_ title: String, tasks: [TaskItem]) -> some View {
+        Group {
+            heading(title, count: tasks.count)
+            if tasks.isEmpty { emptyLabel }
+            ForEach(tasks) { task in
+                HStack(spacing: 8) {
+                    Text(task.title).lineLimit(1).help(task.title)
+                    Spacer(minLength: 4)
+                    Text(task.dueAt.map { PlannerText.stamp($0, calendar: calendar) }
+                         ?? TaskFilter.inbox.title(in: language.current))
+                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(DeckTheme.muted)
+                }
+            }
+            Divider()
+        }
+    }
+
+    private func pending(_ review: DailyReview) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading(language.text("待安排", "Carry forward"), count: review.tomorrowIDs.count)
+            Text(language.text("含逾期和今天未完成的计划，排除正在专注或暂停的任务。先预览，确认后再移动。",
+                               "Includes overdue and unfinished plans for today, except the running or paused task. Preview before moving."))
+                .font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+            Button {
+                tomorrow = TomorrowSelection(ids: review.tomorrowIDs)
+            } label: {
+                Label(language.text("未完成移至明天", "Plan unfinished tasks for tomorrow"), systemImage: "calendar.badge.clock")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(minHeight: 28)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(review.tomorrowIDs.isEmpty ? DeckTheme.muted : DeckTheme.cyan)
+            .disabled(review.tomorrowIDs.isEmpty)
+        }
+    }
+
+    private func recap(_ review: DailyReview) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(language.text("今日专注", "Focused today")).font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Text(duration(review.focusSeconds)).monospacedDigit().foregroundStyle(DeckTheme.cyan)
+            }
+            Text(language.text("今日实际专注 / 当前估时", "Focus today / Current estimate"))
+                .font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 11) {
+                    heading(language.text("今日完成", "Completed today"), count: review.completedRows.count)
+                    if review.completedRows.isEmpty { emptyLabel }
+                    ForEach(review.completedRows) { focusRow($0) }
+                    Divider()
+                    heading(language.text("其他专注", "Other focus"), count: review.otherFocus.count)
+                    if review.otherFocus.isEmpty { emptyLabel }
+                    ForEach(review.otherFocus) { focusRow($0) }
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func focusRow(_ row: DailyReview.FocusRow) -> some View {
+        let actual = row.seconds.map(duration) ?? language.text("未计时", "Untracked")
+        let estimate = row.estimatedMinutes.map(DailyPlan.duration) ?? "—"
+        return HStack(spacing: 6) {
+            Text(row.title).lineLimit(1).help(row.title)
+            Spacer(minLength: 0)
+            Text(actual + " / " + estimate)
+                .font(.system(size: 12)).monospacedDigit().foregroundStyle(DeckTheme.muted)
+                .fixedSize()
+        }
+    }
+
+    private func duration(_ seconds: Int) -> String {
+        seconds == 0 ? "0s" : ReportActivity.duration(seconds, precise: true).lowercased()
+    }
+
+    private func heading(_ title: String, count: Int) -> some View {
+        HStack {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            Spacer()
+            Text(String(count)).monospacedDigit().foregroundStyle(DeckTheme.muted)
+        }
+    }
+
+    private var emptyLabel: some View {
+        Text(language.text("暂无任务", "No tasks")).font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+    }
+
+    private func currentPicks() throws -> (DailyTopPicks, [TaskItem]) {
+        let state = try TaskDatabase(url: store.databaseURL, readOnly: true).loadScheduleState()
+        let day = DayStamp.string(Date(), calendar: calendar)
+        return (DailyTopPicks(day: day, workspace: state.workspace, tasks: state.tasks), state.tasks)
+    }
+
+    private func refreshPicks() {
+        do {
+            let (current, _) = try currentPicks()
+            if current != picks { picks = current }
+            selectionError = false
+        } catch {
+            picks = nil
+            selectionError = true
+        }
+    }
+
+    private func toggle(_ task: TaskItem) {
+        do {
+            var (current, tasks) = try currentPicks()
+            guard current == picks, let latest = tasks.first(where: { $0.id == task.id }),
+                  current.toggle(latest) else {
+                picks = current
+                selectionError = true
+                return
+            }
+            picks = current
+            selectionError = false
+        } catch {
+            selectionError = true
+        }
+    }
+}
+
 struct SmartScheduleButton: View {
     @EnvironmentObject private var language: LanguageStore
     @State private var showing = false
@@ -506,6 +798,11 @@ struct SmartScheduleView: View {
     @State private var failed = false
     let didApply: (Date) -> Void
 
+    init(preselected: Set<UUID> = [], didApply: @escaping (Date) -> Void) {
+        _ids = State(initialValue: preselected)
+        self.didApply = didApply
+    }
+
     private var calendar: Calendar { DayStamp.gregorian(.current) }
     private var candidates: [TaskItem] {
         store.tasks.filter { !$0.isDeleted && !$0.isCompleted && $0.id != focus.active?.taskID }
@@ -535,6 +832,7 @@ struct SmartScheduleView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.current.locale)
         .environment(\.calendar, calendar)
+        .onAppear { if !ids.isEmpty { review() } }
         .onChange(of: start) { _ in invalidate() }
         .onChange(of: end) { _ in invalidate() }
         .onChange(of: day) { _ in invalidate() }

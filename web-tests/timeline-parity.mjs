@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {newDeck, planBlocks, plannerBounds, plannerConflicts, plannerDays, plannerSlot,
-  saveTask, smartPreview} from '../web/model.mjs';
+  saveTask, smartPreview, dailyReview} from '../web/model.mjs';
 
 const zone = process.env.TZ;
 const stamp = value => new Date(value).toISOString().replace('.000Z', 'Z');
@@ -13,7 +13,7 @@ for (const day of ['2026-03-08', '2026-11-01', '2026-04-05', '2026-10-04', '2018
   const at = minutes => new Date(start + minutes * 60_000);
   const task = (title, offset, estimatedMinutes, fields = {}) =>
     saveTask(deck, {title, estimatedMinutes, dueAt:offset === null ? null : at(offset), ...fields}, at(-6000));
-  task('Inbox', null, 40);
+  task('Inbox', null, 40, {deadlineDay:day});
   task('Ended yesterday', -80, 80);
   task('Crosses midnight', -30, 90);
   task('Carry forward', -12, 22);
@@ -46,9 +46,25 @@ for (const day of ['2026-03-08', '2026-11-01', '2026-04-05', '2026-10-04', '2018
   assert.equal(week.length, zone === 'Pacific/Apia' && day.startsWith('2011-12') ? 6 : 7);
   const smart = smartPreview(deck,deck.tasks.filter(t=>!t.completedAt && !t.deletedAt).slice(0,6).map(t=>t.id),
     day,0,1440,at(17)).map(r=>({id:r.task.id,instant:r.start}));
-  fixtures.push({day, week, slots, smart, tasks:deck.tasks, placement, conflicts:conflicts.map(item => item.id),
+  const point = (task, from, to, durationSeconds) => ({
+    id:crypto.randomUUID(), taskID:task.id, taskTitle:task.title, direction:task.direction,
+    startedAt:stamp(from), endedAt:stamp(to), durationSeconds
+  });
+  deck.focusSessions = [
+    point(deck.tasks[0],at(-10),at(10),1200),
+    point(deck.tasks[1],end-600000,end+600000,1200),
+    point(deck.tasks[2],end,end,17),
+    point(deck.tasks[3],start,start,0)
+  ];
+  const ids = deck.tasks.slice(0,3).map(t=>t.id);
+  const review = dailyReview(deck,{day,ids},new Date(end-1000));
+  assert.equal(review.seconds,1200, 'Review must stop at the next local midnight in '+zone+' '+day);
+  const daily = {sessions:deck.focusSessions,ids,seconds:review.seconds,planned:review.plan.planned,
+    done:review.done.map(r=>r.id),due:review.deadlines.map(t=>t.id),prior:review.overdue.map(t=>t.id),
+    tomorrow:review.tomorrowIDs,tracked:review.other.map(t=>t.id)};
+  fixtures.push({day, week, slots, smart, daily, tasks:deck.tasks, placement, conflicts:conflicts.map(item => item.id),
     blocks:blocks.map(({task, start, end, column, columnCount, conflicts}) =>
       ({id:task.id, start, end, column, columnCount, conflicts:conflicts.map(item => item.id)}))});
 }
 execFileSync(process.argv[2], ['timeline', zone], {input:JSON.stringify(fixtures)});
-console.log('Timeline dates, slots, clipping, columns, conflicts and smart scheduling passed in', zone);
+console.log('Timeline dates, slots, clipping, columns, conflicts, smart scheduling and daily review passed in', zone);

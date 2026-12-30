@@ -60,6 +60,12 @@ struct WebArchiveCheck {
             let id: UUID
             let instant: Date?
         }
+        struct Review: Decodable {
+            let sessions: [FocusSession]
+            let ids, done, due, prior, tomorrow, tracked: [UUID]
+            let seconds, planned: Int
+        }
+        let daily: Review
         let smart: [ExpectedPlan]
         let slots: [Slot]
         let blocks: [Block]
@@ -83,6 +89,17 @@ struct WebArchiveCheck {
                 precondition(slot == item.instant, "Slot mismatch for \(zone) \(fixture.day) \(item.minute)")
             }
             let start = local.startOfDay(for: day)
+            let expectedReview = fixture.daily
+            let now = local.dateInterval(of: .day, for: day)!.end.addingTimeInterval(-1)
+            let daily = DailyReview(tasks: fixture.tasks, sessions: expectedReview.sessions, active: nil,
+                                    now: now, calendar: local, topIDs: expectedReview.ids)
+            precondition(daily.focusSeconds == expectedReview.seconds && daily.plan.plannedMinutes == expectedReview.planned)
+            precondition(daily.top.map(\.id) == expectedReview.ids)
+            precondition(Set(daily.completed.map(\.id)) == Set(expectedReview.done))
+            precondition(Set(daily.dueToday.map(\.id)) == Set(expectedReview.due))
+            precondition(Set(daily.carryover.map(\.id)) == Set(expectedReview.prior))
+            precondition(daily.tomorrowIDs == Set(expectedReview.tomorrow))
+            precondition(Set(daily.otherFocus.map(\.id)) == Set(expectedReview.tracked))
             let planned = SmartSchedule.preview(tasks: fixture.tasks, ids: Set(fixture.smart.map(\.id)),
                                                 day: day, startMinute: 0, endMinute: 1440,
                                                 now: start.addingTimeInterval(17 * 60), calendar: local)

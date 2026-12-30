@@ -2,6 +2,12 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.4.0 (Build 34) - Daily planning and review
+
+Open Daily review next to the Today summary or through Commands. Morning plan shows carryover, deadlines, today's schedule and budget. Pick up to three open tasks without moving them. The picks retain completion progress for the day, reset at local midnight and stay on this device.
+
+Evening review opens by default from 17:00 local time. Switch views anytime. Compare today's focus with current estimates, including tasks actually completed today. Untracked time differs from a recorded zero. Plan for tomorrow preselects unfinished scheduled tasks through today, except running or paused tasks. Review the proposed slots before confirming.
+
 ## 3.3.0 (Build 33) - Bilingual commands
 
 Open Commands with ⌘K on Mac or Ctrl+K on the web. Search in Chinese or English, select with the arrow keys, press Enter to run or Escape to dismiss. An active or paused timer cannot be displaced by a command. Change the web language in the sidebar or Settings. Task titles, steps, notes and existing sample text retain their original language. Browser date controls may follow the system locale.

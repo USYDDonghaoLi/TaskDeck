@@ -114,6 +114,7 @@ const zh = {
   "planned": "已安排",
   "over": "超出",
   "left": "剩余",
+  "Daily review": "每日回顾",
   "Daily budget": "每日预算",
   "Focused": "已专注",
   "Replan": "调整计划",

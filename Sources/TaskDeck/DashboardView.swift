@@ -22,6 +22,7 @@ struct DashboardView: View {
     @State private var selectedDirection: String?
     @State private var reportPeriod: ReportPeriod = .day
     @State private var showingComposer = false
+    @State private var showingDaily = false
     @State private var showingSmart = false
     @State private var showingPlanner = false
     @State private var showingCommands = false
@@ -161,6 +162,7 @@ struct DashboardView: View {
                 .environmentObject(notifications)
                 .environmentObject(language)
         }
+        .sheet(isPresented: $showingDaily) { DailyReviewView() }
         .sheet(isPresented: $showingSmart) { SmartScheduleView(didApply: { _ in }) }
         .sheet(isPresented: $showingPlanner) { PlannerView() }
         .sheet(isPresented: $showingCommands, onDismiss: openCommandDestination) {
@@ -202,6 +204,7 @@ struct DashboardView: View {
         case .clear: selectFilter(filter)
         case .list(let item): selectFilter(item)
         case .planner: showingPlanner = true
+        case .daily: showingDaily = true
         case .smart: showingSmart = true
         case .desktop: openWindow(id: "desktop")
         case .settings:
@@ -832,7 +835,7 @@ private struct CommandHeader: View {
 }
 
 private enum CommandDestination: Hashable {
-    case add, search, clear, planner, smart, desktop, settings
+    case add, search, clear, planner, smart, daily, desktop, settings
     case list(TaskFilter)
 }
 
@@ -866,6 +869,7 @@ private struct PaletteEntry: Identifiable {
             append(.open(.add), "plus", "添加任务", "Add task", "⌘N", "新建 创建 new create")
             append(.open(.search), "magnifyingglass", "全局搜索", "Global search", "⌘F", "查找 find")
             append(.chooseTask, "play", "选择任务开始专注", "Start focus on a task", "", "计时 timer")
+            append(.open(.daily), "list.bullet.clipboard", "每日回顾", "Daily review", "", "早间规划 晚间复盘 重点 morning evening top 3")
             append(.open(.smart), "calendar.badge.clock", "智能排期", "Smart schedule", "", "排程 planning")
             append(.open(.planner), "calendar", "日程", "Planner", "⇧⌘L", "日历 计划 schedule calendar")
             for item in TaskFilter.allCases {
