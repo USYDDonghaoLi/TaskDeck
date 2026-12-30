@@ -382,13 +382,22 @@ export function keepSample(workspace, id) {
   workspace.samples = workspace.samples.filter(item => item !== id);
 }
 
-export function serializeDeck(deck, slotGoal, {includeCurrentBlock = false} = {}) {
+export function withoutSamples(data) {
+  const copy = structuredClone(data.deck);
+  const ids = new Set(data.samples);
+  copy.tasks = copy.tasks.filter(t=>!ids.has(t.id));
+  copy.focusSessions = copy.focusSessions.filter(s=>!ids.has(s.taskID));
+  if (ids.has(copy.activeFocus?.taskID)) copy.activeFocus = null;
+  return copy;
+}
+
+export function serializeDeck(deck, slotGoal, {includeCurrentBlock = false, exportedAt = new Date()} = {}) {
   const focusGoalSeconds = matchingSlotGoal(deck, slotGoal)?.seconds;
   const focusBlock = includeCurrentBlock ? transferableBlock(deck,slotGoal) : undefined;
   const schemaVersion = deck.tasks.some(t => t.seriesTiming) ? 9 : focusBlock ? 8 : deck.tasks.some(t => t.availableAt) ? 7 :
     deck.tasks.some(t => t.recurrenceOriginAt) ? 6 : 5;
   // The native reader ignores the extra budget preference.
-  return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, focusBlock, exportedAt: iso(new Date())}, (key, value) =>
+  return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, focusBlock, exportedAt: exportedAt === null ? undefined : iso(exportedAt)}, (key, value) =>
     value && (key.endsWith('At') || key === 'runningSince') ? iso(value) : value);
 }
 
@@ -1422,6 +1431,15 @@ export function previewWorkspaceRestore(current) {
   const copy = readPayload(current.recovery);
   if (copy.deck.activeFocus?.runningSince) copy.snapshotAt = current.recovery.deck.exportedAt ?? null;
   return copy;
+}
+
+// Downloading an older running timer must not count the time it spent in storage.
+// Omit an untrusted timestamp so both clients still require an explicit decision.
+export function serializeRecovery(current, now = new Date()) {
+  const point = previewWorkspaceRestore(current);
+  const deck = withoutSamples(point);
+  const exportedAt = deck.activeFocus?.runningSince ? snapshotTiming(point, now).at : now;
+  return serializeDeck(deck, point.slotGoal, {exportedAt});
 }
 
 // A live workspace never goes through this path. Only a historical copy has a gap.

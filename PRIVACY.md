@@ -78,6 +78,8 @@ TaskDeck 不收集、上传、出售或与第三方共享用户的任务、专�
 
 ### 本地存储
 
+数据库备份包含专注目标所在的分段信息。
+
 单次例外的系列时间默认值只在本地保存，随数据库备份和第 9 版 JSON 导出。
 
 Mac 版和网页版都把首次估时与当前估时保存在任务中，并在导出备份时包含这两个值。估时偏差使用已有专注记录在本地计算。
@@ -179,6 +181,8 @@ TaskDeck is a local-first macOS task and focus manager.
 TaskDeck does not collect, upload, sell, or share tasks, focus records, reminders, usage analytics, or personal information. It contains no analytics SDK, advertising SDK, or user tracker.
 
 ### Local storage
+
+Local database backups include the active focus block target.
 
 Series timing defaults stay local and travel with database backups and version 9 JSON files.
 

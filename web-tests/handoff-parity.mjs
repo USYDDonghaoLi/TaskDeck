@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {newDeck,saveTask,startBlockFocus,elapsed,blockExtension,previewWorkspaceImport,replaceWorkspace,
-  encodeWorkspace,decodeWorkspace,serializeDeck} from '../web/model.mjs';
+  encodeWorkspace,decodeWorkspace,serializeDeck,serializeRecovery} from '../web/model.mjs';
 
 function native(mode, archive) {
   const database = join(process.argv[3],randomUUID()+'.sqlite3');
@@ -54,6 +54,9 @@ assert.equal(JSON.parse(serializeDeck(web.deck)).schemaVersion,7);
 startBlockFocus(web,task,1,second);
 const live = JSON.parse(serializeDeck(web.deck,web.slotGoal,{includeCurrentBlock:true}));
 live.exportedAt = new Date(+second+600000).toISOString().replace('.000Z','Z');
+const historical = {recovery:{deck:live,samples:[],slotGoal:web.slotGoal}};
+const regularRecovery = serializeRecovery(historical,new Date(+second+172800000));
+assert.equal(JSON.parse(native('block-fallback',regularRecovery)).focusGoalSeconds,3600);
 const restored = readHandoff(native('block-import',JSON.stringify(live)));
 assert.equal(restored.deck.focusSessions.length,1);
 const waiting = restored.deck.tasks.find(t=>t.id === series.id);

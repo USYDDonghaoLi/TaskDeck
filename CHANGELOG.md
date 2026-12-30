@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.22.2 (Build 61) - Restore focus from the saved point in time
+
+Mac database backups now keep the matching block target. If the target is missing, check the fallback before resuming. Exporting an older browser recovery point preserves its snapshot time instead of counting the time since it was saved.
+
 ## 3.22.1 (Build 60) - Keep one-off timing changes out of the series
 
 When editing a repeat, choose Only this occurrence to keep the usual reminder, earliest start and deadline on the next task. Choose This and future occurrences to reset those defaults. Existing exceptions without recorded defaults retain their stored timing. Check the next occurrence when updating an older series.

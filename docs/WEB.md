@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.22.1 (Build 60) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.22.2 (Build 61) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.22.2 · Restore focus from the saved point in time
+
+Mac database backups now keep the matching block target. If the target is missing, check the fallback before resuming. Exporting an older browser recovery point preserves its snapshot time instead of counting the time since it was saved.
 
 ### 3.22.1 · Keep one-off timing changes out of the series
 

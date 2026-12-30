@@ -785,6 +785,21 @@ struct SettingsView: View {
             "当前任务、回收站和专注状态将替换为备份中的内容。恢复前会再次保存当前数据库。今日重点和周目标不在数据库备份中，恢复时会重置。",
             "Current tasks, Trash, and focus state will be replaced by the backup. The current database is saved again before restoration. Daily priorities and weekly goals are outside the backup and reset on restore."
         )
+        if let active = backup.timer {
+            let snapshot = TimerSnapshot(active: active, capturedAt: backup.createdAt, now: Date())
+            if let goal = backup.goal, let (timer, _) = try? snapshot.resolve(choice) {
+                let running = timer.runningSince.map { max(0, Date().timeIntervalSince($0)) } ?? 0
+                let remaining = Int(max(0, Double(goal.seconds) - floor(timer.accumulatedSeconds + running)))
+                let label = goal.block.map { language.format("第 %d 段，共 %d 段", "Block %d of %d", $0.number, $0.count) }
+                    ?? language.text("普通专注", "Regular focus")
+                alert.informativeText += "\n\n" + label + language.format(" · 剩余 %d 分 %d 秒", " · %d min %d s remaining",
+                                                                        remaining / 60, remaining % 60)
+            } else {
+                alert.informativeText += "\n\n" + language.text(
+                    "此备份没有匹配的专注目标。计时会保留，目标按整项任务的估时计算。",
+                    "No matching focus goal in this backup. The timer will use the full task estimate and keep its elapsed time.")
+            }
+        }
         alert.addButton(withTitle: language.text("恢复备份", "Restore Backup"))
         alert.addButton(withTitle: language.text("取消", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }

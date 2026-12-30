@@ -48,6 +48,7 @@ struct LogicCheck {
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
         try checkScheduledBlockFocus()
+        try checkBlockBackup()
         try checkSnapshotTimer()
         checkFocusBarPin()
         try checkFocusLifecycle()
@@ -2319,6 +2320,64 @@ struct LogicCheck {
         bar.apply(mode: .hidden)
         bar.revealTemporarily()
         precondition(!bar.isExpanded)
+    }
+
+    @MainActor
+    private static func checkBlockBackup() throws {
+        let root = temporaryRoot("TaskDeckBlockBackup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let suite = "TaskDeckBlockBackup-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let db = try TaskDatabase(url: url)
+        let first = ScheduledPart(startAt: Date(timeIntervalSince1970: 1_772_445_600), minutes: 30)
+        let last = ScheduledPart(startAt: first.startAt.addingTimeInterval(7200), minutes: 60)
+        let draft = TaskItem(direction: "", title: "Draft", estimatedMinutes: 90, dueAt: first.startAt,
+                             createdAt: first.startAt, plannedBlocks: [first, last])
+        try db.replaceTasks([draft])
+        let store = TaskStore(databaseURL: url)
+        let focus = FocusStore(databaseURL: url, goalDefaults: defaults)
+        let paused = last.startAt.addingTimeInterval(600)
+        precondition(focus.startBlock(draft, part: last, now: last.startAt))
+        focus.pause(now: paused)
+        // The active preferences of an older installation migrate on first open.
+        try executeRawSQLite(at: url, sql: "DELETE FROM metadata WHERE key = 'focus_goal_v1'")
+        let migrated = FocusStore(databaseURL: url, goalDefaults: defaults)
+        precondition(migrated.activeBlock?.number == 2)
+        try db.replaceTasks([draft], reason: "block-backup")
+        let backup = try store.listBackups().first { $0.url.lastPathComponent.contains("-block-backup-") }!
+        precondition(backup.goal?.block?.number == 2 && backup.goal?.seconds == 3600)
+        precondition(focus.extendBlock(at: paused, busy: []))
+        precondition(!migrated.extendBlock(at: paused, busy: []))
+        _ = focus.finish(now: paused)
+        let extended = try store.listBackups().first { $0.goal?.seconds == 3900 }
+        precondition(extended?.goal?.block?.part == last)
+        try store.restoreBackup(backup, focusStore: focus)
+        let fresh = FocusStore(databaseURL: url)
+        for timer in [focus, fresh] {
+            precondition(timer.active?.isPaused == true && timer.activeBlock?.part == last)
+            precondition(timer.portableGoalSeconds == 3600 && timer.elapsed(at: paused) == 600)
+            precondition(timer.sessions.count == 1 && timer.sessions[0].durationSeconds == 600)
+        }
+        _ = focus.finish(now: paused)
+        // Reject stale preview metadata, degrade changed blocks to seconds and keep old backups readable.
+        try executeRawSQLite(at: backup.url, sql: """
+            UPDATE metadata SET value = json_set(value, '$.block.number', 1) WHERE key = 'focus_goal_v1'
+            """)
+        do {
+            try store.restoreBackup(backup, focusStore: focus)
+            preconditionFailure("Restored a stale block preview")
+        } catch TaskDeckImportError.stalePreview {}
+        let changed = try store.listBackups().first { $0.url == backup.url }!
+        try store.restoreBackup(changed, focusStore: focus)
+        precondition(focus.activeBlock == nil && focus.portableGoalSeconds == 3600)
+        _ = focus.finish(now: paused)
+        try executeRawSQLite(at: backup.url, sql: "DELETE FROM metadata WHERE key = 'focus_goal_v1'")
+        let old = try store.listBackups().first { $0.url == backup.url }!
+        try store.restoreBackup(old, focusStore: focus)
+        precondition(focus.activeBlock == nil && focus.portableGoalSeconds == nil)
+        precondition(focus.goalSeconds(for: focus.active!) == 5400 && focus.elapsed(at: paused) == 600)
     }
 
     @MainActor

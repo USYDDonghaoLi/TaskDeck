@@ -153,7 +153,12 @@ struct WebArchiveCheck {
             try TaskDatabase(url: databaseURL).replaceTasks([task], reason: "block-handoff")
             let focus = FocusStore(databaseURL: databaseURL, goalDefaults: defaults)
             precondition(focus.startBlock(task, part: last, now: last.startAt))
-            focus.pause(now: last.startAt.addingTimeInterval(600))
+            let paused = last.startAt.addingTimeInterval(600)
+            focus.pause(now: paused)
+            _ = focus.finish(now: paused)
+            let store = TaskStore(databaseURL: databaseURL)
+            let backup = try store.listBackups().first { $0.timer?.taskID == task.id && $0.timer?.isPaused == true }!
+            try store.restoreBackup(backup, focusStore: focus)
         }
         let store = TaskStore(databaseURL: databaseURL)
         let focus = FocusStore(databaseURL: databaseURL, goalDefaults: defaults)

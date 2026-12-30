@@ -1,5 +1,27 @@
 import Foundation
 
+// Keep the legacy preference format readable while making SQLite backups self-contained.
+struct FocusGoal: Codable, Equatable, Sendable {
+    struct Block: Codable, Equatable, Sendable {
+        let part: ScheduledPart
+        let number: Int
+        let count: Int
+    }
+
+    static let key = "TaskDeck.slotGoal.v1"
+    var workspace: String?
+    let taskID: UUID
+    let initiatedAt: Date
+    var seconds: Int
+    var block: Block? = nil
+
+    func matches(_ active: ActiveFocus?, in workspace: String?) -> Bool {
+        guard let active, self.workspace == workspace, taskID == active.taskID,
+              seconds > 0, seconds <= TaskItem.maximumEstimatedMinutes * 60 else { return false }
+        return abs(initiatedAt.timeIntervalSince(active.initiatedAt)) < 0.000_001
+    }
+}
+
 struct FocusSession: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     let taskID: UUID

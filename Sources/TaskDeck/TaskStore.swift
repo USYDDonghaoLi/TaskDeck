@@ -1004,8 +1004,6 @@ final class TaskStore: ObservableObject {
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
-        focusStore.restoreImportedGoal(preview.focusGoalSeconds, matching: preview.after.active,
-                                       transfer: preview.focusBlock, tasks: tasks)
         #if !TASKDECK_LOCAL_WIDGET
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
         #endif

@@ -16,6 +16,7 @@ struct DatabaseBackupInfo: Identifiable, Equatable, Sendable {
     let focusSessionCount: Int?
     let validationError: String?
     var timer: ActiveFocus? = nil
+    var goal: FocusGoal? = nil
 
     var id: URL { url }
     var isValid: Bool { validationError == nil }
@@ -124,10 +125,11 @@ final class TaskDatabase {
         )
         try staged.withConnection { database in
             try staged.configure(database)
+            var goal = try staged.backupGoal(database)
             if let reviewed {
                 let old = try staged.readActiveFocus(database)
                 let current = backupInfo(for: candidate)
-                guard old == reviewed.timer, current == reviewed else {
+                guard old == reviewed.timer, goal == reviewed.goal, current == reviewed else {
                     throw TaskDeckImportError.stalePreview
                 }
                 if let old, !old.isPaused {
@@ -138,6 +140,10 @@ final class TaskDatabase {
                 }
             }
             try staged.resetFocusWorkspace(database, restoringBackup: true)
+            if goal != nil {
+                goal?.workspace = try staged.readFocusWorkspace(database)
+                try staged.writeFocusGoal(goal, in: database)
+            }
         }
         try validateDatabase(at: temporaryURL)
         _ = try staged.loadTasks()
@@ -347,7 +353,7 @@ final class TaskDatabase {
         for session in active.finalSessions(at: now, alreadyRecordedSeconds: recorded) {
             try insertFocusSession(session, in: database)
         }
-        try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1")
+        try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1; DELETE FROM metadata WHERE key = 'focus_goal_v1'")
     }
 
     func loadFocusSessions() throws -> [FocusSession] {
@@ -411,13 +417,16 @@ final class TaskDatabase {
         }
     }
 
-    /// Read the timer, session rows and undo marker from the same SQLite snapshot.
-    func loadFocusState() throws -> (sessions: [FocusSession], active: ActiveFocus?, workspace: String?) {
+    /// Read the timer, goal, session rows and undo marker from the same SQLite snapshot.
+    func loadFocusState() throws -> (sessions: [FocusSession], active: ActiveFocus?, workspace: String?, goal: FocusGoal?) {
         try withConnection { database in
             try configure(database)
             try execute(database, sql: "BEGIN DEFERRED TRANSACTION")
             defer { try? execute(database, sql: "ROLLBACK") }
-            return try (readFocusSessions(database), readActiveFocus(database), readFocusWorkspace(database))
+            let active = try readActiveFocus(database)
+            let workspace = try readFocusWorkspace(database)
+            return try (readFocusSessions(database), active, workspace,
+                        readFocusGoal(database, active: active, workspace: workspace))
         }
     }
 
@@ -426,7 +435,8 @@ final class TaskDatabase {
         _ active: ActiveFocus,
         matching expected: ActiveFocus?,
         reason: String,
-        expectedTask: TaskItem? = nil
+        expectedTask: TaskItem? = nil,
+        goal: FocusGoal? = nil
     ) throws -> Bool {
         try modify(reason: reason) { database in
             let persisted = try readActiveFocus(database)
@@ -435,6 +445,12 @@ final class TaskDatabase {
                 guard active.taskID == expectedTask.id, try readTasks(database).contains(expectedTask) else { return false }
             }
             try writeActiveFocus(active, in: database)
+            if expected == nil {
+                if let goal, try !goal.matches(active, in: readFocusWorkspace(database)) {
+                    throw TaskDeckImportError.stalePreview
+                }
+                try writeFocusGoal(goal, in: database)
+            }
             return true
         }
     }
@@ -488,7 +504,7 @@ final class TaskDatabase {
                     in: database
                 )
             }
-            try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1")
+            try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1; DELETE FROM metadata WHERE key = 'focus_goal_v1'")
             return true
         }
     }
@@ -504,6 +520,7 @@ final class TaskDatabase {
             guard focusIdentityMatches(try readActiveFocus(database), expected) else { return false }
             for session in finalSessions { try insertFocusSession(session, in: database) }
             try writeActiveFocus(newActive, in: database)
+            try writeFocusGoal(nil, in: database)
             return true
         }
     }
@@ -523,7 +540,7 @@ final class TaskDatabase {
             try bind(expected.taskID.uuidString, to: deleteSessions, at: 1, database: database)
             sqlite3_bind_double(deleteSessions, 2, expected.initiatedAt.timeIntervalSince1970)
             try stepDone(database, statement: deleteSessions)
-            try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1")
+            try execute(database, sql: "DELETE FROM focus_runtime WHERE singleton_id = 1; DELETE FROM metadata WHERE key = 'focus_goal_v1'")
             return true
         }
     }
@@ -567,6 +584,15 @@ final class TaskDatabase {
             } else {
                 try writeFocus(sessions: preview.after.sessions, active: preview.after.active, in: database,
                                replacingWorkspace: !preview.isMerge)
+                if let active = preview.after.active, let seconds = preview.focusGoalSeconds {
+                    var goal = FocusGoal(workspace: try readFocusWorkspace(database), taskID: active.taskID,
+                                         initiatedAt: active.initiatedAt, seconds: seconds)
+                    if let block = preview.focusBlock, block.matches(active, goal: seconds, tasks: preview.after.tasks) {
+                        goal.block = .init(part: ScheduledPart(startAt: block.startAt, minutes: block.minutes),
+                                           number: block.number, count: block.count)
+                    }
+                    try writeFocusGoal(goal, in: database)
+                }
             }
         }
     }
@@ -1129,8 +1155,56 @@ final class TaskDatabase {
         // A native backup already contains its own commitments. A portable replacement never does.
         if !restoringBackup { try execute(database, sql: "DELETE FROM metadata WHERE key = 'weekly_commitments_v1'") }
         try execute(database, sql: """
+        DELETE FROM metadata WHERE key = 'focus_goal_v1';
         INSERT OR REPLACE INTO metadata (key, value) VALUES ('focus_workspace', hex(randomblob(16)))
         """)
+    }
+
+    private func readFocusGoal(_ database: OpaquePointer, active: ActiveFocus?, workspace: String?) throws -> FocusGoal? {
+        guard let active else { return nil }
+        let statement = try prepare(database, sql: "SELECT value FROM metadata WHERE key = 'focus_goal_v1'")
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let goal = try? JSONDecoder().decode(FocusGoal.self, from: Data(text(statement, 0).utf8)),
+              goal.matches(active, in: workspace) else { return nil }
+        return goal
+    }
+
+    // Stale schedule details cannot identify a block, but the timer target remains useful.
+    private func backupGoal(_ database: OpaquePointer) throws -> FocusGoal? {
+        guard let active = try readActiveFocus(database),
+              var goal = try readFocusGoal(database, active: active, workspace: readFocusWorkspace(database)) else { return nil }
+        if let block = goal.block {
+            let task = try readTasks(database).first { $0.id == active.taskID && !$0.isCompleted && !$0.isDeleted }
+            let parts = task?.scheduleParts ?? []
+            if block.count != parts.count || block.number < 1 || block.number > parts.count || parts[block.number - 1] != block.part {
+                goal.block = nil
+            }
+        }
+        return goal
+    }
+
+    private func writeFocusGoal(_ goal: FocusGoal?, in database: OpaquePointer) throws {
+        guard let goal else {
+            try execute(database, sql: "DELETE FROM metadata WHERE key = 'focus_goal_v1'")
+            return
+        }
+        let statement = try prepare(database, sql: "INSERT OR REPLACE INTO metadata (key, value) VALUES ('focus_goal_v1', ?)")
+        defer { sqlite3_finalize(statement) }
+        try bind(String(decoding: JSONEncoder().encode(goal), as: UTF8.self), to: statement, at: 1, database: database)
+        try stepDone(database, statement: statement)
+    }
+
+    func saveFocusGoal(_ goal: FocusGoal, expected: FocusGoal?) throws {
+        try modify(reason: nil) { database in
+            let workspace = try readFocusWorkspace(database)
+            let active = try readActiveFocus(database)
+            guard goal.matches(active, in: workspace),
+                  try readFocusGoal(database, active: active, workspace: workspace) == expected else {
+                throw TaskDeckImportError.stalePreview
+            }
+            try writeFocusGoal(goal, in: database)
+        }
     }
 
     private func readFocusWorkspace(_ database: OpaquePointer) throws -> String? {
@@ -1342,7 +1416,8 @@ final class TaskDatabase {
                 taskCount: try backup.taskCount(),
                 focusSessionCount: try backup.focusSessionCount(),
                 validationError: nil,
-                timer: try backup.loadActiveFocus()
+                timer: try backup.loadActiveFocus(),
+                goal: try backup.withConnection { try backup.backupGoal($0) }
             )
         } catch {
             return DatabaseBackupInfo(

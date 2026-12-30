@@ -1,6 +1,6 @@
 import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repeatMask, repeatPreview, occurrenceMove, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   previewFileMerge, resolveFileMerge, readSharedFile, verifySharedFile, updateSharedFile,
-  decodeWorkspace, snapshotTiming, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
+  decodeWorkspace, snapshotTiming, withoutSamples, serializeRecovery, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startBlockFocus, interruptedSeconds, rememberBlock, reviewBlockExtension, runningGoalEnd,
@@ -240,14 +240,6 @@ modal.addEventListener('close', () => { if (pendingRefresh) refreshWorkspace(); 
 function complete(deck,copy,id) {
   const next = toggleTask(deck,id).generatedNextTaskID;
   if (next && copy.samples.includes(id) && !copy.samples.includes(next)) copy.samples.push(next);
-}
-function withoutSamples(data) {
-  const copy = structuredClone(data.deck);
-  const ids = new Set(data.samples);
-  copy.tasks = copy.tasks.filter(t=>!ids.has(t.id));
-  copy.focusSessions = copy.focusSessions.filter(s=>!ids.has(s.taskID));
-  if (ids.has(copy.activeFocus?.taskID)) copy.activeFocus = null;
-  return copy;
 }
 const taskByID = id => state.deck.tasks.find(t=>t.id===id);
 const directions = () => [...new Set(state.deck.tasks.filter(t=>!t.deletedAt).map(t=>t.direction).filter(Boolean))];
@@ -960,8 +952,7 @@ function dataDialog() {
   if (point) {
     $('#downloadRecovery').onclick = () => {
       try {
-        const recovered = previewWorkspaceRestore(state);
-        download('TaskDeck-recovery.json', serializeDeck(withoutSamples(recovered), recovered.slotGoal), 'application/json');
+        download('TaskDeck-recovery.json', serializeRecovery(state), 'application/json');
       } catch { error(ui('This recovery point could not be read. Your current workspace was not changed.')); }
     };
     $('#restoreWorkspace').onclick = () => {
