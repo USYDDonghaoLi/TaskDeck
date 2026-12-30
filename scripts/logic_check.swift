@@ -954,11 +954,16 @@ struct LogicCheck {
         ] {
             let last = midnight.addingTimeInterval(-1)
             let later = midnight.addingTimeInterval(86_400)
-            let pending = (1...7).map { index in
-                TaskItem(direction: "Work", title: index == 6 ? "Private overflow" : "Plan \(index)",
-                         notes: "Private notes", estimatedMinutes: 10 + index, originalEstimatedMinutes: 5,
-                         priority: index == 7 ? .urgent : .normal, dueAt: start.addingTimeInterval(Double(index)),
-                         subtasks: [Subtask(title: "Private step")])
+            var pending: [TaskItem] = []
+            for index in 1...7 {
+                let title = index == 6 ? "Private overflow" : "Plan \(index)"
+                let priority: TaskPriority = index == 7 ? .urgent : .normal
+                let dueAt = start.addingTimeInterval(TimeInterval(index))
+                pending.append(TaskItem(
+                    direction: "Work", title: title, notes: "Private notes",
+                    estimatedMinutes: 10 + index, originalEstimatedMinutes: 5,
+                    priority: priority, dueAt: dueAt, subtasks: [Subtask(title: "Private step")]
+                ))
             }
             let tomorrow = TaskItem(direction: "Work", title: "Next day", estimatedMinutes: 20, dueAt: midnight)
             let tasks = pending + [
