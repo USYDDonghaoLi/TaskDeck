@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.22.5 (Build 64) - Choose what a captured time means
+
+Try “Draft available tomorrow at 3pm”. Preview the earliest start before saving, change it to a booking or clear just the time. Past days, past plan time and past deadline describe different filters. Ambiguous timed deadlines stay in the title.
+
 ## 3.22.4 (Build 63) - Review conflicts across planning tools
 
 Review overlaps with bookings, loaded calendar events, repeating holds and extended running focus from the task editor and planner. Check the proposed time before confirming. A paused timer releases its extra hold. Quick capture still saves directly.

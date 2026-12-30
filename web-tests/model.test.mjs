@@ -4,7 +4,7 @@ import {
   budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord, deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, inputInstant, reminderQueue,
-  parseQuickEntry, quickTemplates, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
+  parseQuickEntry, correctQuickTime, unresolvedQuickTime, previewCapture, quickTemplates, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
 const day = '2026-03-06';
@@ -962,4 +962,47 @@ test('template lines are bounded, deduplicated and evaluated against the current
   const task = day => parseQuickEntry(templates[0], new Date(day + 'T12:00')).dueAt;
   assert.equal(task('2026-03-06'), iso('2026-03-07T09:00'));
   assert.equal(task('2026-03-07'), iso('2026-03-08T09:00'));
+});
+
+test('earliest start is not a booking, and the preview can correct time without losing tags', () => {
+  const now = at('08:00'), expected = iso('2026-03-07T15:00');
+  const line = '明天下午三点后才能开始 写稿 #工作 30m !2';
+  const wait = parseQuickEntry(line, now);
+  assert.deepEqual(wait,{title:'写稿',direction:'工作',estimatedMinutes:30,priority:'important',
+    availableAt:expected,dueAt:null,isInbox:true,hasTokens:true});
+  const english = parseQuickEntry('Draft available tomorrow at 3pm',now);
+  assert.equal(english.title,'Draft');
+  assert.equal(english.availableAt,expected);
+  assert.equal(english.dueAt,null);
+  assert.equal(english.isInbox,true);
+  const plan = correctQuickTime(wait,'plan');
+  assert.equal(plan.dueAt,expected);
+  assert.equal(plan.availableAt,null);
+  assert.deepEqual(correctQuickTime(plan,'earliest'),wait);
+  const cleared = correctQuickTime(plan,'clear');
+  assert.equal(cleared.dueAt,null);
+  assert.equal(cleared.isInbox,true);
+  assert.equal(cleared.estimatedMinutes,30);
+  assert.equal(cleared.direction,'工作');
+  const batch = previewCapture(newDeck(),line,{now});
+  assert.equal(batch.rows[0].task.availableAt,expected);
+  assert.equal(batch.rows[0].task.dueAt,null);
+  const meeting = parseQuickEntry('Tomorrow 3pm review remind me 15 min before',now);
+  const quiet = correctQuickTime(meeting,'noReminder');
+  assert.equal(quiet.dueAt,expected);
+  assert.equal(quiet.reminderAt,null);
+  const by = parseQuickEntry('Draft due tomorrow',now);
+  assert.equal(by.deadlineDay,'2026-03-07');
+  assert.equal(by.dueAt,null);
+});
+
+test('unresolved times preserve the full line and suppress the default booking', () => {
+  for (const raw of ['明天下午三点前交稿','明天后天开会','Draft available tomorrow @today',
+    'Every Friday after 5pm review','Tomorrow after 4pm call','Tomorrow 3pm or 5pm review']) {
+    const literal = parseQuickEntry(raw,at('08:00'));
+    assert.equal(literal.title,raw);
+    assert.equal(literal.hasTokens,false);
+    assert.equal(unresolvedQuickTime(literal),true);
+  }
+  assert.equal(unresolvedQuickTime(parseQuickEntry('Work 20m')),false);
 });

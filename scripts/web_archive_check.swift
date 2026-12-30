@@ -235,7 +235,7 @@ struct WebArchiveCheck {
         struct Entry: Decodable {
             var raw, title: String
             var direction, priority, deadlineDay, recurrence: String?
-            var dueAt, reminderAt: Date?
+            var dueAt, reminderAt, availableAt: Date?
             var estimatedMinutes: Int?
             var isInbox, hasTokens: Bool
         }
@@ -277,6 +277,7 @@ struct WebArchiveCheck {
             guard result.title == item.title, result.direction == item.direction,
                   result.priority?.rawValue == item.priority, result.estimatedMinutes == item.estimatedMinutes,
                   result.reminderAt == item.reminderAt, result.deadlineDay == item.deadlineDay,
+                  result.availableAt == item.availableAt,
                   result.recurrence.rawValue == (item.recurrence ?? "none"),
                   result.dueAt == item.dueAt, result.isInbox == item.isInbox, result.hasTokens == item.hasTokens else {
                 preconditionFailure("Quick entry mismatch in \(zone): \(item.raw) -> \(result) vs \(item)")

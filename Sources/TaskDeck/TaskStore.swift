@@ -8,13 +8,41 @@ struct QuickEntry: Equatable, Sendable {
     var direction: String?
     var priority: TaskPriority?
     var dueAt: Date?
+    var availableAt: Date?
     var isInbox = false
     var deadlineDay: String?
     var recurrence: TaskRecurrence = .none
     var reminderAt: Date?
 
     var hasTokens: Bool {
-        estimatedMinutes != nil || direction != nil || priority != nil || dueAt != nil || isInbox
+        estimatedMinutes != nil || direction != nil || priority != nil || dueAt != nil || availableAt != nil || isInbox
+    }
+
+    enum TimeChoice: Hashable { case detected, plan, earliest, clear, noReminder, noDeadline }
+    var hasTime: Bool { dueAt != nil || availableAt != nil || deadlineDay != nil }
+    var canSwitchTime: Bool { recurrence == .none && reminderAt == nil && deadlineDay == nil && hasTime }
+
+    func correctingTime(_ choice: TimeChoice) -> Self {
+        var result = self
+        switch choice {
+        case .detected: break
+        case .plan, .earliest:
+            guard canSwitchTime else { return self }
+            let stamp = dueAt ?? availableAt
+            result.dueAt = choice == .plan ? stamp : nil
+            result.availableAt = choice == .earliest ? stamp : nil
+            result.isInbox = choice == .earliest
+        case .clear:
+            result.dueAt = nil
+            result.availableAt = nil
+            result.deadlineDay = nil
+            result.recurrence = .none
+            result.reminderAt = nil
+            result.isInbox = true
+        case .noReminder: result.reminderAt = nil
+        case .noDeadline: result.deadlineDay = nil
+        }
+        return result
     }
 
     private enum Schedule {
@@ -1163,9 +1191,9 @@ struct SavedTaskView: Identifiable, Codable, Equatable {
 // ambiguity rules as the Web parser. The raw draft remains editable.
 extension QuickEntry {
     private static let reminderPattern = try? NSRegularExpression(pattern: #"(?:^|\s)(?:提前\s*([0-9]{1,4})\s*(分钟|小时)\s*提醒|remind(?: me)?\s+([0-9]{1,4})\s*(minutes?|mins?|hours?|hrs?)\s+before)(?=\s|$)"#, options: .caseInsensitive)
-    private static let chineseDay = try? NSRegularExpression(pattern: #"(?:^|\s)(今天|明天|后天|(?:本|这|下|每)周[一二三四五六日天]|每天|每个?工作日)(之前|前|截止)?(?:\s*(早上|上午|下午|晚上|中午|凌晨)?\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})(?:点(半|(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})分)?|[:：]([0-9]{2})))?"#, options: .caseInsensitive)
-    private static let englishDay = try? NSRegularExpression(pattern: #"(?:^|\s)(?:(by|before)\s+)?(today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))(?:\s+(?:at\s+)?([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)|\s+(?:at\s+)?([0-9]{1,2}):([0-9]{2}))?(?=\s|$)"#, options: .caseInsensitive)
-    private static let invalidTail = try? NSRegularExpression(pattern: #"^(?:早上|上午|下午|晚上|中午|凌晨|今天|明天|后天|(?:本|这|下|每)周|[、，,至和-](?:周|[一二三四五六日天])|[0-9]+[:：点]|[零〇一二两三四五六七八九十]+点|[:：]|(?:或|和|至|到|[-~])(?:今天|明天|后天|上午|下午|中午|晚上|凌晨|[0-9零一二两三四五六七八九十])|(?:at|or|and|to)\s+(?:at\s+)?[0-9]|[0-9]+\s*(?:am|pm)\b|(?:and|or|to)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))"#, options: .caseInsensitive)
+    private static let chineseDay = try? NSRegularExpression(pattern: #"(?:^|\s)(今天|明天|后天|(?:本|这|下|每)周[一二三四五六日天]|每天|每个?工作日)(之前|前|截止)?(?:\s*(早上|上午|下午|晚上|中午|凌晨)?\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})(?:点(半|(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})分)?|[:：]([0-9]{2})))?(之后才能开始|之后可以开始|之后可开始|后才能开始|后可以开始|后才可开始|后可开始|起可开始|才能开始|才可开始|之后|以后|后(?!天))?"#, options: .caseInsensitive)
+    private static let englishDay = try? NSRegularExpression(pattern: #"(?:^|\s)(?:(by|before|due(?: on)?|deadline(?: on)?|available(?:\s+(?:from|after))?|not before|earliest start)\s+)?(today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))(?:\s+(?:at\s+)?([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)|\s+(?:at\s+)?([0-9]{1,2}):([0-9]{2}))?(?=\s|$)"#, options: .caseInsensitive)
+    private static let invalidTail = try? NSRegularExpression(pattern: #"^(?:之前|截止|前|后|早上|上午|下午|晚上|中午|凌晨|今天|明天|后天|(?:本|这|下|每)周|[、，,至和-](?:周|[一二三四五六日天])|[0-9]+[:：点]|[零〇一二两三四五六七八九十]+点|[:：]|(?:或|和|至|到|[-~])(?:今天|明天|后天|上午|下午|中午|晚上|凌晨|[0-9零一二两三四五六七八九十])|(?:at|or|and|to|after|before|until|by|from)\s+(?:at\s+)?[0-9]|[0-9]+\s*(?:am|pm)\b|(?:and|or|to)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))"#, options: .caseInsensitive)
     private static let estimatePattern = try? NSRegularExpression(pattern: #"(?:^|\s)(?:预计|用时|for\s+)?([0-9]{1,4})\s*(分钟|小时|hours?|hrs?|minutes?|mins?)(?=\s|$)"#, options: .caseInsensitive)
     private static let priorityPattern = try? NSRegularExpression(pattern: #"(?:^|\s)(高优先级|紧急|普通优先级|high priority|urgent|normal priority)(?=\s|$)"#, options: .caseInsensitive)
 
@@ -1195,11 +1223,12 @@ extension QuickEntry {
 
     private static func applyDay(_ day: Phrase, chinese: Bool, now: Date, calendar: Calendar, entry: inout QuickEntry) -> Bool {
         let phrase = (chinese ? day[1] : day[2]) ?? ""
-        let deadline = (chinese ? day[2] : day[1]) != nil
+        let earliest = chinese ? day[7] != nil : day[1]?.hasPrefix("available") == true || day[1] == "not before" || day[1] == "earliest start"
+        let deadline = chinese ? day[2] != nil : day[1] != nil && !earliest
         let period = chinese ? day[3] : day[5]
         let hourText = chinese ? day[4] : (day[3] ?? day[6])
         let minuteText = chinese ? (day[5]?.replacingOccurrences(of: "分", with: "") ?? day[6]) : (day[4] ?? day[7])
-        var hour = hourText.map(quickNumber) ?? 9
+        var hour = hourText.map(quickNumber) ?? (earliest ? 0 : 9)
         let minute = minuteText == "半" ? 30 : minuteText.map(quickNumber) ?? 0
         if let period {
             guard (1...12).contains(hour) else { return false }
@@ -1230,7 +1259,8 @@ extension QuickEntry {
                 if offset < 0 { offset += 7 }
             }
         }
-        guard !deadline || (entry.recurrence == .none && hourText == nil) else { return false }
+        guard !deadline || (entry.recurrence == .none && hourText == nil && !earliest),
+              !earliest || (entry.recurrence == .none && (!chinese || day[7] != "后" || hourText != nil)) else { return false }
         for _ in 0..<4 {
             guard let target = calendar.date(byAdding: .day, value: offset, to: now) else { return false }
             if entry.recurrence == .weekdays && [1, 7].contains(calendar.component(.weekday, from: target)) {
@@ -1246,6 +1276,11 @@ extension QuickEntry {
             }
             let token = "@" + key + String(format: "/%02d:%02d", hour, minute)
             guard case let .date(dueAt) = parseSchedule(token[...], now: now, timeZone: calendar.timeZone) else { return false }
+            if earliest {
+                entry.availableAt = dueAt
+                entry.isInbox = true
+                return true
+            }
             if entry.recurrence == .none || dueAt > now {
                 entry.dueAt = dueAt
                 return true
@@ -1404,7 +1439,7 @@ struct CapturePreview {
             let task = TaskItem(direction: item.direction ?? direction, title: item.title,
                                 estimatedMinutes: item.estimatedMinutes ?? 25, priority: item.priority ?? .normal,
                                 dueAt: item.dueAt, reminderEnabled: item.reminderAt != nil, recurrence: item.recurrence,
-                                createdAt: now, deadlineDay: item.deadlineDay, reminderAt: item.reminderAt)
+                                createdAt: now, deadlineDay: item.deadlineDay, reminderAt: item.reminderAt, availableAt: item.availableAt)
             return inspect(task)
         }
     }

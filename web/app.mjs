@@ -13,7 +13,7 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
-  parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
+  parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
 readLanguage();
@@ -69,7 +69,7 @@ const button = (action, symbol, label, css='icon') => `<button type="button" cla
 const option = (value, label, current) => `<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`;
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon));
 
-const labels = {today:'Today',inbox:'Inbox',overdue:'Overdue',tomorrow:'Tomorrow',week:'Next 7 days',all:'All tasks',completed:'Completed',trash:'Trash'};
+const labels = {today:'Today',inbox:'Inbox',overdue:'Past days',tomorrow:'Tomorrow',week:'Next 7 days',all:'All tasks',completed:'Completed',trash:'Trash'};
 const palette = ['#5dd9c8','#99b8e0','#cac8a7','#a4acd5','#9ac5b6','#9abbc5'];
 const presets = ['Design','Development','Personal','Learning'];
 const color = name => palette[presets.includes(name) ? presets.indexOf(name) : [...name].reduce((n,c)=>n+c.codePointAt(0),0)%palette.length];
@@ -297,7 +297,7 @@ $('#planToggle').onclick = () => {
 function deadlineWarning(deadline, plan, availableAt) {
   if (!deadline) return '';
   const warnings = [];
-  if (deadline < today) warnings.push(ui('Overdue'));
+  if (deadline < today) warnings.push(ui('Past deadline'));
   if (plan && plan > deadline) warnings.push(ui('Planned after deadline'));
   if (deadlineBeforeAvailability({availableAt,deadlineDay:deadline})) {
     warnings.push(tr('Deadline is before the earliest start','截止日早于最早可开始时间'));
@@ -331,7 +331,7 @@ function row(t) {
     <button type="button" data-action="${t.deletedAt?'restore':'edit'}" class="taskName" title="${esc(t.title)}">
       <strong>${priority}<span>${esc(t.title)}</span></strong>
       <span class="meta"><span class="group">${esc(group)}</span>
-      <span class="${overdue?'late':''}">${overdue ? ui('Overdue') + ' · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} ${ui('est.')}</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
+      <span class="${overdue?'late':''}">${overdue ? ui('Past plan') + ' · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} ${ui('est.')}</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
       ${availability}${deadline}${reminder}
     </button>
     ${t.deletedAt?`<button data-action="restore" class="small">${ui('Restore')}</button>`:`
@@ -342,7 +342,7 @@ function row(t) {
 }
 function emptyList(filtering) {
   const title = filtering ? ui('No matching tasks') : {
-    today: ui('Today is clear'), completed: ui('No completed tasks'), overdue: ui('Nothing overdue'),
+    today: ui('Today is clear'), completed: ui('No completed tasks'), overdue: ui('No open tasks from past days'),
     trash: ui('Trash is empty'), inbox: ui('Inbox is empty')
   }[view] || ui('No tasks here yet');
   const detail = filtering ? ui('Try another search or clear the filters.') :
@@ -450,7 +450,7 @@ function renderSlots() {
   const hadFocus = results.contains(document.activeElement);
   results.innerHTML = suggestions.length ? suggestions.map(({task, remainingSeconds}) => {
     const remaining = ui('{0}m left', Math.ceil(remainingSeconds / 60));
-    const when = !task.dueAt ? ui('Inbox') : dayKey(visibleStart(task,today)) === today ? ui('Today') : ui('Overdue');
+    const when = !task.dueAt ? ui('Inbox') : dayKey(visibleStart(task,today)) === today ? ui('Today') : ui('Past days');
     const label = `${action} ${task.title} · ${when} · ${remaining}`;
     return `<button type="button" class="slotMatch" data-id="${task.id}" data-action="play"
         title="${esc(label)}" aria-label="${esc(label)}">
@@ -1179,16 +1179,18 @@ $('#focus').onchange=async e=>{
 };
 const quickField = $('#quick input');
 let literalTitle = false, composing = false;
-let quickReference = new Date();
+let quickReference = new Date(), quickSource = '', quickChoice = 'detected';
 
 // Preview and save resolve missing fields against the same list context.
 function quickDraft() {
   const parsed = parseQuickEntry(quickField.value, quickReference);
-  const values = literalTitle ? {} : parsed;
+  const unresolved = unresolvedQuickTime(parsed);
+  const values = literalTitle ? {} : correctQuickTime(parsed,quickChoice);
   const task = {
     title: values.title ?? quickField.value.trim(),
     direction: values.direction ?? direction,
-    dueAt: values.isInbox ? null : values.dueAt ?? targetDay(),
+    dueAt: values.isInbox || unresolved ? null : values.dueAt ?? targetDay(),
+    availableAt: values.availableAt ?? null,
     estimatedMinutes: values.estimatedMinutes ?? 25,
     priority: values.priority ?? 'normal',
     deadlineDay: values.deadlineDay ?? null,
@@ -1196,22 +1198,40 @@ function quickDraft() {
     reminderAt: values.reminderAt ?? null,
     reminderEnabled: Boolean(values.reminderAt)
   };
-  const schedule = task.dueAt ? dayKey(task.dueAt) + ' ' + time(task.dueAt) : ui('Inbox');
-  return {task, schedule, hasTokens: parsed.hasTokens};
+  const schedule = task.dueAt ? tr('Planned ', '计划 ') + dayKey(task.dueAt) + ' ' + time(task.dueAt) : ui('Inbox');
+  return {task, schedule, parsed, unresolved, hasTokens: parsed.hasTokens || unresolved};
 }
 
 function renderQuickPreview() {
   // A weekly occurrence must not roll forward between preview and Enter.
   quickReference = new Date();
   if (!quickField.value.trim()) literalTitle = false;
-  const {task, schedule, hasTokens} = quickDraft();
+  if (quickSource !== quickField.value) {
+    quickChoice = 'detected';
+    quickSource = quickField.value;
+  }
+  const {task, schedule, parsed, unresolved, hasTokens} = quickDraft();
+  const picker = $('#quickTime');
+  picker.hidden = literalTitle || !(parsed.dueAt || parsed.availableAt || parsed.deadlineDay);
+  if (!picker.hidden) {
+    const choices = [['detected',tr('Detected time','自动识别')]];
+    if (!parsed.recurrence && !parsed.reminderAt && !parsed.deadlineDay) {
+      choices.push(['earliest',tr('Use as earliest start','设为最早开始')],['plan',tr('Use as planned start','设为计划时间')]);
+    }
+    if (parsed.reminderAt) choices.push(['noReminder',tr('Remove reminder only','仅移除提醒')]);
+    if (parsed.deadlineDay && parsed.dueAt) choices.push(['noDeadline',tr('Remove deadline only','仅移除截止日')]);
+    choices.push(['clear',tr('Clear time and use Inbox','清除时间，放入收件箱')]);
+    picker.innerHTML = choices.map(([id,label])=>option(id,label,quickChoice)).join('');
+  }
   $('#quickHint').hidden = hasTokens;
   $('#quickPreview').hidden = !hasTokens;
   quickField.setAttribute('aria-describedby', hasTokens ? 'quickSummary' : 'quickHint');
   if (!hasTokens) return;
   $('#quickSummary strong').textContent = task.title;
   $('#quickSummary span').textContent = [
-    schedule, minutes(task.estimatedMinutes), task.direction || ui('Uncategorized'), ui(task.priority),
+    schedule, unresolved && tr('Check time · kept as typed','时间待核对，保留原文'),
+    task.availableAt && tr('Earliest start ', '最早可开始 ') + dayKey(task.availableAt) + ' ' + time(task.availableAt),
+    minutes(task.estimatedMinutes), task.direction || ui('Uncategorized'), ui(task.priority),
     task.recurrence !== 'none' && ui(task.recurrence[0].toUpperCase() + task.recurrence.slice(1)),
     task.deadlineDay && ui('Deadline') + ' ' + task.deadlineDay,
     task.reminderAt && ui('Reminder') + ' ' + dayKey(task.reminderAt) + ' ' + time(task.reminderAt)
@@ -1219,6 +1239,11 @@ function renderQuickPreview() {
   $('#quickToggle').textContent = literalTitle ? ui('Use detected fields') : ui('Use as typed');
 }
 
+$('#quickTime').onchange = event => {
+  quickChoice = event.target.value;
+  renderQuickPreview();
+  quickField.focus({preventScroll:true});
+};
 $('#quickTemplates').onclick = quickTemplateDialog;
 quickField.addEventListener('compositionstart', () => { composing = true; });
 quickField.addEventListener('compositionend', () => { composing = false; renderQuickPreview(); });
@@ -2804,7 +2829,7 @@ function commandEntries(raw, tasksOnly, tasks) {
     }
     add('inbox', 'inbox', 'Inbox', '收件箱');
     add('today', 'today', 'Today', '今日任务', '', '今天');
-    add('overdue', 'overdue', 'Overdue', '逾期', '', '过期');
+    add('overdue', 'overdue', 'Past days', '往日未完成', '', '逾期 过期 overdue');
     add('tomorrow', 'tomorrow', 'Tomorrow', '明天', '', '明日');
     add('week', 'week', 'Next 7 days', '未来 7 天', '', 'week 一周');
     add('all', 'all', 'All tasks', '全部任务', '', '所有');
@@ -3881,6 +3906,7 @@ function captureDialog(seed = '') {
             task.dueAt ? dayKey(task.dueAt)+' '+time(task.dueAt) : ui('Inbox'),
             minutes(task.estimatedMinutes),task.direction || ui('Uncategorized'),ui(task.priority),
             task.recurrence !== 'none' && ui(task.recurrence[0].toUpperCase()+task.recurrence.slice(1)),
+            task.availableAt && tr('Earliest start ','最早可开始 ')+dayKey(task.availableAt)+' '+time(task.availableAt),
             task.deadlineDay && ui('Deadline')+' '+task.deadlineDay,
             task.reminderAt && ui('Reminder')+' '+dayKey(task.reminderAt)+' '+time(task.reminderAt),
             !!task.subtasks.length && tr(task.subtasks.length+' steps',task.subtasks.length+' 个步骤')

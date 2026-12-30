@@ -2122,11 +2122,12 @@ function quickNumber(raw) {
 
 function phraseSchedule(zh, en, now) {
   const day = zh ? zh[1] : en[2].toLowerCase();
-  const deadline = Boolean(zh ? zh[2] : en[1]);
+  const earliest = zh ? !!zh[7] : /^(available|not before|earliest start)/i.test(en[1]);
+  const deadline = zh ? !!zh[2] : !!en[1] && !earliest;
   const period = zh ? zh[3] : en[5]?.toLowerCase();
   const hourText = zh ? zh[4] : en[3] ?? en[6];
   const minuteText = zh ? zh[5]?.replace(/分$/, '') ?? zh[6] : en[4] ?? en[7];
-  let hour = hourText ? quickNumber(hourText) : 9;
+  let hour = hourText ? quickNumber(hourText) : earliest ? 0 : 9;
   const minute = minuteText === '半' ? 30 : minuteText ? quickNumber(minuteText) : 0;
   if (period) {
     if (hour < 1 || hour > 12) return null;
@@ -2149,7 +2150,8 @@ function phraseSchedule(zh, en, now) {
     if (/^(下|next )/.test(day)) offset += 7;
     if (/^(每|every )/.test(day)) { recurrence = 'weekly'; if (offset < 0) offset += 7; }
   }
-  if (deadline && (recurrence || hourText)) return null;
+  if (deadline && (recurrence || hourText || earliest)) return null;
+  if (earliest && (recurrence || (zh?.[7] === '后' && !hourText))) return null;
   for (let attempt = 0; attempt < 4; attempt++) {
     const target = plusDays(now, offset);
     if (recurrence === 'weekdays' && [0,6].includes(target.getDay())) { offset++; continue; }
@@ -2157,6 +2159,7 @@ function phraseSchedule(zh, en, now) {
     if (deadline) return {deadlineDay:key};
     const dueAt = quickToken('@' + key + '/' + pad(hour) + ':' + pad(minute), now)?.[1];
     if (!dueAt) return null;
+    if (earliest) return {availableAt:dueAt,isInbox:true};
     if (!recurrence || Date.parse(dueAt) > +date(now)) return recurrence ? {dueAt, recurrence} : {dueAt};
     offset += recurrence === 'weekly' ? 7 : 1;
   }
@@ -2179,8 +2182,8 @@ export function parseQuickEntry(raw, now = new Date()) {
     return match;
   }
   const reminder = take(/(?:^|\s)(?:提前\s*([0-9]{1,4})\s*(分钟|小时)\s*提醒|remind(?: me)?\s+([0-9]{1,4})\s*(minutes?|mins?|hours?|hrs?)\s+before)(?=\s|$)/ig);
-  const zh = take(/(?:^|\s)(今天|明天|后天|(?:本|这|下|每)周[一二三四五六日天]|每天|每个?工作日)(之前|前|截止)?(?:\s*(早上|上午|下午|晚上|中午|凌晨)?\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})(?:点(半|(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})分)?|[:：]([0-9]{2})))?/ig);
-  const en = take(/(?:^|\s)(?:(by|before)\s+)?(today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))(?:\s+(?:at\s+)?([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)|\s+(?:at\s+)?([0-9]{1,2}):([0-9]{2}))?(?=\s|$)/ig);
+  const zh = take(/(?:^|\s)(今天|明天|后天|(?:本|这|下|每)周[一二三四五六日天]|每天|每个?工作日)(之前|前|截止)?(?:\s*(早上|上午|下午|晚上|中午|凌晨)?\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})(?:点(半|(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})分)?|[:：]([0-9]{2})))?(之后才能开始|之后可以开始|之后可开始|后才能开始|后可以开始|后才可开始|后可开始|起可开始|才能开始|才可开始|之后|以后|后(?!天))?/ig);
+  const en = take(/(?:^|\s)(?:(by|before|due(?: on)?|deadline(?: on)?|available(?:\s+(?:from|after))?|not before|earliest start)\s+)?(today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))(?:\s+(?:at\s+)?([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)|\s+(?:at\s+)?([0-9]{1,2}):([0-9]{2}))?(?=\s|$)/ig);
   const estimate = take(/(?:^|\s)(?:预计|用时|for\s+)?([0-9]{1,4})\s*(分钟|小时|hours?|hrs?|minutes?|mins?)(?=\s|$)/ig);
   const priority = take(/(?:^|\s)(高优先级|紧急|普通优先级|high priority|urgent|normal priority)(?=\s|$)/ig);
   if (ambiguous || (zh && en)) return literal;
@@ -2192,9 +2195,9 @@ export function parseQuickEntry(raw, now = new Date()) {
   const entry = parseQuickTokens(words.join(' '), now);
   const duration = (n, unit) => Number(n) * (/^(小时|h)/i.test(unit) ? 60 : 1);
   if (zh || en) {
-    if (/^(?:早上|上午|下午|晚上|中午|凌晨|今天|明天|后天|(?:本|这|下|每)周|[、，,至和-](?:周|[一二三四五六日天])|[0-9]+[:：点]|[零〇一二两三四五六七八九十]+点|[:：]|(?:或|和|至|到|[-~])(?:今天|明天|后天|上午|下午|中午|晚上|凌晨|[0-9零一二两三四五六七八九十])|(?:at|or|and|to)\s+(?:at\s+)?[0-9]|[0-9]+\s*(?:am|pm)\b|(?:and|or|to)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))/i.test((zh ?? en).tail)) return literal;
+    if (/^(?:之前|截止|前|后|早上|上午|下午|晚上|中午|凌晨|今天|明天|后天|(?:本|这|下|每)周|[、，,至和-](?:周|[一二三四五六日天])|[0-9]+[:：点]|[零〇一二两三四五六七八九十]+点|[:：]|(?:或|和|至|到|[-~])(?:今天|明天|后天|上午|下午|中午|晚上|凌晨|[0-9零一二两三四五六七八九十])|(?:at|or|and|to|after|before|until|by|from)\s+(?:at\s+)?[0-9]|[0-9]+\s*(?:am|pm)\b|(?:and|or|to)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))/i.test((zh ?? en).tail)) return literal;
     const schedule = phraseSchedule(zh, en, now);
-    if (!schedule || (schedule.dueAt && seen('dueAt'))) return literal;
+    if (!schedule || ((schedule.dueAt || schedule.availableAt) && seen('dueAt'))) return literal;
     Object.assign(entry, schedule);
     if (schedule.deadlineDay && !entry.dueAt) entry.isInbox = true;
   }
@@ -2217,6 +2220,25 @@ export function parseQuickEntry(raw, now = new Date()) {
     entry.reminderAt = stamp;
   }
   entry.hasTokens = true;
+  return entry;
+}
+
+// An ambiguous phrase stays literal. Do not silently book the current list's
+// default time if the title still contains an unresolved calendar expression.
+export function unresolvedQuickTime(entry) {
+  return !entry.isInbox && !entry.dueAt && !entry.availableAt && !entry.deadlineDay &&
+    /(?:^|\s)(?:@(?:today|tomorrow|今天|明天|\d{4}-)|今天|明天|后天|(?:本|这|下|每)周|每天|每个?工作日|(?:today|tomorrow|day after tomorrow|every day|every weekday|(?:every|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b)/i.test(entry.title);
+}
+
+export function correctQuickTime(entry, choice) {
+  if (choice === 'clear') return {...entry,dueAt:null,availableAt:null,isInbox:true,
+    deadlineDay:null,recurrence:'none',reminderAt:null};
+  if (choice === 'noReminder') return {...entry,reminderAt:null};
+  if (choice === 'noDeadline') return {...entry,deadlineDay:null};
+  const stamp = entry.dueAt ?? entry.availableAt;
+  if (!stamp || entry.reminderAt || entry.deadlineDay || (entry.recurrence && entry.recurrence !== 'none')) return entry;
+  if (choice === 'plan') return {...entry,dueAt:stamp,availableAt:null,isInbox:false};
+  if (choice === 'earliest') return {...entry,availableAt:stamp,dueAt:null,isInbox:true};
   return entry;
 }
 
@@ -2796,7 +2818,7 @@ export function previewCapture(deck, raw, {templateID, direction = '', now = new
   const rows = lines.map(line => {
     const parsed = parseQuickEntry(line,now);
     return row({title:parsed.title, direction:parsed.direction ?? direction, priority:parsed.priority ?? 'normal',
-      dueAt:parsed.dueAt ?? null, deadlineDay:parsed.deadlineDay ?? null, estimatedMinutes:parsed.estimatedMinutes ?? 25,
+      dueAt:parsed.dueAt ?? null, availableAt:parsed.availableAt ?? null, deadlineDay:parsed.deadlineDay ?? null, estimatedMinutes:parsed.estimatedMinutes ?? 25,
       reminderEnabled:!!parsed.reminderAt, reminderAt:parsed.reminderAt ?? null, recurrence:parsed.recurrence ?? 'none'});
   });
   return {original, rows, usesTemplate:false};

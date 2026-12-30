@@ -1410,6 +1410,7 @@ private struct CaptureSheet: View {
         var fields = [task.dueAt.map(stamp) ?? TaskFilter.inbox.title(in: language.current),
                       task.displayDirection(in: language.current), DailyPlan.duration(task.estimatedMinutes),
                       task.priority.title(in: language.current)]
+        if let earliest = task.availableAt { fields.append(language.text("最早可开始 ", "Earliest start ") + stamp(earliest)) }
         if let day = task.deadlineDay { fields.append(language.text("截止 ", "Due ") + day) }
         if let reminder = task.reminderAt { fields.append(language.text("提醒 ", "Reminder ") + stamp(reminder)) }
         if task.recurrence != .none { fields.append(task.recurrence.title(in: language.current)) }

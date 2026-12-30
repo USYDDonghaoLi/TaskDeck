@@ -1144,7 +1144,7 @@ private struct TaskRow: View {
     private var planDetails: some View {
         if let dueAt = displayedStart {
             let late = !task.isCompleted && dueAt < Calendar.current.startOfDay(for: Date())
-            let prefix = late ? language.text("逾期 ", "Overdue ") : language.text("计划 ", "Planned ")
+            let prefix = late ? language.text("往日计划 ", "Past plan ") : language.text("计划 ", "Planned ")
             Label(prefix + dueText(dueAt),
                   systemImage: task.reminderEnabled && task.reminderAt == nil ? "bell.fill" : "calendar")
                 .foregroundStyle(late ? DeckTheme.warning : DeckTheme.muted)
@@ -1252,7 +1252,7 @@ private struct EmptyTasksView: View {
         if filtered { return language.text("没有匹配的任务", "No matching tasks") }
         switch filter {
         case .completed: return language.text("还没有完成记录", "No completed tasks yet")
-        case .overdue: return language.text("没有逾期任务", "No overdue tasks")
+        case .overdue: return language.text("往日计划均已完成", "No open tasks from past days")
         case .today: return language.text("今天没有待办", "Nothing scheduled for today")
         case .tomorrow: return language.text("明天没有待办", "Nothing scheduled for tomorrow")
         case .nextSevenDays: return language.text("未来七天没有待办", "Nothing scheduled for the next seven days")

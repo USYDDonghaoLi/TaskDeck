@@ -25,7 +25,7 @@ enum DeadlineWarning {
 
     func title(in language: AppLanguage) -> String {
         switch self {
-        case .overdue: return language == .simplifiedChinese ? "已过截止日" : "Overdue"
+        case .overdue: return language == .simplifiedChinese ? "已过截止日" : "Past deadline"
         case .latePlan: return language == .simplifiedChinese ? "计划晚于截止日" : "Planned after deadline"
         case .overdueAndLate: return Self.overdue.title(in: language) + " · " + Self.latePlan.title(in: language)
         }

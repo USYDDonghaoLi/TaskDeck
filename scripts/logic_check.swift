@@ -1205,6 +1205,21 @@ struct LogicCheck {
                        "Call tomorrow at 2:30am", "Every Friday and Monday plan", "Write high priority !1"] {
             precondition(parse(phrase) == QuickEntry(title: phrase), "Ambiguous entry changed: " + phrase)
         }
+        let wait = parse("明天下午三点后才能开始 写稿 #工作 30m !2")
+        precondition(wait.title == "写稿" && wait.dueAt == nil && wait.isInbox && wait.priority == .important)
+        precondition(wait.availableAt == date(2026, 3, 8, 15) && wait.direction == "工作")
+        let englishWait = parse("Draft available tomorrow at 3pm")
+        precondition(englishWait.title == "Draft" && englishWait.availableAt == wait.availableAt && englishWait.dueAt == nil)
+        let plan = wait.correctingTime(.plan)
+        precondition(plan.dueAt == wait.availableAt && plan.availableAt == nil && !plan.isInbox)
+        let cleared = plan.correctingTime(.clear)
+        precondition(!cleared.hasTime && cleared.isInbox && cleared.estimatedMinutes == 30 && cleared.direction == "工作")
+        let noAlert = meeting.correctingTime(.noReminder)
+        precondition(noAlert.dueAt == meeting.dueAt && noAlert.reminderAt == nil)
+        for phrase in ["明天下午三点前交稿", "明天后天开会", "Draft available tomorrow at 2:30am",
+                       "Draft available tomorrow @today", "Every Friday after 5pm review", "Tomorrow after 4pm call"] {
+            precondition(parse(phrase) == QuickEntry(title: phrase))
+        }
         let reusable = QuickEntry.templates(["  ", "明天开会", " 明天开会 ", String(repeating: "a", count: 1025)])
         precondition(reusable == ["明天开会"])
         precondition(QuickEntry.templates((0..<30).map(String.init)).count == 20)

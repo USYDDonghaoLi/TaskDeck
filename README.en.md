@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.22.5 updates · Choose what a captured time means
+
+Try “Draft available tomorrow at 3pm”. Preview the earliest start before saving, change it to a booking or clear just the time. Past days, past plan time and past deadline describe different filters. Ambiguous timed deadlines stay in the title.
+
 ## 3.22.4 updates · Review conflicts across planning tools
 
 Review overlaps with bookings, loaded calendar events, repeating holds and extended running focus from the task editor and planner. Check the proposed time before confirming. A paused timer releases its extra hold. Quick capture still saves directly.
@@ -361,6 +365,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.22.4 (Build 63).
+The current version is TaskDeck 3.22.5 (Build 64).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

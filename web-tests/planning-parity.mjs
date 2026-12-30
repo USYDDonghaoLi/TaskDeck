@@ -24,6 +24,9 @@ const raw = [
   'Today 1 hour', 'Work tomorrow 2:30am', 'Work every weekday at 12 pm', 'Every Friday and Monday plan',
   'Tomorrow @today call', '明天 开会 1小时 30m', 'By tomorrow work @today/12:00 #QA', 'Every day 3:05 pm standup',
   '提交 @明天/09:00 提前25分钟提醒', '下午开会 提前25分钟提醒', '每周四下午两点半核查报告', '后天零八点零五分出发',
+  '明天下午三点后才能开始 写稿 #工作', 'Draft available tomorrow at 3pm', 'Draft available tomorrow at 2:30am',
+  '明天下午三点前交稿', 'Draft available tomorrow', 'Draft not before tomorrow at 12 pm', 'Draft due tomorrow',
+  'Draft available tomorrow @today', '明天上午九点后可开始写稿 #工作', '明天后天开会', 'Every Friday after 5pm review',
   'Tomorrow 3pm 🎨 review #设计 25m', 'Work next Sunday 00:00', 'Call tomorrow at 25:00', 'Call tomorrow at 2:30am',
 ];
 const entries = raw.map(value => ({raw: value, ...parseQuickEntry(value, now)}));

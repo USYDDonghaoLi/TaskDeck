@@ -345,8 +345,9 @@ private final class QuickCapturePanel: NSPanel {
 /// Both entry points share a single in-memory draft. Parsing never rewrites the text.
 @MainActor
 final class QuickCaptureDraft: ObservableObject {
-    @Published var raw = ""
-    @Published var parseDetails = true
+    @Published var raw = "" { didSet { if raw != oldValue { timeChoice = .detected } } }
+    @Published var parseDetails = true { didSet { timeChoice = .detected } }
+    @Published var timeChoice: QuickEntry.TimeChoice = .detected
     @Published var direction = ""
     @Published var estimatedMinutes = 25
     @Published var priority: TaskPriority = .normal
@@ -366,9 +367,11 @@ final class QuickCaptureDraft: ObservableObject {
         UserDefaults.standard.set(templates, forKey: Self.templateKey)
     }
 
-    func preview(at date: Date) -> QuickEntry {
+    func detected(at date: Date) -> QuickEntry {
         parseDetails ? QuickEntry.parse(raw, now: date) : QuickEntry(title: raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+
+    func preview(at date: Date) -> QuickEntry { detected(at: date).correctingTime(timeChoice) }
 
     func save(to store: TaskStore, at date: Date) -> Bool {
         let entry = preview(at: date)
@@ -382,7 +385,8 @@ final class QuickCaptureDraft: ObservableObject {
             reminderEnabled: entry.reminderAt != nil,
             recurrence: entry.recurrence,
             deadlineDay: entry.deadlineDay,
-            reminderAt: entry.reminderAt
+            reminderAt: entry.reminderAt,
+            availableAt: entry.availableAt
         ) != nil else {
             saveFailed = true
             return false
@@ -404,7 +408,8 @@ private struct MenuBarQuickAddView: View {
     @FocusState private var titleFocused: Bool
 
     var body: some View {
-        let entry = draft.preview(at: reference)
+        let detected = draft.detected(at: reference)
+        let entry = detected.correctingTime(draft.timeChoice)
         let canSave = TaskItem.hasTitle(entry.title)
         VStack(alignment: .leading, spacing: 11) {
             HStack {
@@ -500,6 +505,8 @@ private struct MenuBarQuickAddView: View {
                 } else if didSave && draft.raw.isEmpty {
                     Label(language.text("已添加", "Task added"), systemImage: "checkmark.circle.fill")
                         .foregroundStyle(DeckTheme.lime)
+                } else if detected.hasTime {
+                    timePicker(detected)
                 } else {
                     Text(entry.hasTokens
                          ? language.text("修改上方文字，或关闭解析以保留原文。", "Edit the line or turn off parsing to keep it as typed.")
@@ -567,12 +574,35 @@ private struct MenuBarQuickAddView: View {
         titleFocused = true
     }
 
+    private func timePicker(_ detected: QuickEntry) -> some View {
+        Picker(language.text("时间含义", "Time meaning"), selection: $draft.timeChoice) {
+            Text(language.text("自动识别", "Detected time")).tag(QuickEntry.TimeChoice.detected)
+            if detected.canSwitchTime {
+                Text(language.text("设为最早开始", "Use as earliest start")).tag(QuickEntry.TimeChoice.earliest)
+                Text(language.text("设为计划时间", "Use as planned start")).tag(QuickEntry.TimeChoice.plan)
+            }
+            if detected.reminderAt != nil {
+                Text(language.text("仅移除提醒", "Remove reminder only")).tag(QuickEntry.TimeChoice.noReminder)
+            }
+            if detected.deadlineDay != nil && detected.dueAt != nil {
+                Text(language.text("仅移除截止日", "Remove deadline only")).tag(QuickEntry.TimeChoice.noDeadline)
+            }
+            Text(language.text("清除时间，放入收件箱", "Clear time and use Inbox")).tag(QuickEntry.TimeChoice.clear)
+        }
+        .controlSize(.small)
+    }
+
     private func preview(_ entry: QuickEntry) -> some View {
         let direction = (entry.direction ?? draft.direction).trimmingCharacters(in: .whitespacesAndNewlines)
         let estimate = DailyPlan.duration(entry.estimatedMinutes ?? draft.estimatedMinutes)
         let priority = (entry.priority ?? draft.priority).title(in: language.current)
         let date = entry.dueAt?.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(language.current.locale))
         var details: [String] = []
+        if let earliest = entry.availableAt {
+            details.append(language.text("最早可开始 ", "Earliest start ") + earliest.formatted(
+                .dateTime.year().month().day().hour().minute().locale(language.current.locale)
+            ))
+        }
         if let deadline = entry.deadlineDay { details.append(language.text("截止 ", "Deadline ") + deadline) }
         if entry.recurrence != .none { details.append(entry.recurrence.title(in: language.current)) }
         if let reminder = entry.reminderAt {
@@ -587,7 +617,8 @@ private struct MenuBarQuickAddView: View {
                 .lineLimit(1)
                 .help(entry.title)
             HStack {
-                Label(date ?? TaskFilter.inbox.title(in: language.current), systemImage: date == nil ? "tray" : "calendar")
+                Label(date.map { language.text("计划 ", "Planned ") + $0 } ?? TaskFilter.inbox.title(in: language.current),
+                      systemImage: date == nil ? "tray" : "calendar")
                 Spacer()
                 Text("\(estimate) · \(priority)")
             }
