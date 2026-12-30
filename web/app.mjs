@@ -1,4 +1,4 @@
-import {newDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
+import {newDeck, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
@@ -639,7 +639,7 @@ function dataDialog() {
   const form=dialog(ui('Workspace settings'),`${language}<p>${ui('Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data.')}</p>
     <div class="shortcuts"><button type="button" class="secondary" data-action="budget">${ui('Daily budget')}</button>
     <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
-    ${state.samples.length?`<p>${ui('Sample tasks and their focus history are excluded from backups.')}</p><button class="small" type="button" data-action="clear">${ui('Remove sample data')}</button>`:''}
+    ${state.samples.length?`<p>${state.samples.length} · ${ui('Sample tasks and their focus history are excluded from backups.')}</p><button class="small" type="button" data-action="clear">${ui('Remove sample data')}</button>`:''}
     <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
     ${point ? `<div class="sectionTitle">${ui('Recovery point')}</div>
       <p>${ui('Saved before the last import or restore. Only available in this browser.')}</p>
@@ -673,6 +673,10 @@ function dataDialog() {
   };
 }
 function confirmClear() {
+  if (state.samples.includes(state.deck.activeFocus?.taskID)) {
+    toast(tr('Finish sample focus or keep the task before clearing.', '请先结束示例计时，或将任务转为个人任务。'));
+    return;
+  }
   dialog(ui('Remove sample data?'),`<p>${ui('This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.')}</p>`,ui('Remove samples'),async ()=>{
     const ok=await change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
     if(ok) {clearRecordUndo();navigate('today');}
@@ -797,7 +801,7 @@ document.addEventListener('click',async e=>{
     case 'report': report();break;
     case 'data': dataDialog();break;
     case 'language': switchLanguage(tr('zh-Hans', 'en'));break;
-    case 'backup': download(locked?'workspace-recovery.json':`TaskDeck-${today}.taskdeck.json`,locked?saved:serializeDeck(withoutSamples(state)),'application/json');break;
+    case 'backup': download(locked?'workspace-recovery.json':`TaskDeck-${today}.taskdeck.json`,locked?saved:serializeDeck(withoutSamples(state),state.slotGoal),'application/json');break;
     case 'clear': confirmClear();break;
     case 'close': modal.close();break;
   }
@@ -985,6 +989,7 @@ function editor(t) {
     <button type="button" class="icon danger" data-remove-step aria-label="${ui('Remove step')}">${icon('close')}</button>
   </div>`;
   const body = `
+    ${state.samples.includes(t?.id) ? `<label class="check"><input type="checkbox" name="keepSample" checked> ${tr('Keep task and focus history in personal backups', '转为个人任务，备份时保留任务与专注记录')}</label>` : ''}
     <label>${ui('Title')}<input name="title" autofocus required autocomplete="off" value="${esc(t?.title)}" placeholder="${ui('What needs doing?')}"></label>
     <div class="pair">
       <label>${ui('Direction')}<input name="direction" list="directionOptions" autocomplete="off" value="${esc(t?.direction ?? direction)}" placeholder="${ui('Optional')}"></label>
@@ -1026,7 +1031,7 @@ function editor(t) {
     <div class="sectionTitle">${ui('Steps')}<button type="button" class="small" data-add-step>${icon('plus')} ${ui('Add step')}</button></div>
     <div data-steps>${(t?.subtasks ?? []).map(stepRow).join('')}</div>`;
   const trash = t ? `<button type="button" class="icon danger" data-trash title="${ui('Move to Trash')}" aria-label="${ui('Move to Trash')}">${icon('trash')}</button>` : '';
-  const form = dialog(t ? ui('Edit task') : ui('New task'), body, t ? ui('Save changes') : ui('Create task'), data => change(deck => {
+  const form = dialog(t ? ui('Edit task') : ui('New task'), body, t ? ui('Save changes') : ui('Create task'), data => change((deck, copy) => {
     const now = new Date();
     const subtasks = [...steps.children].map(row => {
       const previous = originalSteps.get(row.dataset.id);
@@ -1051,6 +1056,7 @@ function editor(t) {
       recurrence: data.get('recurrence') ?? 'none', recurrenceInterval: Number(data.get('recurrenceInterval') ?? 1),
       recurrenceFromCompletion: data.get('recurrenceFromCompletion') === 'completion', subtasks
     }, now);
+    if (data.has('keepSample')) keepSample(copy, t.id);
   }), trash);
   const fields = form.elements;
   const steps = form.querySelector('[data-steps]');
@@ -2300,7 +2306,7 @@ function openDailyReview(mode = new Date().getHours() >= 17 ? 'evening' : 'morni
   const body = $('#dailyBody');
   const filters = {
     open: tr('All open', '全部待办'), overdue: tr('Carried over', '此前遗留'),
-    deadlines: tr('Due today', '今日截止'), planned: tr('Planned today', '今日安排')
+    pastDeadline: tr('Past deadline', '已过截止日'), deadlines: tr('Due today', '今日截止'), planned: tr('Planned today', '今日安排')
   };
   const heading = (title, detail) => `<div class="dailyHeading"><h3>${title}</h3><span>${detail}</span></div>`;
   const empty = message => `<p class="dailyEmpty">${message}</p>`;

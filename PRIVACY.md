@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+完整 JSON 备份可包含当前专注目标秒数。网页示例转为个人任务后，其专注历史会一并导出。
+
 每日重点只在当前设备保存日期和任务标识，Mac 另保存本地工作区标识。重点选择不随 JSON 备份迁移，导入或恢复工作区后重置。
 
 界面语言仅保存在浏览器本地，不写入任务备份。命令搜索在本机进行。
@@ -61,6 +63,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Full JSON backups can include the active focus target in seconds. Keeping a browser sample includes its focus history in personal exports.
 
 Daily priorities store the local day and task IDs on the current device. Mac also stores a local workspace identifier. Importing or restoring a workspace resets the selection. It is excluded from portable JSON.
 

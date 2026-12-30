@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.4.0 (Build 34) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.4.1 (Build 35) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.4.1 · Scheduling and backup fixes
+
+Scheduling retries newly available slots. Morning review lists missed deadlines. Monthly plans return to their original day after a shorter month. Full backups carry the active focus goal. Browser imports preserve the local budget when absent from a file. Edit a sample to keep it and its focus history.
 
 ### 3.4.0 · Daily planning and review
 

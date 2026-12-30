@@ -555,6 +555,15 @@ struct LogicCheck {
             SmartSchedule.preview(tasks: chosen + blockers, ids: Set(chosen.map(\.id)), day: day,
                                   startMinute: 540, endMinute: end, now: now ?? day, calendar: calendar)
         }
+        let shifted = slots([item(98, 60, priority: .urgent), item(99, 30, 555)])
+        precondition(shifted.map(\.start) == [at(570), at(540)])
+        let january = ISO8601DateFormatter().date(from: "2027-01-31T09:00:00Z")!
+        var monthly = TaskItem(direction: "", title: "Monthly", estimatedMinutes: 30, dueAt: january, recurrence: .monthly)
+        let february = monthly.nextOccurrence(after: january, calendar: calendar)!.dueAt
+        monthly.dueAt = february
+        monthly.recurrenceAnchorDay = 31
+        let march = monthly.nextOccurrence(after: february, calendar: calendar)!.dueAt
+        precondition(calendar.component(.day, from: february) == 28 && calendar.component(.day, from: march) == 31)
         let urgent = item(9, 15, priority: .urgent)
         let today = item(8, 15, deadline: "2026-01-05")
         let tomorrow = item(7, 15, deadline: "2026-01-06")
@@ -1496,7 +1505,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 6)
+        precondition(schemaVersion == 7)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -1532,7 +1541,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v6") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v7") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -1598,8 +1607,8 @@ struct LogicCheck {
         let database = try TaskDatabase(url: url)
         let upgraded = try database.loadTasks()
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(upgraded == [task] && version == 6)
-        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v6") }!
+        precondition(upgraded == [task] && version == 7)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v7") }!
         let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         precondition(backupVersion == 4)
         var edited = task
@@ -1658,10 +1667,10 @@ struct LogicCheck {
         precondition(legacy == [task] && legacy[0].effectiveReminderAt == date && before == unchanged)
         let db = try TaskDatabase(url: url)
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v6") }!
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v7") }!
         let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         let afterUpgrade = try db.loadTasks()
-        precondition(version == 6 && oldVersion == 5 && afterUpgrade == [task])
+        precondition(version == 7 && oldVersion == 5 && afterUpgrade == [task])
         var custom = task
         custom.reminderAt = date.addingTimeInterval(-123)
         let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 5, reminderEnabled: true,
@@ -1699,7 +1708,7 @@ struct LogicCheck {
         let restored = try db.loadTasks()
         let runtime = try db.loadActiveFocus()
         let restoredVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(restoredVersion == 6 && restored == [task] && runtime == active)
+        precondition(restoredVersion == 7 && restored == [task] && runtime == active)
     }
 
     private static func checkEstimateAndTimingArchive() throws {

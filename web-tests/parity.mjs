@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { effectiveReminderAt, parseDeck, saveTask, serializeDeck } from '../web/model.mjs';
+import { effectiveReminderAt, parseDeck, previewWorkspaceImport, saveTask, serializeDeck } from '../web/model.mjs';
 
 const [, , state, directory] = process.argv;
 const source = readFileSync(join(directory, 'native.json'), 'utf8');
@@ -26,7 +26,9 @@ assert.deepEqual(scheduled.subtasks.map(step => !!step.completedAt), [true, fals
 assert.equal(deck.focusSessions[0].taskID, scheduled.id);
 assert.equal(deck.activeFocus.taskID, scheduled.id);
 assert.equal(deck.activeFocus.runningSince === null, state === 'paused');
-writeFileSync(join(directory, 'copy.json'), serializeDeck(deck));
+const {replacement} = previewWorkspaceImport({deck, samples: []}, source);
+assert.equal(replacement.slotGoal?.seconds, state === 'paused' ? 600 : undefined);
+writeFileSync(join(directory, 'copy.json'), serializeDeck(deck, replacement.slotGoal));
 
 // An older archive has no baseline. Both clients must use its current estimate.
 const legacy = JSON.parse(source);

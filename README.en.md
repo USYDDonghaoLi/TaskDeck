@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.4.1 updates
+
+Scheduling retries newly available slots. Morning review lists missed deadlines. Monthly plans return to their original day after a shorter month. Full backups carry the active focus goal. Browser imports preserve the local budget when absent from a file. Edit a sample to keep it and its focus history.
+
 ## 3.4.0 updates
 
 Open Daily review next to the Today summary or through Commands. Morning plan shows carryover, deadlines, today's schedule and budget. Pick up to three open tasks without moving them. The picks retain completion progress for the day, reset at local midnight and stay on this device.
@@ -243,6 +247,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.4.0 (Build 34).
+The current version is TaskDeck 3.4.1 (Build 35).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

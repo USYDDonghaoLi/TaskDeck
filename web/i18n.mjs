@@ -431,6 +431,8 @@ const zh = {
   "Choose a valid reminder time between 1583 and 9999 UTC.": "提醒时间须在世界协调时 1583 至 9999 年之间。",
   "Choose a plan date within the supported range.": "请选择有效范围内的计划日期。",
   "Repeat every 1 to 99 units.": "重复间隔须在 1 至 99 之间。",
+  "Invalid monthly repeat day.": "每月重复日期无效。",
+  "Invalid timer goal.": "专注目标无效。",
   "Invalid repeat basis.": "重复依据无效。",
   "Estimate must be between 1 and 3600 minutes.": "预估时长须在 1 至 3600 分钟之间。",
   "Invalid priority or recurrence.": "优先级或重复规则无效。",

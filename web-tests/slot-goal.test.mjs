@@ -57,7 +57,7 @@ test('Switching suggestions replaces the goal, ordinary launches restore timer p
   assert.deepEqual(focusTimerTarget(deck, next, 'stopwatch', 25, 1), {limit: 1500, countdown: false});
 });
 
-test('Portable backups exclude the goal, stale suggestions and malformed preferences are harmless', () => {
+test('Plain deck exports omit local preferences, stale suggestions and malformed preferences are harmless', () => {
   const {deck, draft, note} = fixture();
   const slotGoal = startSlotFocus(deck, draft.id, 15, at(3100));
   const archive = serializeDeck(deck);

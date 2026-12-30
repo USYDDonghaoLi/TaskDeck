@@ -6,19 +6,22 @@ struct TaskDeckArchive: Codable {
     let tasks: [TaskItem]
     let focusSessions: [FocusSession]
     let activeFocus: ActiveFocus?
+    let focusGoalSeconds: Int?
 
     init(
         schemaVersion: Int = 5,
         exportedAt: Date = Date(),
         tasks: [TaskItem],
         focusSessions: [FocusSession],
-        activeFocus: ActiveFocus?
+        activeFocus: ActiveFocus?,
+        focusGoalSeconds: Int? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
         self.tasks = tasks
         self.focusSessions = focusSessions
         self.activeFocus = activeFocus
+        self.focusGoalSeconds = focusGoalSeconds
     }
 }
 
@@ -61,16 +64,19 @@ struct TaskDeckImportPreview {
     let before: TaskDeckImportState
     let after: TaskDeckImportState
     let isLegacy: Bool
+    let focusGoalSeconds: Int?
 
     init(data: Data, before: TaskDeckImportState) throws {
         self.before = before
         switch try TaskDeckArchiveCodec.decode(data) {
         case let .archive(archive):
             isLegacy = false
+            focusGoalSeconds = archive.focusGoalSeconds
             after = TaskDeckImportState(tasks: archive.tasks, sessions: archive.focusSessions, active: archive.activeFocus)
         case let .legacyTasks(tasks):
             guard before.active == nil else { throw TaskDeckImportError.destinationTimer }
             isLegacy = true
+            focusGoalSeconds = nil
             after = TaskDeckImportState(tasks: tasks, sessions: before.sessions, active: nil)
         }
     }
@@ -106,6 +112,10 @@ enum TaskDeckArchiveCodec {
         if let archive = try? decoder.decode(TaskDeckArchive.self, from: data) {
             try validate(tasks: archive.tasks, sessions: archive.focusSessions)
             try validateTimer(archive.activeFocus)
+            if let goal = archive.focusGoalSeconds,
+               archive.activeFocus == nil || !(1...(TaskItem.maximumEstimatedMinutes * 60)).contains(goal) {
+                throw TaskDeckImportError.invalidTimerTask
+            }
             if let active = archive.activeFocus,
                !archive.tasks.contains(where: { $0.id == active.taskID && !$0.isDeleted && !$0.isCompleted }) {
                 throw TaskDeckImportError.invalidTimerTask

@@ -375,6 +375,7 @@ final class TaskStore: ObservableObject {
             current.dueAt = task.dueAt
             current.reminderEnabled = task.effectiveReminderAt != nil
             current.reminderAt = task.reminderEnabled ? task.reminderAt : nil
+            if task.recurrence != .monthly || task.recurrenceFromCompletion { current.recurrenceAnchorDay = nil }
             current.recurrence = task.dueAt == nil ? .none : task.recurrence
             current.deadlineDay = task.deadlineDay
             current.recurrenceInterval = current.recurrence.supportsInterval ? task.recurrenceInterval : 1
@@ -583,6 +584,7 @@ final class TaskStore: ObservableObject {
                   current.deadlineDay == task.deadlineDay,
                   let next = current.nextOccurrence(after: now, calendar: calendar, skipping: true) else { return false }
             tasks[index].dueAt = next.dueAt
+            tasks[index].recurrenceAnchorDay = current.monthlyAnchor(calendar)
             tasks[index].deadlineDay = next.deadlineDay
             tasks[index].reminderAt = next.reminderAt
             updated = tasks[index]
@@ -748,7 +750,7 @@ final class TaskStore: ObservableObject {
         try TaskDeckArchiveCodec.encode(TaskDeckArchive(
             tasks: tasks,
             focusSessions: focusStore.sessions,
-            activeFocus: focusStore.active
+            activeFocus: focusStore.active, focusGoalSeconds: focusStore.portableGoalSeconds
         ))
     }
 
@@ -796,6 +798,7 @@ final class TaskStore: ObservableObject {
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
+        focusStore.restoreImportedGoal(preview.focusGoalSeconds, matching: preview.after.active)
         #if !TASKDECK_LOCAL_WIDGET
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
         #endif

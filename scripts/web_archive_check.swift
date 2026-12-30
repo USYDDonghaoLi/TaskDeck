@@ -34,6 +34,7 @@ struct WebArchiveCheck {
             precondition(upgraded.tasks[0].estimatedMinutes == 55)
             precondition(upgraded.focusSessions.last?.durationSeconds == 0)
             precondition(copy.tasks == original.tasks, "Tasks changed during web import/export")
+            precondition(copy.focusGoalSeconds == original.focusGoalSeconds)
             precondition(copy.activeFocus == original.activeFocus, "Timer changed during web import/export")
             precondition(copy.focusSessions == original.focusSessions, "Focus history changed during web import/export")
             verifyEdits(edited, original: original)
@@ -245,7 +246,7 @@ struct WebArchiveCheck {
         )
         return TaskDeckArchive(
             exportedAt: start.addingTimeInterval(180), tasks: [scheduled, inbox],
-            focusSessions: [session, measuredZero], activeFocus: timer
+            focusSessions: [session, measuredZero], activeFocus: timer, focusGoalSeconds: paused ? 600 : nil
         )
     }
 

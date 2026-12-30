@@ -179,6 +179,11 @@ function readTask(fields, now, previous) {
   const recurrence = dueAt ? input.recurrence ?? 'none' : 'none';
   const interval = input.recurrenceInterval ?? 1;
   const fromCompletion = input.recurrenceFromCompletion ?? false;
+  const anchorDay = previous && !Object.hasOwn(fields, 'recurrenceAnchorDay')
+    && (recurrence !== 'monthly' || fromCompletion || !dueAt || !previous.dueAt || dayKey(dueAt) !== dayKey(previous.dueAt))
+    ? null : input.recurrenceAnchorDay;
+  check(anchorDay == null || (Number.isInteger(anchorDay) && anchorDay >= 1 && anchorDay <= 31 &&
+    recurrence === 'monthly' && !fromCompletion), 'Invalid monthly repeat day.');
   check(Number.isInteger(interval) && interval >= 1 && interval <= 99, 'Repeat every 1 to 99 units.');
   check(typeof fromCompletion === 'boolean', 'Invalid repeat basis.');
   check(validEstimate(estimatedMinutes), 'Estimate must be between 1 and 3600 minutes.');
@@ -198,6 +203,7 @@ function readTask(fields, now, previous) {
     id: input.id == null ? newID() : uuid(input.id),
     title: title(input.title), direction: text(input.direction), notes: text(input.notes),
     estimatedMinutes, originalEstimatedMinutes, priority, dueAt, deadlineDay, recurrence,
+    ...(anchorDay != null ? {recurrenceAnchorDay: anchorDay} : {}),
     recurrenceInterval: recurrence === 'none' || recurrence === 'weekdays' ? 1 : interval,
     recurrenceFromCompletion: recurrence !== 'none' && fromCompletion,
     reminderEnabled: !!(input.reminderEnabled && (dueAt || reminderAt)),
@@ -263,12 +269,20 @@ export function parseDeck(source) {
     if (!task.direction && active.direction) details.direction = text(active.direction);
     deck.activeFocus = {...details, initiatedAt, runningSince, accumulatedSeconds};
   }
+  check(input.focusGoalSeconds == null || (deck.activeFocus && Number.isInteger(input.focusGoalSeconds)
+    && input.focusGoalSeconds > 0 && input.focusGoalSeconds <= 3600 * 60), 'Invalid timer goal.');
   return deck;
 }
 
-export function serializeDeck(deck) {
+export function keepSample(workspace, id) {
+  check(workspace.deck.tasks.some(t => t.id === id), 'Task no longer exists.');
+  workspace.samples = workspace.samples.filter(item => item !== id);
+}
+
+export function serializeDeck(deck, slotGoal) {
+  const focusGoalSeconds = matchingSlotGoal(deck, slotGoal)?.seconds;
   // The native reader ignores the extra budget preference.
-  return JSON.stringify({...deck, exportedAt: iso(new Date())}, (key, value) =>
+  return JSON.stringify({...deck, focusGoalSeconds, exportedAt: iso(new Date())}, (key, value) =>
     value && (key.endsWith('At') || key === 'runningSince') ? iso(value) : value);
 }
 
@@ -584,7 +598,10 @@ export function saveTask(deck, fields, now = new Date()) {
   const previous = id ? deck.tasks.find(task => task.id === id) : null;
   const task = prepareTask(deck, {...fields, id}, now, previous);
   if (deck.activeFocus?.taskID === task.id && (task.completedAt || task.deletedAt)) focusStop(deck, now);
-  if (previous) Object.assign(previous, task);
+  if (previous) {
+    if (!task.recurrenceAnchorDay) delete previous.recurrenceAnchorDay;
+    Object.assign(previous, task);
+  }
   else deck.tasks.push(task);
   if (deck.activeFocus?.taskID === task.id) Object.assign(deck.activeFocus, focusDetails(task));
   return previous || task;
@@ -613,7 +630,7 @@ function nextOccurrence(task, now, skipping = false) {
     if (monthly) {
       const last = new Date(0);
       last.setUTCFullYear(anchor.getFullYear(), month + 1, 0);
-      day = Math.min(day, last.getUTCDate());
+      day = Math.min(task.recurrenceAnchorDay ?? day, last.getUTCDate());
     } else {
       day += i * stride;
     }
@@ -636,7 +653,8 @@ function nextOccurrence(task, now, skipping = false) {
       moved.setDate(moved.getDate() + shift / 86400000);
       reminderAt = readReminder(moved);
     }
-    return {dueAt: iso(candidate), deadlineDay, reminderAt};
+    return {dueAt: iso(candidate), deadlineDay, reminderAt,
+      ...(monthly && !task.recurrenceFromCompletion ? {recurrenceAnchorDay: task.recurrenceAnchorDay ?? origin.getDate()} : {})};
   }
 }
 
@@ -996,7 +1014,12 @@ export function previewWorkspaceImport(current, source) {
     const incoming = new Set(deck.tasks.map(task => task.id));
     samples = current.samples.filter(id => history.has(id) && !incoming.has(id));
   }
-  return {legacy, replacement: {deck, samples, slotGoal: undefined}};
+  const archive = legacy ? {} : JSON.parse(source);
+  if (archive.budgetMinutes == null) deck.budgetMinutes = current.deck.budgetMinutes;
+  const slotGoal = archive.focusGoalSeconds == null ? undefined : {
+    taskID: deck.activeFocus.taskID, initiatedAt: deck.activeFocus.initiatedAt, seconds: archive.focusGoalSeconds
+  };
+  return {legacy, replacement: {deck, samples, slotGoal}};
 }
 
 export function previewWorkspaceRestore(current) {
@@ -1098,8 +1121,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     if (from < finish && to > Date.parse(slots[0])) busy.set(task.id, {from, to});
   };
   for (const t of available) if (t.dueAt) reserve(t, t.dueAt);
-  const rows = [];
-  for (const task of tasks) {
+  function place(task) {
     let placement = null;
     for (const slot of slots) {
       const from = Date.parse(slot), to = from + task.estimatedMinutes * 60000;
@@ -1111,7 +1133,16 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       if (!conflict) { placement = slot; break; }
     }
     if (placement) reserve(task, placement);
-    rows.push({task:structuredClone(task), start:placement});
+    return {task:structuredClone(task), start:placement};
+  }
+  const rows = tasks.map(place);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < rows.length; i++) if (!rows[i].start) {
+      rows[i] = place(tasks[i]);
+      if (rows[i].start) changed = true;
+    }
   }
   return rows;
 }
@@ -1176,6 +1207,7 @@ export function dailyReview(deck, daily, now = new Date()) {
   const top = (dailyPreferences(deck, daily, now)?.ids ?? []).map(id => tasks.get(id));
   const open = tasksFor(deck, 'all', now);
   const overdue = open.filter(task => task.dueAt && dayKey(task.dueAt) < day);
+  const pastDeadline = open.filter(task => task.deadlineDay && task.deadlineDay < day);
   const deadlines = open.filter(task => task.deadlineDay === day);
   const planned = tasksFor(deck, 'today', now);
   const tomorrowIDs = open.filter(task => task.dueAt && dayKey(task.dueAt) <= day && task.id !== deck.activeFocus?.taskID)
@@ -1210,5 +1242,5 @@ export function dailyReview(deck, daily, now = new Date()) {
   const done = completed.map(task => detail(task.id));
   const finished = new Set(done.map(row => row.id));
   const other = [...focus.keys()].filter(id => !finished.has(id)).map(detail).sort((a,b) => b.actual - a.actual);
-  return {day, top, open, overdue, deadlines, planned, plan: budget(deck, now), tomorrowIDs, done, other, seconds};
+  return {day, top, open, overdue, pastDeadline, deadlines, planned, plan: budget(deck, now), tomorrowIDs, done, other, seconds};
 }

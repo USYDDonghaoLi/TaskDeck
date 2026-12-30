@@ -631,6 +631,7 @@ struct DailyReviewView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     taskGroup(language.text("昨日及此前遗留", "Carried over"), tasks: review.carryover)
+                    taskGroup(language.text("已过截止日", "Past deadline"), tasks: review.pastDeadline)
                     taskGroup(language.text("今日截止", "Due today"), tasks: review.dueToday)
                     taskGroup(language.text("今日待办", "Today's open tasks"), tasks: review.plan.pending)
                 }

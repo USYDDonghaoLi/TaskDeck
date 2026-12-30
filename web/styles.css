@@ -631,7 +631,7 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
 .dailyChoice time,.dailyCandidate time,.dailyResult time,.dailyBudget b,.dailyFilters b{font:500 13px/1.5 var(--mono);font-variant-numeric:tabular-nums}
 .dailyBudget b,.dailyBudget strong{color:var(--text);font-weight:550}
 .dailyBudget .isLate{color:var(--warning)}
-.dailyFilters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:12px 0}
+.dailyFilters{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:6px;margin:12px 0}
 .dailyFilters button{display:flex;justify-content:space-between;gap:3px;min-height:39px;padding:5px 9px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:12px}
 .dailyFilters button[aria-pressed=true]{color:var(--accent);background:var(--tint);border-color:#34645f}
 .dailyChoice time,.dailyCandidate time{color:var(--muted)}

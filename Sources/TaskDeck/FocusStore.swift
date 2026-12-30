@@ -30,6 +30,22 @@ final class FocusStore: ObservableObject {
     private var workspace: String?
     @Published private var slotGoal: SlotGoal?
 
+    var portableGoalSeconds: Int? {
+        guard let slotGoal, slotGoal.matches(active, in: workspace) else { return nil }
+        return slotGoal.seconds
+    }
+
+    func restoreImportedGoal(_ seconds: Int?, matching imported: ActiveFocus?) {
+        guard imported == active else { return }
+        slotGoal = nil
+        goalDefaults?.removeObject(forKey: SlotGoal.key)
+        guard let seconds, let active else { return }
+        let goal = SlotGoal(workspace: workspace, taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: seconds)
+        guard goal.matches(active, in: workspace) else { return }
+        slotGoal = goal
+        if let data = try? JSONEncoder().encode(goal) { goalDefaults?.set(data, forKey: SlotGoal.key) }
+    }
+
     func goalSeconds(for active: ActiveFocus) -> Int {
         if let slotGoal, slotGoal.matches(active, in: workspace) { return slotGoal.seconds }
         return active.estimatedMinutes * 60

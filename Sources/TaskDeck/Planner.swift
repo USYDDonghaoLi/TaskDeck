@@ -208,6 +208,7 @@ struct DailyReview: Sendable {
     let plan: DailyPlan
     let open: [TaskItem]
     let carryover: [TaskItem]
+    let pastDeadline: [TaskItem]
     let dueToday: [TaskItem]
     let top: [TaskItem]
     let completed: [TaskItem]
@@ -228,6 +229,7 @@ struct DailyReview: Sendable {
         plan = DailyPlan(tasks: tasks, on: now, calendar: local, budgetMinutes: budgetMinutes)
         open = tasks.filter { !$0.isCompleted && !$0.isDeleted }.sorted(by: SmartSchedule.ordered)
         carryover = open.filter { ($0.dueAt ?? .distantFuture) < interval.start }
+        pastDeadline = open.filter { ($0.deadlineDay ?? "9999-12-31") < today }
         dueToday = open.filter { $0.deadlineDay == today }
         tomorrowIDs = Set(open.compactMap { task in
             guard task.id != active?.taskID, let date = task.dueAt, date < interval.end else { return nil }
@@ -317,7 +319,7 @@ enum SmartSchedule {
                   let end = Planner.end(of: task, starting: start), end > first else { continue }
             occupied[task.id] = DateInterval(start: start, end: end)
         }
-        return selected.map { task in
+        func place(_ task: TaskItem) -> SmartPlacement {
             // Keep every original booking until its own move succeeds. A failed
             // placement must still block later choices, including overnight work.
             for start in starts {
@@ -330,6 +332,16 @@ enum SmartSchedule {
                 return SmartPlacement(task: task, start: start)
             }
             return SmartPlacement(task: task, start: nil)
+        }
+        var result = selected.map(place)
+        // A later successful move may have freed an earlier candidate's only slot.
+        while true {
+            var changed = false
+            for index in result.indices where result[index].start == nil {
+                result[index] = place(selected[index])
+                if result[index].start != nil { changed = true }
+            }
+            if !changed { return result }
         }
     }
 }
