@@ -2605,7 +2605,7 @@ function openSmartPlan(preselected = []) {
           const {planned,excess} = budget({...state.deck,tasks:projected},new Date(plannerBounds(d).start));
           return `<div class="smartRow"><span>${d}</span><strong>${minutes(planned)} / ${minutes(state.deck.budgetMinutes)}
             ${excess ? '<span class="late">'+tr('Over ','超出 ')+minutes(excess)+'</span>' : ''}</strong></div>`;
-        }).join('') + rows.map(({task,start,fullyTracked,held}) => {
+        }).join('') + rows.map(({task,start,fullyTracked,held,affectedParts}) => {
           const parts = scheduleParts(changed.get(task.id) ?? task);
           const last = parts.at(-1);
           const late = last && task.deadlineDay && lastOccupiedDay(last.startAt,last.minutes) > task.deadlineDay;
@@ -2613,9 +2613,12 @@ function openSmartPlan(preselected = []) {
             const end = new Date(Date.parse(p.startAt)+p.minutes*60000);
             return dayKey(p.startAt)+' '+time(p.startAt)+' – '+(dayKey(end) === dayKey(p.startAt) ? '' : dayKey(end)+' ')+time(end);
           }).join('<br>');
-          const before = task.dueAt ? span(scheduleParts(task)) : tr('Inbox','收件箱');
+          const before = affectedParts ? tr('Affected blocks','受影响时段') + ' · ' + span(affectedParts)
+            : task.dueAt ? span(scheduleParts(task)) : tr('Inbox','收件箱');
           const result = held ? tr('Started booking or fixed repeat · unchanged','已开始或固定重复计划 · 保留原时段')
             : fullyTracked ? tr('Estimate reached · unchanged','已达估时 · 保留原计划')
+            : !start && affectedParts ? before+'<br>'+tr('No continuous gap preserves block lengths and order · unchanged',
+              '没有足够的连续空档保留各段时长和顺序，原计划不变')
             : !start ? (options.split ? tr('No room for all parts within block limits · unchanged','分段时长或空档不足 · 保留原计划')
               : tr('No continuous slot in work hours · unchanged','工作时间内缺少连续空档 · 保留原计划'))
             : (changed.has(task.id) ? before+' →<br>' : tr('Unchanged','无需调整')+'<br>') + span(parts);

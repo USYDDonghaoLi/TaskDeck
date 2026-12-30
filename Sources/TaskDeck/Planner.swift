@@ -231,6 +231,13 @@ struct SmartPlacement: Identifiable, Equatable, Sendable {
     var plannedBlocks: [ScheduledPart] = []
     var fullyTracked = false
     var held = false
+    var affectedParts: [ScheduledPart] = []
+
+    func changesAreFuture(at now: Date) -> Bool {
+        let changed = Set(task.scheduleParts).symmetricDifference(projected.scheduleParts)
+        return changed.allSatisfy { $0.startAt > now }
+    }
+
     var moves: Bool { start != nil && (start != task.dueAt || plannedBlocks != task.plannedBlocks) }
     var projected: TaskItem {
         guard let start else { return task }
@@ -369,9 +376,10 @@ enum SmartSchedule {
         start >= 0 && end <= 1_440 && start < end && start % 15 == 0 && end % 15 == 0
     }
 
-    // A split task is one change. Never move its remaining parts by rewriting history.
+    // A started split plan must never be rebuilt from the full estimate.
     private static func held(_ task: TaskItem, now: Date, options: ScheduleOptions) -> Bool {
         guard task.dueAt != nil else { return false }
+        if task.plannedBlocks.count > 1, task.plannedBlocks[0].startAt <= now { return true }
         if options.protectDeadlines {
             return task.scheduleParts.contains { $0.startAt <= now }
                 || (task.recurrence != .none && !task.recurrenceFromCompletion && task.generatedNextTaskID == nil)
@@ -406,17 +414,20 @@ enum SmartSchedule {
             let parts = task.scheduleParts.filter { $0.startAt < end && $0.end > start }
             guard !parts.isEmpty else { continue }
             spans.append(contentsOf: parts.map { (task.id, $0) })
-            guard task.id != activeID, !task.scheduleLocked, !held(task, now: now, options: safe) else { continue }
+            let future = parts.filter { $0.startAt > now }
+            let repairable = task.plannedBlocks.count > 1 && task.recurrence == .none
+            guard !future.isEmpty, task.id != activeID, !task.scheduleLocked,
+                  repairable || !held(task, now: now, options: safe) else { continue }
             eligible.insert(task.id)
-            if late(task, calendar: local) || parts.contains(where: { part in
+            if (future.last == task.scheduleParts.last && late(task, calendar: local)) || future.contains(where: { part in
                 busy.contains { $0.start < min(end, part.end) && $0.end > max(start, part.startAt) }
             }) { affected.insert(task.id) }
         }
         var longest: (id: UUID, part: ScheduledPart)?
         for span in spans.sorted(by: { $0.part.startAt < $1.part.startAt }) {
             if let previous = longest, span.id != previous.id, span.part.startAt < previous.part.end {
-                affected.insert(previous.id)
-                affected.insert(span.id)
+                if previous.part.startAt > now { affected.insert(previous.id) }
+                if span.part.startAt > now { affected.insert(span.id) }
             }
             if longest == nil || span.part.end > longest!.part.end { longest = span }
         }
@@ -428,7 +439,7 @@ enum SmartSchedule {
                         sessions: [FocusSession] = []) -> [SmartPlacement] {
         let open = tasks.filter { !$0.isDeleted && !$0.isCompleted }
         let selected = open.filter { ids.contains($0.id) && !$0.scheduleLocked }.sorted(by: ordered)
-        let rows = selected.map { SmartPlacement(task: $0, start: nil, held: held($0, now: now, options: options)) }
+        var rows = selected.map { SmartPlacement(task: $0, start: nil, held: held($0, now: now, options: options)) }
         guard !rows.isEmpty, options.valid, validHours(start: startMinute, end: endMinute),
               day.timeIntervalSince1970.isFinite else { return rows }
         let local = DayStamp.gregorian(calendar.timeZone)
@@ -467,6 +478,28 @@ enum SmartSchedule {
         }
         var bookings = [UUID: [ScheduledPart]]()
         for task in open where task.dueAt != nil { bookings[task.id] = task.scheduleParts + reservations(task) }
+        let rangeStart = local.startOfDay(for: day)
+        guard let rangeEnd = local.date(byAdding: .day, value: options.days, to: rangeStart) else { return rows }
+        // Detect each affected part in the original plan before considering any swaps.
+        // Only a real focus record counts against the estimate.
+        for index in rows.indices {
+            let task = rows[index].task
+            guard task.plannedBlocks.count > 1, task.recurrence == .none else { continue }
+            let affected = task.plannedBlocks.filter { part in
+                guard part.startAt > now, part.startAt < rangeEnd, part.end > rangeStart else { return false }
+                if options.protectDeadlines, let deadline = task.deadlineDay,
+                   DayStamp.string(part.lastOccupiedSecond, calendar: local) > deadline { return true }
+                let from = max(rangeStart, part.startAt), to = min(rangeEnd, part.end)
+                if blocked.contains(where: { $0.start < to && $0.end > from }) { return true }
+                return bookings.contains { id, parts in
+                    id != task.id && parts.contains { $0.startAt < to && $0.end > from }
+                }
+            }
+            if !affected.isEmpty {
+                rows[index].held = false
+                rows[index].affectedParts = affected
+            }
+        }
         let slotEnds = Dictionary(slots.map { ($0.start, $0.end) }, uniquingKeysWith: max)
         func remaining(_ task: TaskItem) -> Int { task.estimatedMinutes - (seconds[task.id] ?? 0) / 60 }
         func fitsOriginal(_ parts: [ScheduledPart], minutes: Int, busy: [DateInterval]) -> Bool {
@@ -480,13 +513,34 @@ enum SmartSchedule {
             }
         }
 
+        // Preserve the task's original chronology, including all prior and unaffected
+        // blocks. Commit a repair only when every affected block still fits in full.
+        func repair(_ row: SmartPlacement, slots: [DateInterval], busy: [DateInterval]) -> [ScheduledPart]? {
+            let affected = Set(row.affectedParts)
+            var result = row.task.plannedBlocks
+            for index in result.indices where affected.contains(result[index]) {
+                let old = result[index]
+                let earliest = index > 0 ? result[index - 1].end : now
+                let latest = result[(index + 1)...].first { !affected.contains($0) }?.startAt ?? .distantFuture
+                let duration = Double(old.minutes) * 60
+                let candidates = slots.filter {
+                    $0.start > now && $0.start >= earliest && $0.start.addingTimeInterval(duration) <= latest
+                }
+                guard let replacement = fit(minutes: old.minutes, slots: candidates, busy: busy,
+                                            options: ScheduleOptions()).first,
+                      DayStamp.supportsPlan(replacement.lastOccupiedSecond) else { return nil }
+                result[index] = replacement
+            }
+            return result
+        }
+
         // Solve in isolation. A speculative swap is accepted only when every
         // booking released up front can be replaced, including all split parts.
         func solve(_ orderedRows: [SmartPlacement], keep: Bool, swap: Bool = false) -> [SmartPlacement]? {
             var result = orderedRows
             var occupied = bookings
             if swap {
-                for row in result where !row.held && remaining(row.task) > 0 {
+                for row in result where !row.held && row.affectedParts.isEmpty && remaining(row.task) > 0 {
                     occupied.removeValue(forKey: row.id)
                 }
             }
@@ -500,13 +554,22 @@ enum SmartSchedule {
                     for (id, parts) in occupied where id != task.id {
                         busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
                     }
+                    var candidates = slots
+                    if !result[index].affectedParts.isEmpty {
+                        if let repaired = repair(result[index], slots: candidates, busy: busy) {
+                            released = released || repaired != task.plannedBlocks
+                            occupied[task.id] = repaired
+                            result[index].start = repaired.first?.startAt
+                            result[index].plannedBlocks = repaired
+                        }
+                        continue
+                    }
                     if keep && fitsOriginal(task.scheduleParts, minutes: minutes, busy: busy) {
                         result[index].start = task.dueAt
                         result[index].plannedBlocks = task.plannedBlocks
                         continue
                     }
                     // Retry later starts if this series would collide with a future booking.
-                    var candidates = slots
                     while !candidates.isEmpty {
                         let parts = fit(minutes: minutes, slots: candidates, busy: busy, options: options)
                         guard let first = parts.first, task.hasValidScheduleFields, TaskItem.hasTitle(task.title),
@@ -572,7 +635,7 @@ enum SmartSchedule {
         if bestScore.2 > 0 {
             var occupied = bookings
             for row in best where row.moves { occupied[row.id] = row.projected.scheduleParts }
-            for index in best.indices where best[index].moves {
+            for index in best.indices where best[index].moves && best[index].affectedParts.isEmpty {
                 let row = best[index], task = row.task
                 guard task.dueAt != nil, !late(task, calendar: local) || late(row.projected, calendar: local) else { continue }
                 var busy = blocked

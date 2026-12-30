@@ -1401,7 +1401,12 @@ struct SmartScheduleView: View {
         let proposed = placement.projected
         return VStack(alignment: .leading, spacing: 5) {
             Text(task.title).fontWeight(.medium).lineLimit(1).help(task.title)
-            if placement.moves {
+            if !placement.affectedParts.isEmpty {
+                Text(language.text("受影响时段", "Affected blocks") + " · " + placement.affectedParts.map { part in
+                    PlannerText.stamp(part.startAt, calendar: calendar) + " – " + PlannerText.localTime(part.end, calendar: calendar)
+                }.joined(separator: "\n"))
+                    .monospacedDigit().fixedSize(horizontal: false, vertical: true).foregroundStyle(DeckTheme.warning)
+            } else if placement.moves {
                 Text((task.dueAt == nil ? TaskFilter.inbox.title(in: language.current)
                        : PlannerText.span(task, calendar: calendar, language: language.current)) + " →")
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true).foregroundStyle(DeckTheme.muted)
@@ -1411,6 +1416,10 @@ struct SmartScheduleView: View {
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(placement.moves ? DeckTheme.cyan : DeckTheme.muted)
                 if !placement.moves { Text(language.text("不变", "Unchanged")) }
+            } else if !placement.affectedParts.isEmpty && !placement.fullyTracked {
+                Text(language.text("没有足够的连续空档保留各段时长和顺序，原计划不变。",
+                                   "No continuous gap preserves block lengths and order. Kept the original plan."))
+                    .foregroundStyle(DeckTheme.muted)
             } else if placement.held {
                 Text(language.text("已开始或属于固定重复计划，保留原时段。", "Started booking or fixed repeat. Kept in place."))
                     .foregroundStyle(DeckTheme.muted)

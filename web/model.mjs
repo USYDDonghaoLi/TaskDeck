@@ -1475,6 +1475,7 @@ function fitParts(minutes, slots, busy, options) {
 
 function heldBooking(task, now, protectDeadlines) {
   if (!task.dueAt) return false;
+  if (task.plannedBlocks.length > 1 && Date.parse(task.dueAt) <= +now) return true;
   if (protectDeadlines && task.recurrence !== 'none' && !task.recurrenceFromCompletion && !task.generatedNextTaskID) return true;
   return scheduleParts(task).some(p => Date.parse(p.startAt) <= +now && (protectDeadlines || spanOf(p).to > +now));
 }
@@ -1502,17 +1503,20 @@ export function affectedBookings(deck, day, now = new Date(), options = {}) {
     const parts = scheduleParts(task).map(spanOf).filter(p => p.from < end && p.to > start);
     if (!parts.length) continue;
     for (const part of parts) spans.push({...part,id:task.id});
-    if (task.id === deck.activeFocus?.taskID || task.scheduleLocked || heldBooking(task, now, true)) continue;
+    const future = parts.filter(p => p.from > +now);
+    const repairable = task.plannedBlocks.length > 1 && task.recurrence === 'none';
+    if (!future.length || task.id === deck.activeFocus?.taskID || task.scheduleLocked ||
+        (!repairable && heldBooking(task, now, true))) continue;
     eligible.add(task.id);
-    if (lateBooking(task) || parts.some(p => busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
+    if ((future.at(-1).from === Date.parse(lastPlanStart(task)) && lateBooking(task)) || future.some(p => busy.some(b => b.from < Math.min(end,p.to) && b.to > Math.max(start,p.from)))) {
       affected.add(task.id);
     }
   }
   let longest;
   for (const span of spans.sort((a,b) => a.from-b.from)) {
     if (longest && span.id !== longest.id && span.from < longest.to) {
-      affected.add(longest.id);
-      affected.add(span.id);
+      if (longest.from > +now) affected.add(longest.id);
+      if (span.from > +now) affected.add(span.id);
     }
     if (!longest || longest.to < span.to) longest = span;
   }
@@ -1566,6 +1570,26 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
   const bookings = new Map(available.filter(t => t.dueAt).map(t => [t.id,scheduleParts(t).map(spanOf).concat(reservations(t))]));
   const rows = tasks.map(task => ({task:structuredClone(task),start:null,plannedBlocks:[],fullyTracked:false,
     held:heldBooking(task,now,options.protectDeadlines)}));
+  // Classify affected blocks against the original plan before trying any swaps.
+  const rangeStart = plannerBounds(day).start, rangeEnd = +plusDays(day,days);
+  for (const row of rows) {
+    const task = row.task;
+    if (task.plannedBlocks.length < 2 || task.recurrence !== 'none') continue;
+    const affected = task.plannedBlocks.filter(part => {
+      const span = spanOf(part);
+      if (span.from <= +now || span.from >= rangeEnd || span.to <= rangeStart) return false;
+      if (options.protectDeadlines && task.deadlineDay && dayKey(new Date(span.to - 1000)) > task.deadlineDay) return true;
+      const from = Math.max(rangeStart,span.from), to = Math.min(rangeEnd,span.to);
+      const hits = b => b.from < to && b.to > from;
+      if (blocked.some(hits)) return true;
+      for (const [id,parts] of bookings) if (id !== task.id && parts.some(hits)) return true;
+      return false;
+    });
+    if (affected.length) {
+      row.held = false;
+      row.affectedParts = affected;
+    }
+  }
   const slotEnds = new Map(slots.map(slot => [slot.from,slot.to]));
   const remaining = task => task.estimatedMinutes - Math.floor((seconds.get(task.id) ?? 0) / 60);
   function fitsOriginal(parts, minutes, busy) {
@@ -1578,13 +1602,33 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       });
   }
 
+  // Never rewrite history or spend unaffected blocks. All replacements must
+  // keep their original duration and fit between their unchanged neighbours.
+  function repair(row, candidates, busy) {
+    const affected = new Set(row.affectedParts.map(part => part.startAt));
+    const parts = [...row.task.plannedBlocks];
+    for (let i = 0; i < parts.length; i++) {
+      const old = parts[i];
+      if (!affected.has(old.startAt)) continue;
+      const earliest = i ? spanOf(parts[i-1]).to : +now;
+      const next = parts.slice(i+1).find(part => !affected.has(part.startAt));
+      const latest = next ? Date.parse(next.startAt) : Infinity;
+      const choices = candidates.filter(slot => slot.from > +now && slot.from >= earliest
+        && slot.from + old.minutes * minuteMS <= latest);
+      const [replacement] = fitParts(old.minutes,choices,busy,{split:false});
+      if (!replacement || spanOf(replacement).to > 253402300800000) return;
+      parts[i] = replacement;
+    }
+    return parts;
+  }
+
   // A swap may temporarily free selected bookings. Reject the whole candidate
   // if any of those bookings cannot be placed in full.
   function solve(ordered, keep, swap = false) {
     const result = ordered.map(row => ({...row}));
     const occupied = new Map(bookings);
     if (swap) for (const row of result) {
-      if (!row.held && remaining(row.task) > 0) occupied.delete(row.task.id);
+      if (!row.held && !row.affectedParts && remaining(row.task) > 0) occupied.delete(row.task.id);
     }
     for (let pass = 0; pass < result.length; pass++) {
       let released = false;
@@ -1595,6 +1639,17 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
         if (minutes <= 0) { row.fullyTracked = true; continue; }
         const busy = blocked.slice();
         for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
+        let candidates = slots;
+        if (row.affectedParts) {
+          const repaired = repair(row,candidates,busy);
+          if (repaired) {
+            if (JSON.stringify(repaired) !== JSON.stringify(task.plannedBlocks)) released = true;
+            occupied.set(task.id,repaired.map(spanOf));
+            row.start = repaired[0].startAt;
+            row.plannedBlocks = repaired;
+          }
+          continue;
+        }
         if (keep && fitsOriginal(scheduleParts(task),minutes,busy)) {
           row.start = task.dueAt;
           row.plannedBlocks = task.plannedBlocks;
@@ -1602,7 +1657,6 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
         }
         // Recompute predictions from each candidate. A future collision can
         // rule out one start time without ruling out the entire day.
-        let candidates = slots;
         while (candidates.length) {
           const parts = fitParts(minutes,candidates,busy,options);
           if (!parts.length || spanOf(parts.at(-1)).to > 253402300800000) break;
@@ -1660,7 +1714,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     for (const row of best) if (scheduleMoves(row)) occupied.set(row.task.id,scheduleParts(project(row)).map(spanOf));
     for (const row of best) {
       const task = row.task;
-      if (!scheduleMoves(row) || !task.dueAt || (lateBooking(task) && !lateBooking(project(row)))) continue;
+      if (row.affectedParts || !scheduleMoves(row) || !task.dueAt || (lateBooking(task) && !lateBooking(project(row)))) continue;
       const busy = blocked.slice();
       for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
       if (fitsOriginal(scheduleParts(task),remaining(task),busy)) {
@@ -1700,7 +1754,9 @@ export function applySmartPlan(deck, proposal, now = new Date(), currentBusy = p
   }
   const undo = items.map((item,i) => ({task:structuredClone(item.task), before:item.before,
     anchor:item.anchor, beforeBlocks:structuredClone(item.beforeBlocks), conflicts:previous[i]}));
-  if (options?.protectDeadlines) undo[0].guard = {context:scheduleContext(deck),busy:structuredClone(currentBusy),focusUntil};
+  if (options?.protectDeadlines || moves.some(row => row.affectedParts)) {
+    undo[0].guard = {context:scheduleContext(deck),busy:structuredClone(currentBusy),focusUntil};
+  }
   return undo;
 }
 
@@ -1708,7 +1764,11 @@ export function undoSmartPlan(deck, undo, now = new Date(), currentBusy = [], fo
   check(undo?.length, 'No plan to undo.');
   const guard = undo[0].guard;
   if (guard) check(guard.focusUntil === focusUntil && guard.context === scheduleContext(deck) && JSON.stringify(guard.busy) === JSON.stringify(currentBusy)
-    && undo.every(item => Date.parse(item.task.dueAt) > +now && (!item.before || Date.parse(item.before) > +now)),
+    && undo.every(item => {
+      const original = {...item.task,dueAt:item.before,plannedBlocks:item.beforeBlocks};
+      const started = task => scheduleParts(task).filter(p => Date.parse(p.startAt) <= +now);
+      return JSON.stringify(started(item.task)) === JSON.stringify(started(original));
+    }),
     'The schedule, timer or calendar changed, or a booking started.');
   const ids = new Set(undo.map(item => item.task.id));
   const edits = undo.map(item => {

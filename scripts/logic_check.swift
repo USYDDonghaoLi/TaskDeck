@@ -767,7 +767,7 @@ struct LogicCheck {
         options.busy = [DateInterval(start: at(585), end: at(600))]
         let affected = SmartSchedule.affected(tasks: [urgent, due, stable, split, locked, meeting, timer, inbox],
                                              activeID: timer.id, day: day, now: now, calendar: calendar, options: options)
-        precondition(affected == [urgent.id, due.id, stable.id, meeting.id])
+        precondition(affected == [urgent.id, due.id, stable.id, split.id, meeting.id])
         let daily = TaskItem(direction: "", title: "Daily", estimatedMinutes: 30, dueAt: at(540), recurrence: .daily)
         options.reserveRepeats = false
         options.busy = [DateInterval(start: at(570), end: at(600))]
@@ -800,6 +800,57 @@ struct LogicCheck {
         } catch SmartScheduleError.cannotUndo {}
         try store.undoSchedule(now: now, currentBusy: options.busy)
         precondition(store.tasks.first?.dueAt == at(570))
+
+        let history = ScheduledPart(startAt: at(-900), minutes: 30)
+        let conflict = ScheduledPart(startAt: at(540), minutes: 60)
+        let future = ScheduledPart(startAt: at(600), minutes: 60)
+        let review = TaskItem(direction: "", title: "Two-day review", estimatedMinutes: 90,
+                              dueAt: history.startAt, createdAt: at(-920), plannedBlocks: [history, conflict])
+        let optionsForRepair = ScheduleOptions(protectDeadlines: true, busy: [DateInterval(start: at(540), end: at(600))])
+        func affectedIDs(_ task: TaskItem, activeID: UUID? = nil) -> Set<UUID> {
+            SmartSchedule.affected(tasks: [task], activeID: activeID, day: day, now: now, calendar: calendar,
+                                   options: optionsForRepair)
+        }
+        precondition(affectedIDs(review) == [review.id] && affectedIDs(review, activeID: review.id).isEmpty)
+        var fixed = review
+        fixed.scheduleLocked = true
+        precondition(affectedIDs(fixed).isEmpty)
+        var plain = optionsForRepair
+        plain.protectDeadlines = false
+        precondition(plan([review], plain, end: 660).first?.plannedBlocks == [history, future])
+        precondition(plan([review], ScheduleOptions(), end: 660).first?.held == true)
+        let full = plan([review], optionsForRepair, end: 645).first
+        precondition(full?.moves == false && full?.affectedParts == [conflict] && full?.held == false)
+        var ongoing = review
+        ongoing.dueAt = at(470)
+        ongoing.plannedBlocks[0] = ScheduledPart(startAt: at(470), minutes: 30)
+        precondition(plan([ongoing], optionsForRepair, end: 660).first?.plannedBlocks == [ongoing.plannedBlocks[0], future])
+        let dbURL = root.appendingPathComponent("split.sqlite3")
+        let db = try TaskDatabase(url: dbURL)
+        try db.replaceTasks([review], reason: "partial-plan")
+        let repairs = TaskStore(databaseURL: dbURL, calendar: calendar)
+        let changes = try repairs.previewSchedule(ids: [review.id], day: day, startMinute: 540, endMinute: 660,
+                                                budgetMinutes: 180, now: now, options: optionsForRepair)
+        precondition(changes.moves.first?.affectedParts == [conflict])
+        precondition(changes.moves.first?.plannedBlocks == [history, future])
+        do {
+            try repairs.applySchedule(changes, now: at(540), currentBusy: optionsForRepair.busy)
+            preconditionFailure("The affected block has already started")
+        } catch SmartScheduleError.stale {}
+        try repairs.applySchedule(changes, now: now, currentBusy: optionsForRepair.busy)
+        precondition(repairs.tasks.first?.plannedBlocks == [history, future])
+        let saved = try db.loadFocusSessions()
+        precondition(saved.isEmpty)
+        do {
+            try repairs.undoSchedule(now: now, currentBusy: [])
+            preconditionFailure("Changed availability must block the whole undo")
+        } catch SmartScheduleError.cannotUndo {}
+        do {
+            try repairs.undoSchedule(now: at(540), currentBusy: optionsForRepair.busy)
+            preconditionFailure("Never restore an elapsed block")
+        } catch SmartScheduleError.cannotUndo {}
+        try repairs.undoSchedule(now: now, currentBusy: optionsForRepair.busy)
+        precondition(repairs.tasks.first == review)
     }
 
     private static func checkSmartScheduleSlots() {

@@ -603,7 +603,7 @@ final class TaskStore: ObservableObject {
         }).subtracting([start]).sorted()
         let otherDays = days.map { ($0, DailyPlan(tasks: projected, on: $0, calendar: local, budgetMinutes: budgetMinutes)) }
         var range: DateInterval?
-        if options.protectDeadlines {
+        if options.protectDeadlines || placements.contains(where: { !$0.affectedParts.isEmpty }) {
             guard let end = local.date(byAdding: .day, value: options.days, to: start) else { throw SmartScheduleError.stale }
             range = DateInterval(start: start, end: end)
         }
@@ -639,14 +639,13 @@ final class TaskStore: ObservableObject {
         guard preview.focusUntil == focusUntil else { throw SmartScheduleError.stale }
         let moved = preview.movedTasks
         if preview.guardedRange != nil {
-            guard currentBusy == preview.busy, preview.moves.allSatisfy({ row in
-                row.task.scheduleParts.allSatisfy { $0.startAt > now } && (row.start ?? .distantPast) > now
-            }) else { throw SmartScheduleError.stale }
+            guard currentBusy == preview.busy, preview.moves.allSatisfy({ $0.changesAreFuture(at: now) })
+                else { throw SmartScheduleError.stale }
         }
         guard !moved.isEmpty else { throw SmartScheduleError.noMoves }
         try changeSchedule(reason: "smart-schedule") { current in
             guard current == preview.original, calendar.timeZone.identifier == preview.timeZoneID,
-                  moved.allSatisfy({ ($0.dueAt ?? .distantPast) >= now }) else {
+                  preview.moves.allSatisfy({ !$0.affectedParts.isEmpty || ($0.start ?? .distantPast) >= now }) else {
                 throw SmartScheduleError.stale
             }
             return moved
@@ -658,9 +657,7 @@ final class TaskStore: ObservableObject {
         guard let preview = lastSchedule, preview.focusUntil == focusUntil else { throw SmartScheduleError.cannotUndo }
         if preview.guardedRange != nil {
             guard currentBusy == preview.busy, preview.timeZoneID == calendar.timeZone.identifier,
-                  preview.moves.allSatisfy({ row in
-                      row.task.scheduleParts.allSatisfy { $0.startAt > now } && (row.start ?? .distantPast) > now
-                  }) else { throw SmartScheduleError.cannotUndo }
+                  preview.moves.allSatisfy({ $0.changesAreFuture(at: now) }) else { throw SmartScheduleError.cannotUndo }
         }
         let originals = Dictionary(uniqueKeysWithValues: preview.moves.map { ($0.id, $0.task) })
         try changeSchedule(reason: "undo-smart-schedule") { current in
@@ -673,6 +670,7 @@ final class TaskStore: ObservableObject {
                 let expected = Dictionary(uniqueKeysWithValues: preview.movedTasks.map { ($0.id, $0) })
                 let original = Dictionary(uniqueKeysWithValues: preview.original.tasks.map { ($0.id, $0) })
                 guard current.tasks.count == original.count, current.sessions == preview.original.sessions,
+                      current.active == preview.original.active,
                       current.tasks.allSatisfy({ task in
                           guard let prior = expected[task.id] ?? original[task.id] else { return false }
                           return Self.matchesBlock(task, prior)
