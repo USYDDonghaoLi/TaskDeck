@@ -27,7 +27,7 @@ struct PlanBlock: Identifiable, Equatable, Sendable {
     }
 }
 
-struct RepeatReservation: Identifiable {
+struct RepeatReservation: Identifiable, Equatable {
     let task: TaskItem
     let start: Date
     let end: Date
@@ -53,6 +53,45 @@ enum Planner {
             }
         }
         return result
+    }
+
+    struct RepeatReview {
+        let hits: [RepeatReservation]
+        let alternative: Date?
+        var firm: [RepeatReservation] { hits.filter { !$0.task.recurrenceFromCompletion } }
+    }
+
+    // A suggestion is only a same-day alternative, never an automatic move.
+    static func repeatReview(for task: TaskItem, at start: Date, tasks: [TaskItem], busy: [DateInterval] = [],
+                             now: Date = Date(), calendar: Calendar = .current) -> RepeatReview {
+        let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
+        let dayEnd = calendar.dateInterval(of: .day, for: start)?.end ?? end
+        let bounds = DateInterval(start: start, end: max(end, dayEnd))
+        let others = tasks.filter { $0.id != task.id && !$0.isDeleted && !$0.isCompleted }
+        let holds = repeats(others, in: bounds, now: now, calendar: calendar)
+        let hits = holds.filter { $0.start < end && $0.end > start }
+        guard hits.contains(where: { !$0.task.recurrenceFromCompletion }), end <= dayEnd else {
+            return RepeatReview(hits: hits, alternative: nil)
+        }
+        var obstacles = busy
+        for other in others {
+            for part in other.scheduleParts where part.end > start && part.startAt < dayEnd {
+                obstacles.append(DateInterval(start: part.startAt, end: part.end))
+            }
+        }
+        for hold in holds where !hold.task.recurrenceFromCompletion {
+            obstacles.append(DateInterval(start: hold.start, end: hold.end))
+        }
+        for minute in stride(from: 0, to: 1440, by: 15) {
+            guard let candidate = slot(on: start, minute: minute, calendar: calendar),
+                  candidate > start, candidate >= now else { continue }
+            let finish = candidate.addingTimeInterval(Double(task.estimatedMinutes) * 60)
+            guard finish <= dayEnd else { break }
+            if !obstacles.contains(where: { $0.start < finish && $0.end > candidate }) {
+                return RepeatReview(hits: hits, alternative: candidate)
+            }
+        }
+        return RepeatReview(hits: hits, alternative: nil)
     }
 
     private static let utc = DayStamp.gregorian(.gmt)

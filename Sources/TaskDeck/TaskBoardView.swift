@@ -353,6 +353,12 @@ private struct BatchEditor: View {
                     if edit.overlaps.contains(updated.id) {
                         Text(language.text("计划重叠", "Overlapping plans")).foregroundStyle(DeckTheme.warning)
                     }
+                    ForEach(edit.repeatHits[updated.id] ?? []) { hit in
+                        Text(hit.summary(language)).foregroundStyle(DeckTheme.warning)
+                    }
+                    if let slot = edit.repeatAlternatives[updated.id] {
+                        Text(language.text("下个空档 · ", "Next open time · ") + slot.formatted(date: .omitted, time: .shortened))
+                    }
                     if calendarConflicts.contains(updated.id) {
                         Text(language.text("与日历忙时重叠", "Overlaps calendar busy time")).foregroundStyle(DeckTheme.warning)
                     }
@@ -369,12 +375,15 @@ private struct BatchEditor: View {
         guard let snapshot else { return }
         let action: BatchEdit.Action = field == 0 ? .reschedule(day) : field == 1 ? .direction(direction) : .priority(priority)
         do {
-            let edit = try BatchEdit(state: snapshot, ids: selected, action: action)
+            var edit = try BatchEdit(state: snapshot, ids: selected, action: action)
             guard !edit.changed.isEmpty else { issue = language.text("没有需要修改的任务。", "No changes to apply."); return }
             do { previewBusy = try calendarCheck(edit) }
             catch {
                 issue = language.text("无法读取所选日历，请检查权限或取消选择后重试。", "Cannot read selected calendars. Check access or deselect them and retry.")
                 return
+            }
+            if let busy = previewBusy, !busy.isEmpty, !edit.repeatHits.isEmpty {
+                edit = try BatchEdit(state: snapshot, ids: selected, action: action, busy: busy)
             }
             preview = edit
             issue = ""
@@ -514,6 +523,7 @@ private struct TodayPulse: View {
         let task: TaskItem
         let start: Date
         let conflicts: [TaskItem]
+        let repeats: Planner.RepeatReview
         let busy: [DateInterval]
         let late: Bool
     }
@@ -585,6 +595,8 @@ private struct TodayPulse: View {
             let names = item.conflicts.map(\.title).joined(separator: ", ")
             Text([item.task.title + " · " + item.start.formatted(date: .abbreviated, time: .shortened),
                   names.isEmpty ? "" : language.text("时间冲突 · ", "Conflicts · ") + names,
+                  item.repeats.hits.map { $0.summary(language) }.joined(separator: "\n"),
+                  item.repeats.alternative.map { language.text("下个空档 · ", "Next open time · ") + $0.formatted(date: .omitted, time: .shortened) } ?? "",
                   item.busy.isEmpty ? "" : language.text("与日历忙时重叠", "Overlaps calendar busy time"),
                   item.late ? language.text("计划晚于截止日", "Planned after deadline") : ""]
                 .filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -603,13 +615,16 @@ private struct TodayPulse: View {
         let late = task.runsPastDeadline(startingAt: start, calendar: .current)
         guard let busy = calendarCheck(task, startingAt: start) else { moveFailed = true; return }
         let conflicts = Planner.conflicts(for: task, at: start, tasks: store.tasks)
-        let item = BudgetMove(task: task, start: start, conflicts: conflicts, busy: busy, late: late)
-        if conflicts.isEmpty && busy.isEmpty && !late { apply(item) } else { proposal = item }
+        let bounds = Calendar.current.dateInterval(of: .day, for: start)
+        let spans = bounds.flatMap { CalendarAvailability.shared.intervals(in: $0) } ?? [DateInterval(start:start,duration:172800)]
+        let repeats = Planner.repeatReview(for: task, at: start, tasks: store.tasks, busy: spans)
+        let item = BudgetMove(task: task, start: start, conflicts: conflicts, repeats: repeats, busy: busy, late: late)
+        if conflicts.isEmpty && busy.isEmpty && repeats.hits.isEmpty && !late { apply(item) } else { proposal = item }
     }
 
     private func apply(_ item: BudgetMove) {
         guard calendarCheck(item.task, startingAt: item.start) == item.busy,
-              let moved = store.moveBlock(item.task, to: item.start, accepting: item.conflicts) else {
+              let moved = store.moveBlock(item.task, to: item.start, accepting: item.conflicts, repeats: item.repeats.firm) else {
             moveFailed = true
             return
         }

@@ -204,6 +204,8 @@ struct BatchEdit {
     let original: TaskDatabase.ScheduleState
     let changed: [TaskItem]
     let overlaps: Set<UUID>
+    let repeatHits: [UUID: [RepeatReservation]]
+    let repeatAlternatives: [UUID: Date]
     let afterDeadline: Set<UUID>
     let zone: String
     let calendarBounds: DateInterval?
@@ -227,7 +229,7 @@ struct BatchEdit {
         item.dueAt = date
     }
 
-    init(state: TaskDatabase.ScheduleState, ids: Set<UUID>, action: Action, calendar: Calendar = .current) throws {
+    init(state: TaskDatabase.ScheduleState, ids: Set<UUID>, action: Action, calendar: Calendar = .current, now: Date = Date(), busy: [DateInterval] = []) throws {
         guard !ids.isEmpty, state.active.map({ !ids.contains($0.taskID) }) ?? true else {
             throw SmartScheduleError.invalidSelection
         }
@@ -256,21 +258,29 @@ struct BatchEdit {
         }
         guard selected == ids.count else { throw SmartScheduleError.stale }
         var conflicts = Set<UUID>(), late = Set<UUID>()
+        var hits = [UUID: [RepeatReservation]]()
+        var alternatives = [UUID: Date]()
         if case .reschedule = action {
             // Only single-block moves are allowed, and all move to the selected day.
             let parts = edits.compactMap { $0.scheduleParts.first }
             if let start = parts.map(\.startAt).min(), let end = parts.map(\.end).max() {
-                calendarBounds = DateInterval(start: start, end: end)
+                let dayEnd = local.dateInterval(of: .day, for: start)?.end ?? end
+                calendarBounds = DateInterval(start: start, end: max(end, dayEnd))
             } else { calendarBounds = nil }
             for item in edits {
                 guard let start = item.dueAt else { continue }
                 if !Planner.conflicts(for: item, at: start, tasks: updated).isEmpty { conflicts.insert(item.id) }
+                let review = Planner.repeatReview(for: item, at: start, tasks: updated, busy: busy, now: now, calendar: local)
+                if !review.hits.isEmpty { hits[item.id] = review.hits }
+                alternatives[item.id] = review.alternative
                 if item.runsPastDeadline(startingAt: start, calendar: local) { late.insert(item.id) }
             }
         } else { calendarBounds = nil }
         original = state
         changed = edits
         overlaps = conflicts
+        repeatHits = hits
+        repeatAlternatives = alternatives
         afterDeadline = late
         zone = local.timeZone.identifier
     }
@@ -533,7 +543,8 @@ final class TaskStore: ObservableObject {
     }
 
     @discardableResult
-    func moveBlock(_ task: TaskItem, to start: Date, accepting conflicts: [TaskItem] = []) -> TaskItem? {
+    func moveBlock(_ task: TaskItem, to start: Date, accepting conflicts: [TaskItem] = [],
+                   repeats: [RepeatReservation] = [], now: Date = Date()) -> TaskItem? {
         guard Planner.canPlace(task, at: start, calendar: calendar) else { return nil }
         var approved: [UUID: TaskItem] = [:]
         for conflict in conflicts {
@@ -545,7 +556,8 @@ final class TaskStore: ObservableObject {
                   Self.matchesBlock(tasks[index], task) else { return false }
             // The confirmation may be older than another window's edits.
             let actual = Planner.conflicts(for: tasks[index], at: start, tasks: tasks)
-            guard actual.count == approved.count else { return false }
+            let forecast = Planner.repeatReview(for: task, at: start, tasks: tasks, now: now, calendar: calendar)
+            guard actual.count == approved.count, forecast.firm == repeats else { return false }
             for other in actual {
                 guard let expected = approved[other.id], Self.matchesBlock(other, expected) else { return false }
             }

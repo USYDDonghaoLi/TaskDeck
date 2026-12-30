@@ -11,7 +11,7 @@ import {newDeck, repeatReservations, repeatMask, repeatPreview, keepSample, seri
   effectiveReminderAt, reminderQueue, inputInstant,
   visibleStart, displayMinutes, deadlineReference, lastOccupiedDay,
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
-  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
+  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
   parseQuickEntry, quickTemplates, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
@@ -1445,6 +1445,15 @@ function editor(t) {
   };
 }
 
+function repeatWarnings(review) {
+  return review.hits.map(hit => (hit.tentative ? tr('Possible repeat','可能重复') : tr('Projected repeat','预计重复'))
+    + ' · ' + hit.title + ' · ' + dayKey(new Date(hit.from)) + ' ' + time(new Date(hit.from))).join(' · ');
+}
+
+function nextOpenLabel(start) {
+  return tr('Next open time','下个空档') + ' · ' + time(start);
+}
+
 function budgetEditor() {
   const target = dateAt(1);
   let proposal = [];
@@ -1463,7 +1472,7 @@ function budgetEditor() {
   const form = dialog(ui('Daily budget'), body, ui('Save plan'), data => change(deck => {
     deck.budgetMinutes = Number(data.get('budget'));
     if (dayKey(dateAt(1)) !== dayKey(target)) throw new Error('The day changed. Reopen the daily budget.');
-    for (const {task, conflicts} of proposal) movePlan(deck, task, target, conflicts);
+    for (const {task, conflicts, repeats} of proposal) movePlan(deck, task, target, conflicts, repeats.firm);
   }));
   $('#replanSmart').onclick = () => {
     const data = new FormData(form);
@@ -1480,7 +1489,9 @@ function budgetEditor() {
     save.disabled = false;
     try {
       proposal = previewBudgetMoves(state.deck, selected, target, calendarIntervals);
-      for (const {task, conflicts, late, calendarOverlap} of proposal) {
+      for (const {task, conflicts, repeats, late, calendarOverlap} of proposal) {
+        if (repeats.hits.length) warnings.push(task.title + ' · ' + repeatWarnings(repeats));
+        if (repeats.alternative) warnings.push(nextOpenLabel(repeats.alternative));
         if (late) warnings.push(ui('Planned after deadline') + ' · ' + task.title);
         if (calendarOverlap) warnings.push(tr('Overlaps calendar busy time','与日历忙时重叠') + ' · ' + task.title);
         if (conflicts.length) warnings.push(ui('{0} conflicts with {1}', task.title, conflicts.map(t => t.title).join(', ')));
@@ -1490,8 +1501,9 @@ function budgetEditor() {
       save.disabled = true;
     }
     form.querySelector('[data-move-warning]').textContent = warnings.join(' · ');
-    form.querySelector('[data-approve]').hidden = !warnings.length || save.disabled;
-    form.elements.approve.required = warnings.length > 0 && !save.disabled;
+    const confirm = proposal.some(p=>p.late || p.calendarOverlap || p.conflicts.length || p.repeats.firm.length);
+    form.querySelector('[data-approve]').hidden = !confirm || save.disabled;
+    form.elements.approve.required = confirm && !save.disabled;
     form.elements.approve.checked = false;
     form.querySelector('[data-replan]').hidden = !open.length || (planned <= limit && !selected.size);
     form.querySelector('[data-summary]').textContent = Number.isFinite(limit)
@@ -2037,7 +2049,7 @@ function placementEditor(context, task, dropped, stamp) {
         error(ui('Review the selected time before saving.'));
         return;
       }
-      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts))) return;
+      if (!await change(deck => movePlan(deck, task, approved.start, approved.conflicts, approved.repeats))) return;
       planner({day: dayKey(approved.start), week: context.week, landing: task.id,
         message: ui('Plan saved') + ' · ' + planRange(task, approved.start)});
     });
@@ -2060,6 +2072,7 @@ function placementEditor(context, task, dropped, stamp) {
       return;
     }
     const conflicts = plannerConflicts(state.deck, task, start);
+    const repeats = repeatMoveReview(state.deck,task,start,calendarIntervals);
     const busy = calendarBusy(calendarIntervals,{start:Date.parse(start),end:Date.parse(start)+task.estimatedMinutes*60000}).length;
     const warning = deadlineWarning(task.deadlineDay, lastOccupiedDay(start, task.estimatedMinutes));
     preview.innerHTML = `<strong>${esc(planRange(task, start))}</strong>
@@ -2069,11 +2082,17 @@ function placementEditor(context, task, dropped, stamp) {
       ${task.deadlineDay ? `<p class="deadline${warning ? ' late' : ''}">${ui('Deadline')} ${task.deadlineDay}${warning ? ' · ' + warning : ''}</p>` : ''}
       ${conflicts.length ? `<p class="deadline late">${ui(conflicts.length > 1 ? '{0} conflicts' : '{0} conflict', conflicts.length)}</p>
         <ul>${conflicts.map(other => `<li>${esc(other.title)}<p>${esc(planRange(other))}</p></li>`).join('')}</ul>`
-        : busy ? '' : `<p>${ui('No conflicts')}</p>`}
+        : busy || repeats.hits.length ? '' : `<p>${ui('No conflicts')}</p>`}
+      ${repeats.hits.length ? `<p class="deadline late">${esc(repeatWarnings(repeats))}</p>` : ''}
+      ${repeats.alternative ? `<button type="button" class="secondary" id="nextOpen">${esc(nextOpenLabel(repeats.alternative))}</button>` : ''}
       ${start === task.dueAt ? `<p>${ui('Choose a different start time.')}</p>` : ''}`;
     if (start === task.dueAt) return;
-    approved = {start, conflicts};
-    save.textContent = busy || conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
+    if (repeats.alternative) $('#nextOpen').onclick = () => {
+      planTime.value = plannerTime(repeats.alternative);
+      update();
+    };
+    approved = {start, conflicts, repeats:repeats.firm};
+    save.textContent = busy || repeats.firm.length || conflicts.length ? ui('Move anyway') : task.dueAt ? ui('Move task') : ui('Schedule task');
     save.disabled = false;
   }
   form.oninput = form.onchange = update;
@@ -2873,10 +2892,12 @@ function openBatchEditor() {
         const scope = field !== 'dueAt' ? '' : '<p>' + (calendarIntervals.length
           ? tr('Checked tasks and imported busy times.', '已检查 TaskDeck 任务和导入的忙时。')
           : tr('Checked TaskDeck tasks only.', '仅检查了 TaskDeck 任务。')) + '</p>';
-        $('#batchPreview').innerHTML = scope + result.edits.map(({task,before,overlap,late,calendarOverlap})=>`
+        $('#batchPreview').innerHTML = scope + result.edits.map(({task,before,overlap,late,calendarOverlap,repeats})=>`
           <div>
             <strong>${esc(task.title)}</strong>
             <span>${esc(display(before))} → ${esc(display(task[field]))}</span>
+            ${repeats?.hits.length ? `<span class="isLate">${esc(repeatWarnings(repeats))}</span>` : ''}
+            ${repeats?.alternative ? `<span>${esc(nextOpenLabel(repeats.alternative))}</span>` : ''}
             ${overlap ? `<span class="isLate">${tr('Overlapping plans','计划重叠')}</span>` : ''}
             ${calendarOverlap ? `<span class="isLate">${tr('Overlaps calendar busy time','与日历忙时重叠')}</span>` : ''}
             ${late ? `<span class="isLate">${ui('Planned after deadline')}</span>` : ''}

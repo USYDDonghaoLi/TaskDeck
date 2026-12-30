@@ -26,6 +26,7 @@ struct LogicCheck {
         checkSmartScheduleSlots()
         try checkDeadlineRescue()
         checkProjectedRepeats()
+        try checkRepeatMoves()
         try checkSplitSchedule()
         checkCalendarExchange()
         try checkSmartScheduleTransactions()
@@ -2964,6 +2965,27 @@ extension LogicCheck {
         let following = load(stamp(9))
         precondition(following.current == [b.id] && following.unfinished == [a.id, c.id])
         precondition(load(stamp(23)).picks.isEmpty)
+    }
+
+    private static func checkRepeatMoves() throws {
+        let now = ISO8601DateFormatter().date(from: "2027-03-01T08:00:00Z")!
+        let cal = DayStamp.gregorian(.gmt)
+        let today = now.addingTimeInterval(3600)
+        let next = today.addingTimeInterval(86400)
+        var series = TaskItem(direction:"",title:"Daily", estimatedMinutes:60, dueAt:today, recurrence:.daily)
+        let task = TaskItem(direction:"",title:"Inbox",estimatedMinutes:60)
+        let clash = Planner.repeatReview(for:task,at:next,tasks:[series,task],now:now,calendar:cal)
+        precondition(clash.firm.first?.task.id == series.id && clash.alternative == next.addingTimeInterval(3600))
+        let busy = [DateInterval(start:next.addingTimeInterval(3600),duration:1800)]
+        let later = Planner.repeatReview(for:task,at:next,tasks:[series,task],busy:busy,now:now,calendar:cal)
+        precondition(later.alternative == next.addingTimeInterval(5400))
+        let state = TaskDatabase.ScheduleState(tasks:[series,task],sessions:[],active:nil,workspace:nil)
+        let batch = try BatchEdit(state:state, ids:[task.id], action:.reschedule(next), calendar:cal, now:now)
+        precondition(batch.repeatHits[task.id] == clash.hits && batch.overlaps.isEmpty)
+        precondition(Planner.repeatReview(for:series,at:next,tasks:[series],now:now,calendar:cal).hits.isEmpty)
+        series.recurrenceFromCompletion = true
+        let estimate = Planner.repeatReview(for:task,at:next,tasks:[series],now:now,calendar:cal)
+        precondition(estimate.hits.count == 1 && estimate.firm.isEmpty && estimate.alternative == nil)
     }
 
     private static func checkProjectedRepeats() {

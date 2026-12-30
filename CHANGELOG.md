@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.16.3 (Build 52) - Check projected repeats across scheduling tools
+
+Drag, batch rescheduling and budget changes flag projected repeats and suggest a free time on the same day. Pick the suggestion directly when moving an item.
+
 ## 3.16.2 (Build 51) - Keep original shared files separate from recovery points
 
 The browser keeps the original file from the latest write-back separately from workspace recovery. Download or remove it in Settings. On Mac each original stays beside the shared file.

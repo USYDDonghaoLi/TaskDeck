@@ -600,7 +600,32 @@ export function plannerConflicts(deck, task, start) {
     .map(other => structuredClone(other));
 }
 
-export function movePlan(deck, original, start, approvedConflicts = []) {
+// Repeat predictions stay separate from real tasks and calendar events.
+export function repeatMoveReview(deck, task, start, busy = [], now = new Date()) {
+  const from = +date(start), to = from + task.estimatedMinutes*60000, day = dayKey(start);
+  const dayEnd = plannerBounds(day).end;
+  const others = deck.tasks.filter(t => t.id !== task.id && scheduled(t));
+  const holds = repeatReservations(others,{start:from,end:Math.max(to,dayEnd)},now);
+  const hits = holds.filter(h => h.from < to && from < h.to);
+  const firm = hits.filter(h => !h.tentative);
+  let alternative;
+  if (firm.length && to <= dayEnd) {
+    const obstacles = others.flatMap(t => scheduleParts(t).map(spanOf)).concat(holds.filter(h=>!h.tentative));
+    for (let i=0;i<1440;i+=15) {
+      const slot = plannerSlot(day,i), begin = Date.parse(slot);
+      if (!slot || begin <= from || begin < +now) continue;
+      const finish = begin + task.estimatedMinutes*60000;
+      if (finish > dayEnd) break;
+      if (!obstacles.some(h=>h.from < finish && begin < h.to) && !calendarOverlap(busy,slot,task.estimatedMinutes)) {
+        alternative = slot;
+        break;
+      }
+    }
+  }
+  return {hits,firm,alternative};
+}
+
+export function movePlan(deck, original, start, approvedConflicts = [], approvedRepeats = [], now = new Date()) {
   const task = findTask(deck, original.id);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   check(!task.deletedAt && !task.completedAt && same(task, original), 'This task changed. Reopen Planner.');
@@ -611,7 +636,9 @@ export function movePlan(deck, original, start, approvedConflicts = []) {
   check(dueAt !== task.dueAt, 'Choose a different start time.');
   const conflicts = plannerConflicts(deck, task, dueAt);
   const approved = new Map(approvedConflicts.map(item => [item.id, item]));
-  check(conflicts.length === approvedConflicts.length && conflicts.every(item => same(item, approved.get(item.id))),
+  const review = repeatMoveReview(deck,task,dueAt,[],now);
+  check(same(review.firm,approvedRepeats) && conflicts.length === approvedConflicts.length &&
+    conflicts.every(item => same(item, approved.get(item.id))),
     'Review the current conflicts before moving this task.');
   // A plan move keeps the recorded timer details, custom reminder, repeat rule and deadline.
   if (task.dueAt && dayKey(task.dueAt) !== dayKey(dueAt)) delete task.recurrenceAnchorDay;
@@ -620,15 +647,16 @@ export function movePlan(deck, original, start, approvedConflicts = []) {
 }
 
 // Simulate the entire selection so later moves see earlier reservations.
-export function previewBudgetMoves(deck, ids, target, busy = []) {
+export function previewBudgetMoves(deck, ids, target, busy = [], now = new Date()) {
   const copy = structuredClone(deck);
   const proposals = [];
   for (const id of ids) {
     const task = structuredClone(findTask(copy, id));
     const conflicts = structuredClone(plannerConflicts(copy, task, target));
-    movePlan(copy, task, target, conflicts);
+    const repeats = repeatMoveReview(copy,task,target,busy,now);
+    movePlan(copy, task, target, conflicts, repeats.firm, now);
     const late = !!task.deadlineDay && lastOccupiedDay(target, task.estimatedMinutes) > task.deadlineDay;
-    proposals.push({task, conflicts, late, calendarOverlap:calendarOverlap(busy, target, task.estimatedMinutes)});
+    proposals.push({task, conflicts, repeats, late, calendarOverlap:calendarOverlap(busy, target, task.estimatedMinutes)});
   }
   return proposals;
 }
@@ -1722,7 +1750,7 @@ function batchState(deck) {
   return JSON.stringify([deck.tasks, deck.activeFocus, Intl.DateTimeFormat().resolvedOptions().timeZone]);
 }
 
-export function previewBatchEdit(deck, selection, field, value, busy = []) {
+export function previewBatchEdit(deck, selection, field, value, busy = [], now = new Date()) {
   const stale = 'Check your selection and reopen Batch edit.';
   check(Array.isArray(selection) && selection.length && new Set(selection).size === selection.length, stale);
   check(['dueAt','direction','priority'].includes(field) && typeof value === 'string', stale);
@@ -1747,6 +1775,7 @@ export function previewBatchEdit(deck, selection, field, value, busy = []) {
   check(edits.length, 'No changes to apply.');
   if (field === 'dueAt') for (const edit of edits) {
     const {task} = edit;
+    edit.repeats = repeatMoveReview(projected, task, task.dueAt, busy, now);
     edit.overlap = plannerConflicts(projected, task, task.dueAt).length > 0;
     edit.late = !!task.deadlineDay && deadlineReference(task) > task.deadlineDay;
     edit.calendarOverlap = calendarOverlap(busy, task.dueAt, task.estimatedMinutes);
@@ -1754,10 +1783,10 @@ export function previewBatchEdit(deck, selection, field, value, busy = []) {
   return {original:batchState(deck), selection:[...selection], field, value, edits};
 }
 
-export function applyBatchEdit(deck, preview, busy = []) {
+export function applyBatchEdit(deck, preview, busy = [], now = new Date()) {
   const stale = 'Check your selection and reopen Batch edit.';
   check(preview?.original === batchState(deck), stale);
-  const verified = previewBatchEdit(deck, preview.selection, preview.field, preview.value, busy);
+  const verified = previewBatchEdit(deck, preview.selection, preview.field, preview.value, busy, now);
   check(JSON.stringify(verified.edits) === JSON.stringify(preview.edits), stale);
   const replacements = new Map(verified.edits.map(edit => [edit.task.id, edit.task]));
   deck.tasks = deck.tasks.map(task => replacements.get(task.id) ?? task);

@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.16.2 (Build 51) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.16.3 (Build 52) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.16.3 · Check projected repeats across scheduling tools
+
+Drag, batch rescheduling and budget changes flag projected repeats and suggest a free time on the same day. Pick the suggestion directly when moving an item.
 
 ### 3.16.2 · Keep original shared files separate from recovery points
 
