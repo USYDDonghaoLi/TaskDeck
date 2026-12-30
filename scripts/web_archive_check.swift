@@ -28,6 +28,8 @@ struct WebArchiveCheck {
             try verifyPlanning(zone: arguments[2])
         case "records":
             try verifyRecords(URL(fileURLWithPath: arguments[2]))
+        case "block-source", "block-import", "block-fallback":
+            try verifyHandoff(arguments[1], databaseURL: URL(fileURLWithPath: arguments[2]))
         case "timeline":
             try verifyTimeline(zone: arguments[2])
         case "verify":
@@ -136,6 +138,46 @@ struct WebArchiveCheck {
             let conflicts = Planner.conflicts(for: fixture.tasks[0], at: fixture.placement, tasks: fixture.tasks)
             precondition(conflicts.map(\.id) == fixture.conflicts, "Move preview mismatch for \(zone) \(fixture.day)")
         }
+    }
+
+    @MainActor
+    private static func verifyHandoff(_ mode: String, databaseURL: URL) throws {
+        let suite = "TaskDeckHandoffCheck-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if mode == "block-source" {
+            let first = ScheduledPart(startAt: Date(timeIntervalSince1970: 1_772_445_600), minutes: 30)
+            let last = ScheduledPart(startAt: first.startAt.addingTimeInterval(7200), minutes: 60)
+            let task = TaskItem(direction: "Work", title: "Brief", estimatedMinutes: 90, dueAt: first.startAt,
+                                createdAt: first.startAt, plannedBlocks: [first, last])
+            try TaskDatabase(url: databaseURL).replaceTasks([task], reason: "block-handoff")
+            let focus = FocusStore(databaseURL: databaseURL, goalDefaults: defaults)
+            precondition(focus.startBlock(task, part: last, now: last.startAt))
+            focus.pause(now: last.startAt.addingTimeInterval(600))
+        }
+        let store = TaskStore(databaseURL: databaseURL)
+        let focus = FocusStore(databaseURL: databaseURL, goalDefaults: defaults)
+        let isBlock = mode != "block-fallback"
+        if mode != "block-source" {
+            let preview = try store.previewImport(FileHandle.standardInput.readDataToEndOfFile())
+            precondition((preview.focusBlock != nil) == isBlock)
+            try store.importArchive(preview, focusStore: focus)
+        }
+        let reopened = FocusStore(databaseURL: databaseURL, goalDefaults: defaults)
+        precondition(reopened.active?.isPaused == true && reopened.portableGoalSeconds == 3600)
+        precondition(reopened.active?.accumulatedSeconds == 600 && reopened.sessions.count == 1)
+        precondition(reopened.sessions[0].durationSeconds == 600)
+        if isBlock {
+            let block = reopened.activeBlock!
+            precondition(block.number == 2 && block.count == 2 && block.part.minutes == 60)
+            precondition(reopened.blockExtension(at: block.part.end)?.target == 3900)
+        } else {
+            precondition(reopened.activeBlock == nil && reopened.blockExtension(at: Date()) == nil)
+        }
+        let ordinary = try store.exportArchive(focusStore: reopened)
+        guard case .archive(let archive) = try TaskDeckArchiveCodec.decode(ordinary) else { preconditionFailure() }
+        precondition(archive.focusBlock == nil && archive.focusGoalSeconds == 3600)
+        FileHandle.standardOutput.write(try store.exportArchive(focusStore: reopened, includeCurrentBlock: true))
     }
 
     @MainActor

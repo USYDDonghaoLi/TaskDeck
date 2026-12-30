@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   newDeck, saveTask, startBlockFocus, focusStart, focusPause, focusStop, elapsed, matchingSlotGoal,
   focusTimerTarget, serializeDeck, decodeWorkspace, encodeWorkspace, blockExtension, rememberBlock,
-  interruptedSeconds, previewWorkspaceImport, reviewBlockExtension, runningGoalEnd, smartPreview,
+  interruptedSeconds, previewWorkspaceImport, replaceWorkspace, transferableBlock, reviewBlockExtension, runningGoalEnd, smartPreview,
   affectedBookings, applySmartPlan, undoSmartPlan
 } from '../web/model.mjs';
 
@@ -43,6 +43,65 @@ test('block launch counts down only one part across pause, reload, and resume', 
   startBlockFocus(ws,task,1,at(86400));
   assert.equal(ws.slotGoal.seconds,5400);
   assert.equal(ws.slotGoal.block.number,2);
+});
+
+test('only a requested handoff restores a matching block with its exact extended goal', () => {
+  const ws = setup(), task = ws.deck.tasks[0];
+  startBlockFocus(ws,task,1,at(86400));
+  focusPause(ws.deck,at(87000));
+  ws.slotGoal.seconds = blockExtension(ws,[],at(88000)).seconds;
+  ws.interrupted = [{taskID:task.id,startAt:stamp(0),minutes:30,remaining:12}];
+  const empty = {deck:newDeck(),samples:[]};
+  const ordinary = serializeDeck(ws.deck,ws.slotGoal);
+  assert.equal(JSON.parse(ordinary).schemaVersion,5);
+  assert.equal(JSON.parse(ordinary).focusBlock,undefined);
+  assert.equal(previewWorkspaceImport(empty,ordinary).replacement.slotGoal.block,undefined);
+  const file = serializeDeck(ws.deck,ws.slotGoal,{includeCurrentBlock:true});
+  assert.doesNotMatch(file,/"interrupted"|"commitments"|"slotGoal"|"calendar"/);
+  const archive = JSON.parse(file);
+  assert.equal(archive.schemaVersion,8);
+  assert.deepEqual(archive.focusBlock,{taskID:task.id,initiatedAt:stamp(86400),number:2,count:2,
+    startAt:stamp(86400),endAt:stamp(91800),minutes:90,goalSeconds:5700});
+  const replacement = previewWorkspaceImport(empty,file).replacement;
+  const copy = reload(replaceWorkspace(empty,replacement));
+  assert.equal(copy.deck.activeFocus.runningSince,null);
+  assert.deepEqual(copy.slotGoal,ws.slotGoal);
+  assert.equal(elapsed(copy.deck),600);
+  assert.equal(blockExtension(copy,[]).seconds,6000);
+  assert.deepEqual(copy.interrupted,[]);
+  assert.equal(JSON.parse(serializeDeck(copy.deck,copy.slotGoal)).focusBlock,undefined);
+});
+
+test('stale, malformed and unversioned references fall back to the same timer without block actions', () => {
+  const ws = setup(), task = ws.deck.tasks[0];
+  startBlockFocus(ws,task,1,at(86400));
+  const source = JSON.parse(serializeDeck(ws.deck,ws.slotGoal,{includeCurrentBlock:true}));
+  source.exportedAt = stamp(87000);
+  const empty = {deck:newDeck(),samples:[]};
+  function restore(input) {
+    const {replacement} = previewWorkspaceImport(empty,JSON.stringify(input));
+    const copy = replaceWorkspace(empty,replacement,'pause',at(99000));
+    assert.equal(copy.deck.activeFocus.runningSince,null);
+    assert.equal(copy.slotGoal.seconds,5400);
+    assert.equal(elapsed(copy.deck),600);
+    assert.equal(copy.deck.focusSessions.length,1);
+    return copy;
+  }
+  assert.equal(restore(source).slotGoal.block.number,2);
+  const invalid = [null,'stale',{},...[{number:0},{number:1},{count:3},{minutes:89},{minutes:'90'},
+    {taskID:ws.deck.tasks[1].id},{goalSeconds:3600},{initiatedAt:stamp(0)},{startAt:stamp(0)},
+    {endAt:stamp(91600)}].map(change=>({...source.focusBlock,...change}))];
+  for (const focusBlock of invalid) {
+    const copy = restore({...source,focusBlock});
+    assert.equal(copy.slotGoal.block,undefined);
+    assert.equal(blockExtension(copy,[]),undefined);
+  }
+  assert.equal(restore({...source,schemaVersion:5}).slotGoal.block,undefined);
+  source.tasks[0].plannedBlocks[1].startAt = stamp(90000);
+  assert.equal(restore(source).slotGoal.block,undefined);
+  task.plannedBlocks[1].startAt = stamp(90000);
+  assert.equal(transferableBlock(ws.deck,ws.slotGoal),undefined);
+  assert.equal(JSON.parse(serializeDeck(ws.deck,ws.slotGoal,{includeCurrentBlock:true})).schemaVersion,5);
 });
 
 test('interrupted blocks remember the unspent goal separately from subsequent timers', () => {

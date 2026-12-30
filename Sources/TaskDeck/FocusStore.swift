@@ -12,7 +12,7 @@ final class FocusStore: ObservableObject {
     private var database: TaskDatabase?
     private var sharedChangeObserver: NSObjectProtocol?
 
-    // Local run context is separate from estimates. Only seconds travel in portable backups.
+    // Ordinary backups carry seconds. An explicit handoff may identify the active block.
     struct Block: Codable, Equatable {
         let part: ScheduledPart
         let number: Int
@@ -53,6 +53,14 @@ final class FocusStore: ObservableObject {
     var activeBlock: Block? {
         guard portableGoalSeconds != nil else { return nil }
         return slotGoal?.block
+    }
+
+    func transferableBlock(tasks: [TaskItem]) -> FocusBlockTransfer? {
+        guard let active, let block = activeBlock, let goal = portableGoalSeconds else { return nil }
+        let candidate = FocusBlockTransfer(taskID: active.taskID, initiatedAt: active.initiatedAt, goalSeconds: goal,
+                                           number: block.number, count: block.count, startAt: block.part.startAt,
+                                           endAt: block.part.end, minutes: block.part.minutes)
+        return candidate.matches(active, goal: goal, tasks: tasks) ? candidate : nil
     }
 
     private var interrupted: [Interrupted] = []
@@ -165,13 +173,18 @@ final class FocusStore: ObservableObject {
         return true
     }
 
-    func restoreImportedGoal(_ seconds: Int?, matching imported: ActiveFocus?) {
+    func restoreImportedGoal(_ seconds: Int?, matching imported: ActiveFocus?,
+                             transfer: FocusBlockTransfer? = nil, tasks: [TaskItem] = []) {
         guard imported == active else { return }
         slotGoal = nil
         goalDefaults?.removeObject(forKey: SlotGoal.key)
         guard let seconds, let active else { return }
-        let goal = SlotGoal(workspace: workspace, taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: seconds)
+        var goal = SlotGoal(workspace: workspace, taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: seconds)
         guard goal.matches(active, in: workspace) else { return }
+        if let transfer, transfer.matches(active, goal: seconds, tasks: tasks) {
+            goal.block = Block(part: ScheduledPart(startAt: transfer.startAt, minutes: transfer.minutes),
+                               number: transfer.number, count: transfer.count)
+        }
         setGoal(goal)
     }
 

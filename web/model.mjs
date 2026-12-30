@@ -326,7 +326,7 @@ export function parseDeck(source) {
   const legacy = Array.isArray(input);
   const deck = newDeck();
   if (!legacy) {
-    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 7,
+    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 8,
       'Unsupported TaskDeck archive.');
     deck.budgetMinutes = input.budgetMinutes ?? deck.budgetMinutes;
     check(Number.isInteger(deck.budgetMinutes) && deck.budgetMinutes >= 15 && deck.budgetMinutes <= 1440,
@@ -365,12 +365,13 @@ export function keepSample(workspace, id) {
   workspace.samples = workspace.samples.filter(item => item !== id);
 }
 
-export function serializeDeck(deck, slotGoal) {
+export function serializeDeck(deck, slotGoal, {includeCurrentBlock = false} = {}) {
   const focusGoalSeconds = matchingSlotGoal(deck, slotGoal)?.seconds;
-  // The native reader ignores the extra budget preference.
-  const schemaVersion = deck.tasks.some(t => t.availableAt) ? 7 :
+  const focusBlock = includeCurrentBlock ? transferableBlock(deck,slotGoal) : undefined;
+  const schemaVersion = focusBlock ? 8 : deck.tasks.some(t => t.availableAt) ? 7 :
     deck.tasks.some(t => t.recurrenceOriginAt) ? 6 : 5;
-  return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, exportedAt: iso(new Date())}, (key, value) =>
+  // The native reader ignores the extra budget preference.
+  return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, focusBlock, exportedAt: iso(new Date())}, (key, value) =>
     value && (key.endsWith('At') || key === 'runningSince') ? iso(value) : value);
 }
 
@@ -1089,7 +1090,30 @@ export function matchingSlotGoal(deck, goal) {
   return result;
 }
 
-// Persist only local block context. A portable archive still carries the active goal in seconds.
+// The goal can differ from the booking after an interruption or extension.
+export function transferableBlock(deck, slotGoal) {
+  const goal = matchingSlotGoal(deck,slotGoal);
+  if (!goal?.block) return undefined;
+  const task = deck.tasks.find(task=>task.id===goal.taskID);
+  if (!task || task.deletedAt || task.completedAt) return undefined;
+  const {number,count,startAt,minutes} = goal.block;
+  const parts = scheduleParts(task), part = parts[number-1];
+  if (count !== parts.length || part?.startAt !== startAt || part.minutes !== minutes) return undefined;
+  const endAt = iso(new Date(Date.parse(startAt)+minutes*60000));
+  return {taskID:goal.taskID,initiatedAt:goal.initiatedAt,goalSeconds:goal.seconds,number,count,startAt,endAt,minutes};
+}
+
+function importedBlock(deck, slotGoal, archive) {
+  const block = archive.focusBlock;
+  if (archive.schemaVersion < 8 || !slotGoal || !block || typeof block.taskID !== 'string') return undefined;
+  const validated = transferableBlock(deck,{...slotGoal,block});
+  if (!validated || validated.taskID !== block.taskID.toLowerCase() || validated.initiatedAt !== block.initiatedAt ||
+      validated.goalSeconds !== block.goalSeconds || validated.endAt !== block.endAt) return undefined;
+  const {number,count,startAt,minutes} = validated;
+  return {number,count,startAt,minutes};
+}
+
+// Interrupted blocks always stay in the local workspace.
 function interruptions(workspace) {
   return Array.isArray(workspace.interrupted) ? workspace.interrupted.slice(-24)
     .filter(row => row && Number.isInteger(row.remaining) && row.remaining > 0 && row.remaining <= 3600 * 60) : [];
@@ -1366,6 +1390,8 @@ export function previewWorkspaceImport(current, source) {
   const slotGoal = archive.focusGoalSeconds == null ? undefined : {
     taskID: deck.activeFocus.taskID, initiatedAt: deck.activeFocus.initiatedAt, seconds: archive.focusGoalSeconds
   };
+  const block = importedBlock(deck,slotGoal,archive);
+  if (block) slotGoal.block = block;
   const replacement = {deck, samples, slotGoal, interrupted: []};
   if (deck.activeFocus?.runningSince) replacement.snapshotAt = archive.exportedAt ?? null;
   return {legacy, replacement};

@@ -1,6 +1,12 @@
 # TaskDeck Web
 
-TaskDeck Web 3.21.0 (Build 58) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.22.0 (Build 59) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.22.0 · Hand off the active focus block with its exact goal
+
+Choose the handoff JSON export to carry a matching focus block and remaining seconds. The receiving device pauses by default. If the block no longer matches, the timer is restored without a block. Regular JSON omits block metadata.
+
+Both clients read archive versions 1 through 8. Ordinary backups use version 5 by default, 6 when they need a one-off recurrence origin, and 7 when any task has an earliest start. An explicit handoff with a valid block uses version 8 and preserves all other task fields. Use the same release on both devices. Pause the source timer before transferring to avoid running two copies. Import the file as a backup, review the replacement and resume on the receiving device. A merge does not hand off a running timer. The file does not link the two workspaces.
 
 ### 3.21.0 · Respect earliest start times when planning
 
@@ -162,7 +168,7 @@ Select **Off**, **At plan time** or **Custom date & time**. An Inbox task can ha
 
 Keep this page open. The browser lists simultaneous reminders together. Dismiss the banner to clear them. A reload of the same tab can recover undismissed alerts. A new tab skips past alerts. No browser or push permission is needed. macOS uses system notifications when authorized.
 
-Backups still use version 5. The optional `reminderAt` stores a UTC instant to the second. With `reminderEnabled` on and no custom time, a scheduled task uses its plan. Older clients may show a custom reminder at plan time, drop an Inbox reminder or omit the custom value on export. Keep an original backup when downgrading.
+This release used version 5 backups. The optional `reminderAt` stores a UTC instant to the second. With `reminderEnabled` on and no custom time, a scheduled task uses its plan. Older clients may show a custom reminder at plan time, drop an Inbox reminder or omit the custom value on export. Keep an original backup when downgrading.
 
 ### Focus history
 

@@ -1,6 +1,28 @@
 import Darwin
 import Foundation
 
+/// A portable reference to one active block. The task's schedule stays authoritative.
+struct FocusBlockTransfer: Codable, Equatable, Sendable {
+    let taskID: UUID
+    let initiatedAt: Date
+    let goalSeconds: Int
+    let number: Int
+    let count: Int
+    let startAt: Date
+    let endAt: Date
+    let minutes: Int
+
+    func matches(_ active: ActiveFocus?, goal: Int?, tasks: [TaskItem]) -> Bool {
+        guard let active, active.taskID == taskID, active.initiatedAt == initiatedAt,
+              goalSeconds == goal, (1...TaskItem.maximumEstimatedMinutes * 60).contains(goalSeconds),
+              let task = tasks.first(where: { $0.id == taskID }), !task.isCompleted, !task.isDeleted else { return false }
+        let parts = task.scheduleParts
+        guard count == parts.count, number > 0, number <= count else { return false }
+        let part = parts[number - 1]
+        return part.startAt == startAt && part.end == endAt && part.minutes == minutes
+    }
+}
+
 struct TaskDeckArchive: Codable {
     let schemaVersion: Int
     let exportedAt: Date
@@ -8,6 +30,7 @@ struct TaskDeckArchive: Codable {
     let focusSessions: [FocusSession]
     let activeFocus: ActiveFocus?
     let focusGoalSeconds: Int?
+    let focusBlock: FocusBlockTransfer?
 
     init(
         schemaVersion: Int? = nil,
@@ -15,15 +38,30 @@ struct TaskDeckArchive: Codable {
         tasks: [TaskItem],
         focusSessions: [FocusSession],
         activeFocus: ActiveFocus?,
-        focusGoalSeconds: Int? = nil
+        focusGoalSeconds: Int? = nil,
+        focusBlock: FocusBlockTransfer? = nil
     ) {
-        self.schemaVersion = schemaVersion ?? (tasks.contains { $0.availableAt != nil } ? 7 :
+        self.schemaVersion = schemaVersion ?? (focusBlock != nil ? 8 : tasks.contains { $0.availableAt != nil } ? 7 :
             tasks.contains { $0.recurrenceOriginAt != nil } ? 6 : 5)
         self.exportedAt = exportedAt
         self.tasks = tasks
         self.focusSessions = focusSessions
         self.activeFocus = activeFocus
         self.focusGoalSeconds = focusGoalSeconds
+        self.focusBlock = self.schemaVersion >= 8 && focusBlock?.matches(activeFocus, goal: focusGoalSeconds, tasks: tasks) == true
+            ? focusBlock : nil
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        // The optional block may be stale or malformed. Never lose a valid timer because of it.
+        self.init(schemaVersion: try data.decode(Int.self, forKey: .schemaVersion),
+                  exportedAt: try data.decode(Date.self, forKey: .exportedAt),
+                  tasks: try data.decode([TaskItem].self, forKey: .tasks),
+                  focusSessions: try data.decode([FocusSession].self, forKey: .focusSessions),
+                  activeFocus: try data.decodeIfPresent(ActiveFocus.self, forKey: .activeFocus),
+                  focusGoalSeconds: try data.decodeIfPresent(Int.self, forKey: .focusGoalSeconds),
+                  focusBlock: try? data.decode(FocusBlockTransfer.self, forKey: .focusBlock))
     }
 }
 
@@ -111,6 +149,7 @@ struct TaskDeckImportPreview {
     private(set) var reviewedTimer = false
     let isLegacy: Bool
     let focusGoalSeconds: Int?
+    private(set) var focusBlock: FocusBlockTransfer?
     private(set) var isMerge = false
 
     func resolvingTimer(_ choice: SnapshotChoice, now: Date = Date()) throws -> Self {
@@ -138,6 +177,7 @@ struct TaskDeckImportPreview {
             isLegacy = false
             snapshotAt = archive.exportedAt
             focusGoalSeconds = archive.focusGoalSeconds
+            focusBlock = archive.focusBlock
             after = TaskDeckImportState(tasks: archive.tasks, sessions: archive.focusSessions, active: archive.activeFocus)
         case let .legacyTasks(tasks):
             guard before.active == nil else { throw TaskDeckImportError.destinationTimer }
@@ -163,7 +203,7 @@ extension ActiveFocus {
 }
 
 enum TaskDeckArchiveCodec {
-    static let supportedSchemas = 1...7
+    static let supportedSchemas = 1...8
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
         guard archive.tasks.allSatisfy(\.hasValidSchedule) else {
             throw TaskDatabaseError(operation: "Export JSON", message: "Invalid plan, reminder, deadline or repetition")

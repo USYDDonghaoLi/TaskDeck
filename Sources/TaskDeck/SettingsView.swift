@@ -153,7 +153,7 @@ struct SettingsView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Button(action: exportJSON) {
+                    Button { exportJSON() } label: {
                         Label(language.text("导出 JSON", "Export JSON"), systemImage: "square.and.arrow.up")
                             .settingsAction(accented: true)
                     }
@@ -172,6 +172,22 @@ struct SettingsView: View {
                             .settingsAction()
                     }
                     .buttonStyle(.plain)
+                }
+
+                if let block = focus.transferableBlock(tasks: store.tasks) {
+                    Button { exportJSON(includeCurrentBlock: true) } label: {
+                        Label(language.format("导出交接 JSON · 第 %d/%d 段", "Export handoff JSON · Block %d/%d",
+                                              block.number, block.count), systemImage: "square.and.arrow.up.on.square")
+                            .settingsAction()
+                    }
+                    .buttonStyle(.plain)
+                    Text(language.text("完整备份另含当前段。请在另一端通过「导入 JSON」替换工作区。此处的计时不会自动停止。",
+                                       "This full backup includes the current block. Use Import JSON on the other device to replace its workspace. The timer here stays as it is."))
+                        .font(.caption).foregroundStyle(DeckTheme.muted)
+                } else if focus.activeBlock != nil {
+                    Text(language.text("当前排期与专注段不匹配。普通 JSON 仅保留计时和目标。",
+                                       "The schedule no longer matches this block. A regular backup preserves the timer and goal."))
+                        .font(.caption).foregroundStyle(DeckTheme.muted)
                 }
 
                 Divider()
@@ -499,13 +515,14 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func exportJSON() {
+    private func exportJSON(includeCurrentBlock: Bool = false) {
         do {
-            let data = try store.exportArchive(focusStore: focus)
+            let data = try store.exportArchive(focusStore: focus, includeCurrentBlock: includeCurrentBlock)
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.json]
             panel.canCreateDirectories = true
-            panel.nameFieldStringValue = "TaskDeck-backup-\(Self.fileDateFormatter.string(from: Date())).json"
+            let kind = includeCurrentBlock ? "handoff" : "backup"
+            panel.nameFieldStringValue = "TaskDeck-\(kind)-\(Self.fileDateFormatter.string(from: Date())).json"
             panel.title = language.text("导出 TaskDeck 数据", "Export TaskDeck Data")
             guard panel.runModal() == .OK, let url = panel.url else { return }
             try data.write(to: url, options: .atomic)
@@ -680,13 +697,26 @@ struct SettingsView: View {
                             "Only tasks and Trash change. Focus history and the Mac budget stay intact.")
             : language.text("替换任务、回收站、专注记录和计时。本机预算不变。",
                             "Tasks, Trash, focus history and the timer will be replaced. The Mac budget stays unchanged.")
-        let rows = [
+        var rows = [
             language.text("当前 → 导入后", "Current → After import"),
             language.format("任务　%d → %d", "Tasks   %d → %d", before.taskCount, after.taskCount),
             language.format("回收站　%d → %d", "Trash   %d → %d", before.trashCount, after.trashCount),
             language.format("专注记录　%d → %d", "Focus records   %d → %d", before.sessions.count, after.sessions.count),
             language.text("计时　", "Timer   ") + timerDescription(before.active) + " → " + timerDescription(after.active)
         ]
+        if let active = after.active {
+            if let block = preview.focusBlock {
+                let running = active.runningSince.map { max(0, Date().timeIntervalSince($0)) } ?? 0
+                let remaining = max(0, block.goalSeconds - Int(active.accumulatedSeconds + running))
+                let span = remaining % 60 == 0 ? language.format("%d 分钟", "%d min", remaining / 60)
+                    : language.format("%d 分 %d 秒", "%d min %d s", remaining / 60, remaining % 60)
+                rows.append(language.format("第 %d 段，共 %d 段 · 剩余 %@", "Block %d of %d · %@ remaining",
+                                            block.number, block.count, span))
+            } else {
+                rows.append(language.text("没有匹配的分段信息。将保留计时，按普通专注恢复。",
+                                          "No matching block. The timer will be restored as a regular focus session."))
+            }
+        }
         let recovery = language.text("替换前会自动备份。可在「设置 → 数据库备份」中恢复标有「导入前」的备份。",
                                      "TaskDeck backs up first. Restore a “Before import” copy in Settings → Database backups.")
         let picks = language.text("替换后会重置今日重点和周目标。这些选择不随 JSON 迁移。",

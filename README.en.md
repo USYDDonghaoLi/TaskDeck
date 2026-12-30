@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.22.0 updates · Hand off the active focus block with its exact goal
+
+Choose the handoff JSON export to carry a matching focus block and remaining seconds. The receiving device pauses by default. If the block no longer matches, the timer is restored without a block. Regular JSON omits block metadata.
+
 ## 3.21.0 updates · Respect earliest start times when planning
 
 Set an earliest start and filter waiting tasks. Suggestions and automatic scheduling respect availability. Early manual plans and tight deadlines show a warning. Tasks leave Waiting when ready.
@@ -341,6 +345,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.21.0 (Build 58).
+The current version is TaskDeck 3.22.0 (Build 59).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

@@ -944,11 +944,12 @@ final class TaskStore: ObservableObject {
         }
     }
 
-    func exportArchive(focusStore: FocusStore) throws -> Data {
+    func exportArchive(focusStore: FocusStore, includeCurrentBlock: Bool = false) throws -> Data {
         try TaskDeckArchiveCodec.encode(TaskDeckArchive(
             tasks: tasks,
             focusSessions: focusStore.sessions,
-            activeFocus: focusStore.active, focusGoalSeconds: focusStore.portableGoalSeconds
+            activeFocus: focusStore.active, focusGoalSeconds: focusStore.portableGoalSeconds,
+            focusBlock: includeCurrentBlock ? focusStore.transferableBlock(tasks: tasks) : nil
         ))
     }
 
@@ -1000,7 +1001,8 @@ final class TaskStore: ObservableObject {
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
-        focusStore.restoreImportedGoal(preview.focusGoalSeconds, matching: preview.after.active)
+        focusStore.restoreImportedGoal(preview.focusGoalSeconds, matching: preview.after.active,
+                                       transfer: preview.focusBlock, tasks: tasks)
         #if !TASKDECK_LOCAL_WIDGET
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
         #endif

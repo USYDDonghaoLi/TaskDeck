@@ -4,7 +4,7 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
   startBlockFocus, interruptedSeconds, rememberBlock, reviewBlockExtension, runningGoalEnd,
-  startSlotFocus, matchingSlotGoal, focusTimerTarget, createFocusDock, focusDockKey,
+  startSlotFocus, matchingSlotGoal, transferableBlock, focusTimerTarget, createFocusDock, focusDockKey,
   weeklyPreferences, toggleWeeklyGoal, weeklyReview, previewWeekPlan, confirmWeekPlan, compareWeekPlan, removeSampleHistory,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
@@ -813,6 +813,13 @@ function confirmWorkspace(replacement, mode) {
     ? ui('Legacy task list. Only tasks, including Trash, will be replaced. Focus history and daily budget stay here.')
     : ui('Tasks, Trash, focus history, timer and daily budget will be replaced.');
   const timing = snapshotTiming(replacement);
+  const block = replacement.slotGoal?.block;
+  const remaining = block ? Math.max(0,replacement.slotGoal.seconds-(timing?.saved ?? elapsed(replacement.deck))) : 0;
+  const handoff = mode !== 'archive' || !replacement.deck.activeFocus ? '' : block
+    ? tr(`Block ${block.number} of ${block.count} · ${recordDuration(remaining)} remaining at snapshot`,
+        `第 ${block.number} 段，共 ${block.count} 段 · 快照剩余 ${recordDuration(remaining)}`)
+    : tr('No matching block. The timer will be restored as a regular focus session.',
+         '没有匹配的分段信息。将保留计时，按普通专注恢复。');
   const timerChoice = !timing ? '' : `<div class="recordSummary">
     <strong>${tr('Running timer in this copy','备份中仍有计时')}</strong>
     <p>${timing.trusted ? esc(recordLocal(timing.at).replace('T',' '))+' · '+tr('At snapshot','快照已用')+' '+recordDuration(timing.saved)+' · '+tr('Gap','相隔')+' '+recordDuration(timing.gap)
@@ -822,7 +829,7 @@ function confirmWorkspace(replacement, mode) {
     <label class="inline"><input type="radio" name="snapshotChoice" value="continue">
       ${tr('Keep running and include the gap','继续计时并计入间隔')} · ${recordDuration(timing.live)}</label></div>`;
   const form = dialog(restore ? ui('Restore previous workspace?') : ui('Replace workspace?'), `
-    <p>${scope}</p>${timerChoice}
+    <p>${scope}</p>${timerChoice}${handoff ? `<p>${esc(handoff)}</p>` : ''}
     <p>${restore
       ? tr('Daily priorities and weekly goals come from this recovery point. Only current, valid choices are kept. Older copies may have none.', '今日重点和周目标将以本机恢复点为准，只保留日期和任务仍有效的选择。旧恢复点可能没有这些记录。')
       : tr('Replacing clears daily priorities and weekly goals. You can restore them with this browser’s recovery point.', '外部导入会重置今日重点和周目标。可从本浏览器的恢复点撤销。')}</p>
@@ -832,7 +839,7 @@ function confirmWorkspace(replacement, mode) {
       '已确认的每周计划仅跟随本机工作区。导入的 JSON 不带这些计划。')}</p>` : ''}
     <div class="pair">
       ${workspaceSummary(ui('Current'), state.deck)}
-      ${workspaceSummary(restore ? ui('After restore') : ui('After import'), replacement.deck)}
+      ${workspaceSummary(timing ? tr('In the snapshot','快照中的状态') : restore ? ui('After restore') : ui('After import'), replacement.deck)}
     </div>
     <p>${ui('The current workspace, including samples, will become your only recovery point in this browser.')}</p>
     <button type="button" class="secondary" data-action="backup">${ui('Back up current data')}</button>`,
@@ -892,6 +899,8 @@ function dataDialog() {
     return;
   }
   const point = state.recovery;
+  const sample = state.samples.includes(state.deck.activeFocus?.taskID);
+  const block = !sample && transferableBlock(state.deck,state.slotGoal);
   const form=dialog(ui('Workspace settings'),`${language}<p>${ui('Tasks and focus history stay in this browser. Export JSON before switching devices or clearing site data.')}</p>
     <div class="shortcuts"><button type="button" class="secondary" data-action="budget">${ui('Daily budget')}</button>
     <button type="button" class="secondary" data-action="timer">${ui('Timer settings')}</button></div>
@@ -899,6 +908,12 @@ function dataDialog() {
     ${state.deck.tasks.some(t => t.availableAt) ? `<p>${tr('Backups with earliest starts require TaskDeck 3.21 or later.', '含最早开始时间的备份需要 TaskDeck 3.21 或更高版本。')}</p>` :
       state.deck.tasks.some(t => t.recurrenceOriginAt) ? `<p>${tr('Backups with one-off moves require TaskDeck 3.19 or later.', '含单次改期的备份需要 TaskDeck 3.19 或更高版本。')}</p>` : ''}
     <button type="button" class="primary" data-action="backup">${icon('data')} ${ui('Export JSON')}</button>
+    ${block ? `<button type="button" class="secondary" id="exportBlock">${tr('Export handoff JSON · Block ','导出交接 JSON · 第 ')}${block.number}/${block.count}${tr('',' 段')}</button>
+      <p>${tr('This full backup includes the current block. Import it on the other device to replace its workspace. The timer here stays as it is.',
+             '完整备份另含当前段。在另一端导入备份替换工作区。此处的计时不会自动停止。')}</p>`
+      : !sample && state.slotGoal?.block && matchingSlotGoal(state.deck,state.slotGoal)
+        ? `<p>${tr('The schedule no longer matches this block. A regular backup preserves the timer and goal.',
+                  '当前排期与专注段不匹配。普通 JSON 仅保留计时和目标。')}</p>` : ''}
     <div class="sectionTitle">${tr('Merge across devices', '跨设备合并')}</div>
     <p>${tr('Export JSON on the other device. Select it here to compare tasks, Trash and focus history without replacing this workspace. No account or upload.', '在另一端导出 JSON，选取文件即可对比任务、回收站和专注记录，保留本机独有数据。无需账号，文件不会上传。')}</p>
     <label>${tr('Merge a local copy', '合并本地副本')}<input type="file" id="mergeFile" accept=".json,application/json"></label>
@@ -913,6 +928,14 @@ function dataDialog() {
       <button type="button" class="small" id="discardRecovery">${ui('Delete recovery point')}</button></div>` : ''}
     <div class="sectionTitle">${tr('Replace from a backup', '从备份替换')}</div>
     <label>${ui('Import a TaskDeck JSON backup')}<input type="file" id="upload" accept=".json,application/json"></label>`);
+  if (block) $('#exportBlock').onclick = () => {
+    const deck = withoutSamples(state);
+    if (pendingRefresh || JSON.stringify(block) !== JSON.stringify(transferableBlock(deck,state.slotGoal))) {
+      return error(tr('The timer changed. Reopen settings.','计时已变更，请重新打开设置。'));
+    }
+    download(`TaskDeck-handoff-${dayKey()}.taskdeck.json`,
+      serializeDeck(deck,state.slotGoal,{includeCurrentBlock:true}),'application/json');
+  };
   $('#mergeFile').onchange = async e => {
     const file = e.target.files[0];
     if (file) await openFileMerge(form, file);

@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+交接文件包含任务、专注历史及选定的当前段号和时段。请自行传递和保管，应用不会自动上传。
+
 最早可开始时间随任务写入本地备份与手动交接文件。
 
 按周导出的 Markdown 包含所选周的任务与投入明细，请自行保管。
@@ -103,6 +105,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Handoff files contain tasks, focus history and the selected block number and times. Transfer and store them privately. TaskDeck does not upload them automatically.
 
 Optional earliest starts are included in local backups and manual transfers.
 
