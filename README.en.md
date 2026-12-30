@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.24.0 updates · Separate routine work from interruptions
+
+Include projected repeats when confirming your weekly plan. Generated occurrences matching the original series and day count once as routine work. The report and Markdown separate these minutes from interruptions. Old plans, opted-out weeks and completion-based repeats keep the previous treatment.
+
 ## 3.23.0 updates · Revise work left without rewriting history
 
 Enter the minutes still needed when finishing focus, or choose Update work left from a Mac task menu or the Web editor. The new total adds whole minutes to recorded time rounded up. Original estimates, sessions and booked blocks stay intact. Use remaining-work scheduling to place the balance.
@@ -369,6 +373,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.23.0 (Build 65).
+The current version is TaskDeck 3.24.0 (Build 66).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

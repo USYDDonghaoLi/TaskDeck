@@ -3478,10 +3478,14 @@ function openWeeklyReview() {
       [tr('Recorded on commitments','承诺内已记录'), tracked(breakdown.committedSeconds)],
       [tr('Incidental','临时投入'), tracked(breakdown.incidentalSeconds)]
     ];
+    if (result.routineMinutes) {
+      metrics[0][0] = tr('Original tasks','原任务已记录');
+      metrics.splice(1,0,[tr('Routines','例行已记录'),tracked(breakdown.routineSeconds)]);
+    }
     const note = tr('Grouped by the saved plan. Status is current.','按保存时的任务归类，显示当前完成状态。');
-    const rows = breakdown.rows.map(({task,committedMinutes,seconds})=>{
+    const rows = breakdown.rows.map(({task,committedMinutes,seconds,routine})=>{
       const group = committedMinutes === null ? tr('Incidental','临时投入')
-        : tr('Committed ','已承诺 ')+minutes(committedMinutes);
+        : (routine ? tr('Routine ','预计例行 ') : tr('Committed ','已承诺 '))+minutes(committedMinutes);
       const title = task ? task.title : tr('Deleted or unavailable task','任务已删除或不可用');
       const status = !task ? '' : task.completedAt ? tr(' · Completed',' · 已完成') : tr(' · Open',' · 未完成');
       const elapsed = (seconds === null ? '' : tr('Recorded ','已记录 '))+tracked(seconds);
@@ -3494,12 +3498,13 @@ function openWeeklyReview() {
         tr('Latest ','最新安排 ')+minutes(latest),
         tr('Actual ','实际专注 ')+tracked(actual)
       ];
+      if (result.routineMinutes) totals.push(tr('Projected routine ','预计例行 ')+minutes(result.routineMinutes));
       const text = ['# TaskDeck · '+tr('Weekly plan comparison','周计划对照')+' · '+saved.week,'',
         totals.join(' · '),'',metrics.map(parts=>parts.join(' ')).join(' · '),'',note,'',
         ...rows.map(([title,detail])=>'- '+markdownLine(title)+' — '+detail)].join('\n');
       download('TaskDeck-Plan-'+saved.week+'.md',text+'\n','text/markdown;charset=utf-8');
     };
-    return `<details class="weekEffort"><summary>${icon('down')}${tr('Committed and incidental focus','承诺内与临时投入')}</summary>
+    return `<details class="weekEffort"><summary>${icon('down')}${result.routineMinutes ? tr('Original, routine and incidental focus','原任务、例行与临时投入') : tr('Committed and incidental focus','承诺内与临时投入')}</summary>
       <div class="commitmentTotals">${metrics.map(([label,value])=>`<div><small>${label}</small><strong>${value}</strong></div>`).join('')}</div>
       <p>${note}</p>
       <div class="weekScroll">${rows.map(([title,detail])=>`<div class="commitmentRow">
@@ -3532,16 +3537,32 @@ function openWeeklyReview() {
         '已确认 · 移出 '+moved+' · 新增 '+added+' · 不可用 '+unavailable)}</p>` : ''}
       <p>${tr('Blocks count by start date. Actual includes saved sessions. Repeat flags mark open tasks committed in multiple weeks.',
         '按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。')}</p>
+      ${result.routineMinutes ? `<p>${tr('Commitment includes '+minutes(result.routineMinutes)+' of projected repeats. Latest counts existing tasks only.',
+        '承诺含预计例行 '+minutes(result.routineMinutes)+'。最新安排只含已生成的任务。')}</p>` : ''}
       ${effortDetails(result)}
       ${changes.length ? `<div class="weekScroll">${changes.map(comparisonRow).join('')}</div>` : ''}`;
     if (comparisonWeek === review.week && !saved) {
       if (savedStorageAvailable()) {
-        compare.insertAdjacentHTML('beforeend',proposed ? `<p>${proposed.items.length} ${tr('tasks','项')} · ${minutes(latest)}.
-          ${tr('Save once in this browser. Rescheduling will not rewrite this plan.',
+        const routineCount = proposed?.routines?.length ?? 0;
+        const projection = proposed?.routines?.reduce((sum,item)=>sum+item.minutes,0) ?? 0;
+        compare.insertAdjacentHTML('beforeend',proposed ? `<p>${proposed.items.length} ${tr('tasks','项')} · ${minutes(latest)}</p>
+          ${routineCount ? `<label class="inline"><input type="checkbox" id="includeRoutines" checked>
+            ${tr('Include '+routineCount+' projected repeats','将 '+routineCount+' 次预计例行纳入承诺')} · ${minutes(projection)}</label>
+            <small>${tr('Fixed repeats only. Completion-based repeats are excluded.','只含固定重复。按完成日重复的任务不计入预计。')}</small>
+            <p id="commitmentSum" role="status"></p>` : ''}
+          <p>${tr('Save once in this browser. Rescheduling will not rewrite this plan.',
               '本周仅保存一次，之后改期不会改写承诺。仅存于本浏览器。')}</p>
           <div class="shortcuts"><button type="button" class="small" data-week-action="cancel">${ui('Cancel')}</button>
             <button type="button" class="primary" data-week-action="confirm">${tr('Confirm','确认保存')}</button></div>`
           : `<button type="button" class="secondary" data-week-action="preview">${tr("Save this week's plan","保存本周承诺")}</button>`);
+        const include = $('#includeRoutines');
+        if (include) {
+          const updateSum = () => {
+            $('#commitmentSum').textContent = tr('Total ','共 ')+minutes(latest+(include.checked ? projection : 0));
+          };
+          include.onchange = updateSum;
+          updateSum();
+        }
       } else {
         compare.insertAdjacentHTML('beforeend',`<p>${tr('Browser storage is required to save weekly plans.','请先启用浏览器存储再保存本周承诺。')}</p>`);
       }
@@ -3636,7 +3657,8 @@ function openWeeklyReview() {
         form.inert = true;
         try {
           const ok = await change((deck,copy) => {
-            if (!savedStorageAvailable() || !proposed || !confirmWeekPlan(copy,proposed)) throw new Error(stale);
+            const preview = $('#includeRoutines')?.checked === false ? {...proposed,routines:undefined} : proposed;
+            if (!savedStorageAvailable() || !proposed || !confirmWeekPlan(copy,preview)) throw new Error(stale);
           });
           if (!ok || !form.isConnected || !modal.open) return;
         } finally { form.inert = false; }

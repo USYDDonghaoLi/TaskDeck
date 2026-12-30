@@ -2883,7 +2883,22 @@ function readCommitments(raw) {
       items.push({id:item.id,minutes:item.minutes});
     }
     const {week,savedDay,start,end} = row;
-    result.push({week,savedDay,start,end,items});
+    const snapshot = {week,savedDay,start,end,items};
+    if (row.routines !== undefined) {
+      if (!Array.isArray(row.routines)) return undefined;
+      const dates = new Set();
+      snapshot.routines = [];
+      for (const entry of row.routines) {
+        if (!entry || typeof entry.id !== 'string' || !uuidPattern.test(entry.id) || !validEstimate(entry.minutes)
+            || !Number.isSafeInteger(entry.start) || !Number.isSafeInteger(entry.end)
+            || start > entry.start || entry.start >= entry.end || entry.end > end) return undefined;
+        const key = entry.id + '/' + entry.start;
+        if (dates.has(key)) return undefined;
+        dates.add(key);
+        snapshot.routines.push({id:entry.id,start:entry.start,end:entry.end,minutes:entry.minutes});
+      }
+    }
+    result.push(snapshot);
   }
   return result;
 }
@@ -2896,7 +2911,9 @@ export function removeSampleHistory(workspace) {
   const history = readCommitments(workspace.commitments) ?? [];
   workspace.commitments = readCommitments(history.flatMap(row => {
     const items = row.items.filter(item => !ids.has(item.id));
-    return !items.length && row.items.length ? [] : [{...row,items}];
+    const routines = row.routines?.filter(item => !ids.has(item.id));
+    return !items.length && !routines?.length && (row.items.length || row.routines?.length)
+      ? [] : [{...row,items,routines}];
   }));
 }
 
@@ -2913,14 +2930,53 @@ function plannedInWindow(deck, start, end) {
   return items.sort((a,b)=>a.id.localeCompare(b.id));
 }
 
-export function previewWeekPlan(deck, now = new Date()) {
+export function previewWeekPlan(deck, now = new Date(), includeRoutines = true) {
   const {week,next} = weekBounds(now);
   const start = +date(week), end = +date(next);
-  return {week,savedDay:dayKey(now),start,end,items:plannedInWindow(deck,start,end)};
+  const snapshot = {week,savedDay:dayKey(now),start,end,items:plannedInWindow(deck,start,end)};
+  if (includeRoutines) {
+    // Persist absolute local-day boundaries, so travel cannot move a forecast.
+    snapshot.routines = repeatReservations(deck.tasks,{start,end},now)
+      .filter(hold => !hold.tentative && hold.from >= start)
+      .map(({id,from,to}) => {
+        const day = new Date(from);
+        day.setHours(0,0,0,0);
+        const tomorrow = plusDays(day,1);
+        tomorrow.setHours(0,0,0,0);
+        return {id,start:+day,end:+tomorrow,minutes:(to-from)/60000};
+      }).sort((a,b) => a.start-b.start || a.id.localeCompare(b.id));
+  }
+  return snapshot;
+}
+
+// Forecasts belong to a series and an original day, never a task title. Follow
+// generated successors only, consume a day at most once and skip saved IDs.
+function matchedRoutines(deck, saved, original) {
+  const matched = new Map();
+  if (!saved.routines?.length) return matched;
+  const all = new Map(deck.tasks.map(task => [task.id,task]));
+  const groups = new Map(), visited = new Set();
+  for (const row of saved.routines) {
+    if (!groups.has(row.id)) groups.set(row.id,[]);
+    groups.get(row.id).push(row);
+  }
+  for (const [root, slots] of groups) {
+    let id = root;
+    while (slots.length && all.has(id) && !visited.has(id)) {
+      visited.add(id);
+      const task = all.get(id);
+      const when = Date.parse(task.recurrenceOriginAt ?? task.dueAt);
+      const index = slots.findIndex(row => row.start <= when && when < row.end);
+      if (index >= 0 && !original.has(id)) matched.set(id,slots.splice(index,1)[0].minutes);
+      id = task.generatedNextTaskID;
+      if (groups.has(id)) break;
+    }
+  }
+  return matched;
 }
 
 export function confirmWeekPlan(workspace, expected, now = new Date()) {
-  const snapshot = previewWeekPlan(workspace.deck,now);
+  const snapshot = previewWeekPlan(workspace.deck,now,expected?.routines !== undefined);
   const history = readCommitments(workspace.commitments) ?? [];
   if (JSON.stringify(snapshot) !== JSON.stringify(expected) || history.some(row=>row.week === snapshot.week)) return false;
   const oldest = dayKey(plusDays(snapshot.week,-21));
@@ -2953,20 +3009,26 @@ export function compareWeekPlan(workspace, week) {
   const committed = saved.items.map(({id,minutes})=>({
     id,task:tasks.get(id),committedMinutes:minutes,seconds:secondsByID.get(id) ?? null
   }));
-  const incidental = [...secondsByID.keys()].filter(id=>!original.has(id)).sort().map(id=>({
+  const matched = matchedRoutines(deck,saved,original);
+  const routines = [...matched.keys()].sort().map(id=>({
+    id,task:tasks.get(id),committedMinutes:matched.get(id),seconds:secondsByID.get(id) ?? null,routine:true
+  }));
+  const incidental = [...secondsByID.keys()].filter(id=>!original.has(id) && !matched.has(id)).sort().map(id=>({
     id,task:tasks.get(id),committedMinutes:null,seconds:secondsByID.get(id)
   }));
   const total = rows => rows.reduce((sum,row)=>sum+(row.seconds ?? 0),0);
   result.breakdown = {committedSeconds:total(committed),incidentalSeconds:total(incidental),
-    rows:[...committed,...incidental]};
+    rows:[...committed,...routines,...incidental]};
+  if (saved.routines?.length) result.breakdown.routineSeconds = total(routines);
   const latest = new Map(current.map(row=>[row.id,row.minutes]));
   const counts = new Map();
   for (const row of history) {
     if (row.week > week) continue;
     for (const {id} of row.items) counts.set(id,(counts.get(id) ?? 0)+1);
   }
-  result.committed = sum(saved.items);
-  result.added = current.filter(row=>!original.has(row.id)).length;
+  result.routineMinutes = sum(saved.routines ?? []);
+  result.committed = sum(saved.items) + result.routineMinutes;
+  result.added = current.filter(row=>!original.has(row.id) && !matched.has(row.id)).length;
   for (const {id,minutes} of saved.items) {
     const task = tasks.get(id), revised = latest.get(id) ?? 0, weeks = counts.get(id);
     if (minutes === revised && !(weeks > 1 && task && !task.completedAt)) continue;

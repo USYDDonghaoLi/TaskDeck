@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.24.0 (Build 66) - Separate routine work from interruptions
+
+Include projected repeats when confirming your weekly plan. Generated occurrences matching the original series and day count once as routine work. The report and Markdown separate these minutes from interruptions. Old plans, opted-out weeks and completion-based repeats keep the previous treatment.
+
 ## 3.23.0 (Build 65) - Revise work left without rewriting history
 
 Enter the minutes still needed when finishing focus, or choose Update work left from a Mac task menu or the Web editor. The new total adds whole minutes to recorded time rounded up. Original estimates, sessions and booked blocks stay intact. Use remaining-work scheduling to place the balance.

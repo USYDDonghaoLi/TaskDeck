@@ -3627,6 +3627,50 @@ extension LogicCheck {
         precondition(!translated.contains("Private old name"))
     }
 
+    private static func checkWeeklyRoutines(calendar: Calendar, now: Date) throws {
+        func day(_ i: Int) -> Date { calendar.date(byAdding: .day, value: i, to: now)! }
+        var first = TaskItem(direction: "", title: "Private", estimatedMinutes: 30,
+                             dueAt: now, recurrence: .daily, createdAt: day(-1))
+        var tentative = TaskItem(direction: "", title: "After completion", estimatedMinutes: 10,
+                                 dueAt: now, recurrence: .daily, createdAt: day(-1))
+        tentative.recurrenceFromCompletion = true
+        let tasks = [first, tentative]
+        let plan = WeeklyCommitment(tasks: tasks, now: now, calendar: calendar)
+        precondition(plan.routines?.count == 6 && plan.routineMinutes == 180 && plan.minutes == 220)
+        let legacy = WeeklyCommitment(tasks: tasks, now: now, calendar: calendar, includeRoutines: false)
+        let encoded = String(decoding: try JSONEncoder().encode([plan]), as: UTF8.self)
+        let reloaded = try WeeklyCommitment.decode(encoded)
+        precondition(!encoded.contains("Private") && reloaded == [plan])
+        var next = TaskItem(direction: "", title: "Revised", estimatedMinutes: 45,
+                            dueAt: day(8), recurrence: .daily, createdAt: now)
+        next.recurrenceOriginAt = day(1)
+        first.generatedNextTaskID = next.id
+        first.completedAt = now
+        let later = TaskItem(direction: "", title: "Revised", estimatedMinutes: 30,
+                             dueAt: day(3), recurrence: .daily, createdAt: day(1))
+        next.generatedNextTaskID = later.id
+        next.completedAt = day(1)
+        let extra = TaskItem(direction: "", title: "Revised", estimatedMinutes: 30, dueAt: day(1))
+        func tracked(_ task: TaskItem, _ i: Int) -> FocusSession {
+            FocusSession(taskID: task.id, taskTitle: task.title, direction: "",
+                         startedAt: day(i), endedAt: day(i).addingTimeInterval(1800), durationSeconds: 1800)
+        }
+        func compare(_ saved: [WeeklyCommitment]) -> WeeklyComparison {
+            WeeklyComparison(weekStart: plan.start, history: saved, tasks: [first, tentative, next, later, extra],
+                             sessions: [tracked(next, 1), tracked(later, 3), tracked(extra, 1)], calendar: calendar)
+        }
+        let report = compare(reloaded)
+        precondition(report.breakdown?.routineSeconds == 3600 && report.breakdown?.incidentalSeconds == 1800)
+        precondition(report.actual == 5400 && report.added == 1)
+        precondition(report.breakdown?.rows.first { $0.id == next.id }?.committedMinutes == 30)
+        precondition(report.markdown(in: .english)!.contains("Recorded on routines 1h"))
+        precondition(report.markdown(in: .simplifiedChinese)!.contains("例行已记录"))
+        precondition(compare([legacy]).breakdown?.incidentalSeconds == 5400)
+        // A skipped original still has its committed ID. Never count it twice.
+        first.dueAt = day(1)
+        precondition(plan.matchedRoutines([first])[first.id] == nil)
+    }
+
     private static func checkWeeklyCommitments() throws {
         let root = temporaryRoot("WeeklyCommitmentCheck")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3704,6 +3748,7 @@ extension LogicCheck {
         precondition(next.actual == 3600 && next.saved?.minutes == 135)
         precondition(next.breakdown?.committedSeconds == 3600 && next.breakdown?.incidentalSeconds == 0)
         checkWeeklyEffort(now: now, calendar: calendar)
+        try checkWeeklyRoutines(calendar: calendar, now: now)
         precondition(next.changes.count == 2 && next.changes.allSatisfy { $0.weeks == 2 })
         for day in [16,23,30] {
             let empty = WeeklyCommitment(tasks: [later,split], now: stamp(day), calendar: calendar)

@@ -1018,8 +1018,18 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
     let savedDay: String
     let start: Date
     let end: Date
+    // Keep an occurrence's original local day as absolute boundaries. Saving
+    // titles, future task IDs or the current time zone is unnecessary.
+    struct Routine: Codable, Equatable, Sendable {
+        let id: UUID
+        let start: Date
+        let end: Date
+        let minutes: Int
+    }
     let items: [Item]
-    var minutes: Int { items.reduce(0) { $0 + $1.minutes } }
+    let routines: [Routine]?
+    var routineMinutes: Int { (routines ?? []).reduce(0) { $0 + $1.minutes } }
+    var minutes: Int { items.reduce(routineMinutes) { $0 + $1.minutes } }
     var interval: DateInterval { DateInterval(start: start, end: end) }
 
     static func weeks(at now: Date, calendar: Calendar = .current) -> [Date] {
@@ -1038,7 +1048,7 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
-    init(tasks: [TaskItem], now: Date, calendar: Calendar = .current) {
+    init(tasks: [TaskItem], now: Date, calendar: Calendar = .current, includeRoutines: Bool = true) {
         let local = DayStamp.gregorian(calendar.timeZone)
         let start = WeeklyGoals.monday(now, calendar: local)
         let end = local.startOfDay(for: local.date(byAdding: .day, value: 7, to: start) ?? start)
@@ -1046,7 +1056,49 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         savedDay = DayStamp.string(now, calendar: local)
         self.start = start
         self.end = end
-        items = Self.plan(tasks, in: DateInterval(start: start, end: end))
+        let window = DateInterval(start: start, end: end)
+        items = Self.plan(tasks, in: window)
+        guard includeRoutines else { routines = nil; return }
+        routines = Planner.repeats(tasks, in: window, now: now, calendar: local).compactMap { hold -> Routine? in
+            guard !hold.task.recurrenceFromCompletion, hold.start >= start,
+                  let day = local.dateInterval(of: .day, for: hold.start) else { return nil }
+            return Routine(id: hold.task.id, start: day.start, end: day.end, minutes: hold.task.estimatedMinutes)
+        }.sorted { a, b in a.start == b.start ? a.id.uuidString < b.id.uuidString : a.start < b.start }
+    }
+
+    // Walk only known successor links. A same-named ad hoc task cannot inherit
+    // a forecast. One-off moves keep their original date, and skipped occurrences
+    // create no work. Never classify an already committed ID a second time.
+    func matchedRoutines(_ tasks: [TaskItem]) -> [UUID: Int] {
+        guard let routines, !routines.isEmpty else { return [:] }
+        let byID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        let original = Set(items.map(\.id))
+        let groups = Dictionary(grouping: routines, by: \.id)
+        var result = [UUID: Int]()
+        var visited = Set<UUID>()
+        for (root, slots) in groups {
+            var remaining = slots
+            var next: UUID? = root
+            while let id = next, let task = byID[id], visited.insert(id).inserted {
+                next = task.generatedNextTaskID
+                if let successor = next, groups[successor] != nil { next = nil }
+                guard !original.contains(id), let date = task.recurrenceOriginAt ?? task.dueAt,
+                      let index = remaining.firstIndex(where: { $0.start <= date && date < $0.end }) else { continue }
+                result[id] = remaining.remove(at: index).minutes
+                if remaining.isEmpty { break }
+            }
+        }
+        return result
+    }
+
+    private var validRoutines: Bool {
+        var dates = [UUID: Set<Date>]()
+        for row in routines ?? [] {
+            guard start <= row.start, row.start < row.end, row.end <= end,
+                  (1...TaskItem.maximumEstimatedMinutes).contains(row.minutes),
+                  dates[row.id, default: []].insert(row.start).inserted else { return false }
+        }
+        return true
     }
 
     static func decode(_ raw: String?) throws -> [Self] {
@@ -1054,7 +1106,7 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         let history = try JSONDecoder().decode([Self].self, from: Data(raw.utf8))
         guard history.count <= 4, Set(history.map(\.week)).count == history.count,
               history.allSatisfy({ snapshot in
-                  DayStamp.isValid(snapshot.week) && DayStamp.isValid(snapshot.savedDay)
+                  snapshot.validRoutines && DayStamp.isValid(snapshot.week) && DayStamp.isValid(snapshot.savedDay)
                   && (518400.0...691200.0).contains(snapshot.end.timeIntervalSince(snapshot.start))
                   && Set(snapshot.items.map(\.id)).count == snapshot.items.count
                   && snapshot.items.allSatisfy { (1...TaskItem.maximumEstimatedMinutes).contains($0.minutes) }
@@ -1066,7 +1118,7 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         try db.updateWeeklyCommitments(workspace: workspace) { raw, tasks in
             let prior = try Self.decode(raw)
             guard !prior.contains(where: { $0.week == week }),
-                  self == Self(tasks: tasks, now: now, calendar: calendar) else {
+                  self == Self(tasks: tasks, now: now, calendar: calendar, includeRoutines: routines != nil) else {
                 throw TaskDeckImportError.stalePreview
             }
             let keys = Self.weeks(at: now, calendar: calendar).map { DayStamp.string($0, calendar: calendar) }
@@ -1090,10 +1142,12 @@ struct WeeklyComparison: Sendable {
         let task: TaskItem?
         let committedMinutes: Int?
         let seconds: Int?
+        var routine: Bool = false
 
         func label(in language: AppLanguage) -> (title: String, detail: String) {
             let cn = language == .simplifiedChinese
-            let group = committedMinutes.map { (cn ? "已承诺 " : "Committed ") + DailyPlan.duration($0) }
+            let category = routine ? (cn ? "预计例行 " : "Routine ") : (cn ? "已承诺 " : "Committed ")
+            let group = committedMinutes.map { category + DailyPlan.duration($0) }
                 ?? (cn ? "临时投入" : "Incidental")
             let prefix = seconds == nil ? "" : (cn ? "已记录 " : "Recorded ")
             let tracked = prefix + WeeklyComparison.duration(seconds, in: language)
@@ -1107,6 +1161,7 @@ struct WeeklyComparison: Sendable {
 
     struct Breakdown: Sendable {
         let committedSeconds: Int
+        let routineSeconds: Int
         let incidentalSeconds: Int
         let rows: [Effort]
     }
@@ -1127,10 +1182,15 @@ struct WeeklyComparison: Sendable {
             (cn ? "最新安排 " : "Latest ") + DailyPlan.duration(latest),
             (cn ? "实际专注 " : "Actual ") + Self.duration(actual, in: language)
         ]
-        let totals = [
+        var totals = [
             (cn ? "承诺内已记录 " : "Recorded on commitments ") + Self.duration(breakdown.committedSeconds, in: language),
             (cn ? "临时投入 " : "Incidental ") + Self.duration(breakdown.incidentalSeconds, in: language)
         ]
+        if saved.routineMinutes > 0 {
+            totals[0] = (cn ? "原任务已记录 " : "Recorded on original tasks ") + Self.duration(breakdown.committedSeconds, in: language)
+            totals.insert((cn ? "预计例行 " : "Projected routine ") + DailyPlan.duration(saved.routineMinutes), at: 1)
+            totals.insert((cn ? "例行已记录 " : "Recorded on routines ") + Self.duration(breakdown.routineSeconds, in: language), at: 2)
+        }
         let note = cn ? "按保存时的任务归类，显示当前完成状态。" : "Grouped by the saved plan. Status is current."
         let lines = breakdown.rows.map { row in
             let label = row.label(in: language)
@@ -1168,20 +1228,25 @@ struct WeeklyComparison: Sendable {
         actual = secondsByID.isEmpty ? nil : secondsByID.values.reduce(0, +)
         guard let snapshot else { breakdown = nil; changes = []; added = 0; return }
         let original = Set(snapshot.items.map(\.id))
-        added = current.filter { !original.contains($0.id) }.count
+        let matched = snapshot.matchedRoutines(tasks)
+        added = current.filter { !original.contains($0.id) && matched[$0.id] == nil }.count
         let currentByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.minutes) })
         let available = Dictionary(uniqueKeysWithValues: tasks.filter { !$0.isDeleted }.map { ($0.id, $0) })
         // Classify by saved identity, even after a rename, reschedule or deletion.
         let committed = snapshot.items.map { item in
             Effort(id: item.id, task: available[item.id], committedMinutes: item.minutes, seconds: secondsByID[item.id])
         }
+        let routines = matched.map { id, minutes in
+            Effort(id: id, task: available[id], committedMinutes: minutes, seconds: secondsByID[id], routine: true)
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
         let incidental = secondsByID.compactMap { id, seconds -> Effort? in
-            guard !original.contains(id) else { return nil }
+            guard !original.contains(id), matched[id] == nil else { return nil }
             return Effort(id: id, task: available[id], committedMinutes: nil, seconds: seconds)
         }.sorted { $0.id.uuidString < $1.id.uuidString }
         breakdown = Breakdown(committedSeconds: committed.compactMap(\.seconds).reduce(0, +),
+                              routineSeconds: routines.compactMap(\.seconds).reduce(0, +),
                               incidentalSeconds: incidental.compactMap(\.seconds).reduce(0, +),
-                              rows: committed + incidental)
+                              rows: committed + routines + incidental)
         var counts: [UUID: Int] = [:]
         for row in history where row.week <= week {
             for item in row.items { counts[item.id, default: 0] += 1 }

@@ -1224,6 +1224,7 @@ private struct WeeklyCommitmentPanel: View {
     @State private var proposed: Proposal?
     @State private var history: [WeeklyCommitment] = []
     @State private var copiedWeek: String?
+    @State private var includeRoutines = true
     @State private var offset = 0
     @State private var error = false
     @State private var scheduling: TaskItem?
@@ -1254,8 +1255,18 @@ private struct WeeklyCommitmentPanel: View {
                     effortDetails(breakdown, report: comparison)
                 }
                 if comparison.saved == nil && offset == 0 {
+                    let forecast = WeeklyCommitment(tasks: store.tasks, now: Date())
+                    if let count = forecast.routines?.count, count > 0 {
+                        Toggle(language.format("将 %d 次预计例行纳入承诺 · %@", "Include %d projected repeats · %@",
+                                               count, DailyPlan.duration(forecast.routineMinutes)), isOn: $includeRoutines)
+                            .toggleStyle(.checkbox)
+                        Text(language.text("仅含固定重复。按完成日重复的任务不计入预计。",
+                                           "Fixed repeats only. Completion-based repeats are excluded."))
+                            .font(.caption).foregroundStyle(DeckTheme.muted)
+                    }
                     Button {
-                        proposed = Proposal(plan: WeeklyCommitment(tasks: store.tasks, now: Date()), workspace: store.dailyWorkspace)
+                        let plan = includeRoutines ? forecast : WeeklyCommitment(tasks: store.tasks, now: Date(), includeRoutines: false)
+                        proposed = Proposal(plan: plan, workspace: store.dailyWorkspace)
                     } label: {
                         Label(language.text("保存本周承诺", "Save this week's plan"), systemImage: "bookmark")
                     }
@@ -1272,9 +1283,9 @@ private struct WeeklyCommitmentPanel: View {
         }
         .alert(item: $proposed) { proposal in
             Alert(title: Text(language.text("保存本周承诺？", "Save this week's plan?")),
-                  message: Text(language.format("共 %d 项 · %@。本周仅保存一次，之后改期不会改写承诺。仅存于本机，替换导入 JSON 时会重置。",
-                                                "%d tasks · %@. Save once on this Mac. Rescheduling keeps this plan. Replacing the workspace with JSON resets it.",
-                                                proposal.plan.items.count, DailyPlan.duration(proposal.plan.minutes))),
+                  message: Text(language.format("%d 个任务 + %d 次预计例行 · 共 %@。本周仅保存一次，之后改期不会改写承诺。仅存于本机，替换导入 JSON 时会重置。",
+                                                "%d tasks + %d projected repeats · %@ total. Save once on this Mac. Rescheduling keeps this plan. Replacing the workspace with JSON resets it.",
+                                                proposal.plan.items.count, proposal.plan.routines?.count ?? 0, DailyPlan.duration(proposal.plan.minutes))),
                   primaryButton: .default(Text(language.text("确认保存", "Confirm"))) { save(proposal) },
                   secondaryButton: .cancel(Text(language.text("取消", "Cancel"))))
         }
@@ -1303,6 +1314,12 @@ private struct WeeklyCommitmentPanel: View {
             metric(language.text("实际专注", "Actual"), WeeklyComparison.duration(report.actual, in: language.current))
         }.padding(10).background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 7))
         if let saved = report.saved {
+            if saved.routineMinutes > 0 {
+                Text(language.format("承诺含预计例行 %@。最新安排只含已生成的任务。",
+                                     "Commitment includes %@ of projected repeats. Latest counts existing tasks only.",
+                                     DailyPlan.duration(saved.routineMinutes)))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
+            }
             let removed = report.changes.filter { $0.current == 0 && $0.task != nil }.count
             let missing = report.changes.filter { $0.task == nil }.count
             Text(saved.savedDay + language.format(" 已确认 · 移出 %d · 新增 %d · 不可用 %d",
@@ -1315,11 +1332,16 @@ private struct WeeklyCommitmentPanel: View {
     }
 
     private func effortDetails(_ breakdown: WeeklyComparison.Breakdown, report: WeeklyComparison) -> some View {
-        DisclosureGroup {
+        let hasRoutines = (report.saved?.routineMinutes ?? 0) > 0
+        return DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    metric(language.text("承诺内已记录", "Recorded on commitments"),
+                    metric(hasRoutines ? language.text("原任务已记录", "Original tasks") : language.text("承诺内已记录", "Recorded on commitments"),
                            WeeklyComparison.duration(breakdown.committedSeconds, in: language.current))
+                    if hasRoutines {
+                        metric(language.text("例行已记录", "Routines"),
+                               WeeklyComparison.duration(breakdown.routineSeconds, in: language.current))
+                    }
                     metric(language.text("临时投入", "Incidental"),
                            WeeklyComparison.duration(breakdown.incidentalSeconds, in: language.current))
                 }
@@ -1352,7 +1374,8 @@ private struct WeeklyCommitmentPanel: View {
                 }.buttonStyle(.bordered).controlSize(.small)
             }.padding(.vertical, 6)
         } label: {
-            Text(language.text("承诺内与临时投入", "Committed and incidental focus"))
+            Text(hasRoutines ? language.text("原任务、例行与临时投入", "Original, routine and incidental focus")
+                             : language.text("承诺内与临时投入", "Committed and incidental focus"))
                 .font(.system(size: 13, weight: .medium))
         }
     }

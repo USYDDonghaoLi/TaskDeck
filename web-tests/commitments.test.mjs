@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  newDeck, saveTask, trashTask, encodeWorkspace, decodeWorkspace, serializeDeck,
+  newDeck, saveTask, trashTask, toggleTask, skipOccurrence, focusStart, focusStop, encodeWorkspace, decodeWorkspace, serializeDeck,
   previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, previewFileMerge,
   resolveFileMerge, previewWeekPlan, confirmWeekPlan, compareWeekPlan, removeSampleHistory
 } from '../web/model.mjs';
@@ -187,4 +187,72 @@ test('clearing samples releases demo-only plans and preserves personal, converte
   assert.equal(compareWeekPlan(restored,'2026-03-09').saved,undefined);
   assert.equal(compareWeekPlan(restored,'2026-03-16').committed,0);
   assert.ok(!JSON.stringify(restored.commitments).includes(mixed.split.id));
+});
+
+test('routine forecasts follow generated IDs and original days, never titles, even across DST and travel',()=>{
+  const zone = process.env.TZ;
+  try {
+    process.env.TZ = 'America/Los_Angeles';
+    const deck = newDeck(), workspace = {deck,samples:[]};
+    const first = saveTask(deck,{title:'Private',dueAt:local(2,9),estimatedMinutes:30,recurrence:'daily'},local(1));
+    saveTask(deck,{title:'Tentative',dueAt:local(2,9),estimatedMinutes:10,
+      recurrence:'daily',recurrenceFromCompletion:true},local(1));
+    const plan = save(workspace,2);
+    assert.equal(plan.routines.length,6);
+    assert.equal(plan.routines.at(-1).end-plan.routines.at(-1).start,23*3600000);
+    assert.doesNotMatch(JSON.stringify(plan), /Private|Tentative/);
+    assert.equal(JSON.parse(serializeDeck(deck)).commitments,undefined);
+    toggleTask(deck,first.id,local(2,10));
+    const next = deck.tasks.find(t=>t.id===first.generatedNextTaskID);
+    const other = saveTask(deck,{title:'Private',dueAt:local(3,9),estimatedMinutes:30},local(2));
+    function track(task,day) {
+      focusStart(deck,task.id,local(day,9));
+      focusStop(deck,new Date(+local(day,9)+1800000));
+    }
+    track(next,3);
+    next.recurrenceOriginAt = next.dueAt;
+    next.dueAt = local(9,9).toISOString();
+    next.title = 'Edited';
+    track(other,4);
+    const restored = decodeWorkspace(encodeWorkspace(workspace));
+    process.env.TZ = 'Asia/Shanghai';
+    const report = compareWeekPlan(restored,monday);
+    assert.equal(report.committed,220);
+    assert.equal(report.routineMinutes,180);
+    assert.equal(report.added,1);
+    assert.equal(report.actual,3600);
+    assert.equal(report.breakdown.routineSeconds,1800);
+    assert.equal(report.breakdown.incidentalSeconds,1800);
+    assert.equal(report.breakdown.rows.find(row=>row.id===next.id).routine,true);
+    delete restored.commitments[0].routines;
+    assert.equal(compareWeekPlan(restored,monday).breakdown.incidentalSeconds,3600);
+  } finally {
+    if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+  }
+});
+
+test('skip does not duplicate an ID and a new repeat invalidates a saved forecast preview',()=>{
+  const deck = newDeck(), workspace = {deck,samples:[]};
+  const first = saveTask(deck,{title:'Brief',dueAt:local(2,9),estimatedMinutes:30},local(1));
+  const old = previewWeekPlan(deck,local(2));
+  first.recurrence = 'daily';
+  assert.equal(confirmWeekPlan(workspace,old,local(2)),false);
+  const manual = previewWeekPlan(deck,local(2),false);
+  const optOut = {deck,samples:[]};
+  assert.equal(confirmWeekPlan(optOut,manual,local(2)),true);
+  save(workspace,2);
+  skipOccurrence(deck,first.id,local(2));
+  toggleTask(deck,first.id,local(3,10));
+  const next = deck.tasks.find(t=>t.id===first.generatedNextTaskID);
+  skipOccurrence(deck,next.id,local(4));
+  focusStart(deck,next.id,local(5));
+  focusStop(deck,local(5,9));
+  const report = compareWeekPlan(workspace,monday);
+  assert.equal(report.breakdown.rows.length,2);
+  assert.equal(report.breakdown.routineSeconds,3600);
+  assert.equal(report.added,0);
+  assert.equal(compareWeekPlan(optOut,monday).breakdown.incidentalSeconds,3600);
+  workspace.samples = [first.id];
+  removeSampleHistory(workspace);
+  assert.equal(workspace.commitments,undefined);
 });
