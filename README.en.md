@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 3.11.0 updates · Focus on individual time blocks and resume interrupted work
+
+Select a time block in Planner to focus on that segment. Add five minutes from the timer or focus bar, checking loaded calendar conflicts first. End the segment separately from completing the task. Return to the same block to resume after switching.
+
 ## 3.10.2 updates · Check full time spans and busy calendars before moving tasks
 
 Deadline checks use the last occupied second, including for a single block. An exact midnight finish belongs to the previous day. Batch and budget moves check loaded calendar availability. Without calendar data, only TaskDeck tasks are checked.
@@ -281,6 +285,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.10.2 (Build 43).
+The current version is TaskDeck 3.11.0 (Build 44).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

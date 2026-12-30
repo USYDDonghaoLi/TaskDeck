@@ -28,7 +28,9 @@ struct FocusConsoleView: View {
                             ? language.text("继续专注", "Resume focus")
                             : language.text("暂停专注", "Pause focus"))
 
-                        Text(active.isPaused ? language.text("已暂停", "Paused") : language.text("专注中", "Focusing"))
+                        Text(focus.activeBlock.map {
+                            language.format("第 %d/%d 段", "Block %d/%d", $0.number, $0.count)
+                        } ?? (active.isPaused ? language.text("已暂停", "Paused") : language.text("专注中", "Focusing")))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(active.isPaused ? DeckTheme.muted : DeckTheme.cyan)
                             .fixedSize()
@@ -50,6 +52,7 @@ struct FocusConsoleView: View {
                             .fixedSize()
                             .accessibilityLabel(Self.goalLabel(target, language: language))
 
+                        if focus.activeBlock != nil { BlockExtensionButton() }
                         FocusFinishButton(variant: .console)
 
                         Menu {
@@ -96,6 +99,77 @@ struct FocusConsoleView: View {
         return hours > 0
             ? String(format: "%02d:%02d:%02d", hours, minutes, remaining)
             : String(format: "%02d:%02d", minutes, remaining)
+    }
+}
+
+struct BlockExtensionButton: View {
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var language: LanguageStore
+    @State private var confirm = false
+    @State private var warning = ""
+    @State private var approvedSession: ActiveFocus?
+
+    var body: some View {
+        Button("+5m") {
+            let now = Date()
+            guard let extra = focus.blockExtension(at: now) else { return }
+            let busy = CalendarAvailability.shared.intervals(in: extra.span, fresh: true)
+            if !focus.extendBlock(at: now, busy: busy) {
+                approvedSession = focus.active
+                warning = busy == nil
+                    ? language.text("无法读取所选日历。", "Selected calendars unavailable.")
+                    : language.text("加时后的专注时段与日历忙时重叠。", "The longer session overlaps calendar busy time.")
+                confirm = true
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        .foregroundStyle(DeckTheme.cyan)
+        .frame(width: 40, height: 30)
+        .background(DeckTheme.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+        .help(language.text("本段加时 5 分钟，保留原计划", "Extend this block by 5 minutes without moving the plan"))
+        .disabled(focus.blockExtension(at: Date()) == nil)
+        .alert(language.text("仍要加时 5 分钟？", "Extend by 5 minutes?"), isPresented: $confirm) {
+            Button(language.text("仍要加时", "Extend anyway")) {
+                if approvedSession == focus.active { focus.extendBlock(at: Date(), busy: nil, approved: true) }
+            }
+            Button(language.text("取消", "Cancel"), role: .cancel) {}
+        } message: { Text(warning) }
+    }
+}
+
+struct BlockStatus: View {
+    let block: FocusStore.Block
+    let now: Date
+    let remaining: Int
+    @EnvironmentObject private var language: LanguageStore
+    @ObservedObject private var availability = CalendarAvailability.shared
+    @State private var spans = [DateInterval]()
+
+    var body: some View {
+        let busy = spans.first { $0.end > now }
+        let label = language.format("第 %d/%d 段", "Block %d/%d", block.number, block.count)
+        Text(label + hint(busy))
+            .lineLimit(1)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .foregroundStyle(remaining <= 0 || busy != nil ? DeckTheme.warning : DeckTheme.cyan)
+            .task(id: availability.revision) {
+                guard !availability.selected.isEmpty else { spans = []; return }
+                while !Task.isCancelled {
+                    let bounds = DateInterval(start: Date(), duration: 3600)
+                    spans = availability.intervals(in: bounds, fresh: true) ?? []
+                    do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                }
+            }
+    }
+
+    private func hint(_ busy: DateInterval?) -> String {
+        if let busy {
+            let minutes = Int(ceil(busy.start.timeIntervalSince(now) / 60))
+            return minutes <= 0 ? language.text(" · 正值忙时", " · Busy now") :
+                language.format(" · %d 分钟后忙时", " · Busy in %dm", minutes)
+        }
+        return remaining <= 0 ? language.text(" · 已到点", " · Time up") : ""
     }
 }
 
@@ -169,7 +243,8 @@ struct FocusFinishButton: View {
     private var finishPopover: some View {
         VStack(alignment: .leading, spacing: 13) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(language.text("结束本次专注", "Finish This Focus Session"))
+                Text(focus.activeBlock == nil ? language.text("结束本次专注", "Finish This Focus Session")
+                                               : language.text("本段专注", "Block focus"))
                     .font(.system(size: 16, weight: .semibold))
                 Text(focus.active?.taskTitle ?? "")
                     .font(.system(size: 12, weight: .medium))
@@ -193,14 +268,17 @@ struct FocusFinishButton: View {
 
             VStack(spacing: 7) {
                 finishOption(
-                    title: language.text("仅结束专注", "Finish Focus Only"),
-                    detail: language.text("任务仍保持未完成", "Keep the task open"),
+                    title: focus.activeBlock == nil ? language.text("仅结束专注", "Finish Focus Only")
+                                                     : language.text("结束本段", "Finish this block"),
+                    detail: focus.activeBlock == nil ? language.text("任务仍保持未完成", "Keep the task open")
+                                                      : language.text("记录实际用时，保留整项任务与计划", "Save actual time and keep the task and plan"),
                     symbol: "stop.circle",
                     color: DeckTheme.cyan,
                     action: .stop
                 )
                 finishOption(
-                    title: language.text("结束并完成任务", "Finish and Complete Task"),
+                    title: focus.activeBlock == nil ? language.text("结束并完成任务", "Finish and Complete Task")
+                                                     : language.text("完成整项任务", "Complete entire task"),
                     detail: language.text("勾选任务并保留专注记录", "Complete the task and keep the focus history"),
                     symbol: "checkmark.circle.fill",
                     color: DeckTheme.lime,
@@ -271,7 +349,7 @@ struct FocusFinishButton: View {
         guard let active = focus.active else { return }
         let currentTask = store.activeTasks.first { $0.id == active.taskID }
         let followingTask = nextTask
-        _ = focus.finish(note: note)
+        _ = focus.finish(note: note, switching: action == .next && followingTask != nil)
         guard focus.active == nil else { return }
 
         if action == .complete, let currentTask, !currentTask.isCompleted {

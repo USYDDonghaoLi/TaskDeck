@@ -958,7 +958,63 @@ export function matchingSlotGoal(deck, goal) {
   const active = deck.activeFocus;
   if (!active || !goal || goal.taskID !== active.taskID || goal.initiatedAt !== active.initiatedAt ||
       !Number.isInteger(goal.seconds) || goal.seconds <= 0 || goal.seconds > 3600 * 60) return undefined;
-  return {taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: goal.seconds};
+  const result = {taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: goal.seconds};
+  const block = goal.block;
+  if (block && Number.isInteger(block.number) && Number.isInteger(block.count)
+      && block.number > 0 && block.number <= block.count && block.count <= 3600
+      && Number.isInteger(block.minutes) && block.minutes > 0 && block.minutes <= 3600
+      && typeof block.startAt === 'string' && Number.isFinite(Date.parse(block.startAt))) {
+    const {number,count,startAt,minutes} = block;
+    result.block = {number,count,startAt,minutes};
+  }
+  return result;
+}
+
+// Persist only local block context. A portable archive still carries the active goal in seconds.
+function interruptions(workspace) {
+  return Array.isArray(workspace.interrupted) ? workspace.interrupted.slice(-24)
+    .filter(row => row && Number.isInteger(row.remaining) && row.remaining > 0 && row.remaining <= 3600 * 60) : [];
+}
+
+export function interruptedSeconds(workspace, taskID, part) {
+  return interruptions(workspace).findLast(row => row.taskID === taskID
+    && row.startAt === part.startAt && row.minutes === part.minutes)?.remaining;
+}
+
+export function rememberBlock(workspace, now = new Date()) {
+  const goal = matchingSlotGoal(workspace.deck, workspace.slotGoal);
+  if (!goal?.block) return;
+  const remaining = goal.seconds - elapsed(workspace.deck, now);
+  if (remaining <= 0) return;
+  const {startAt, minutes} = goal.block;
+  workspace.interrupted = [...interruptions(workspace), {taskID:goal.taskID, startAt, minutes, remaining}].slice(-24);
+}
+
+export function startBlockFocus(workspace, expected, index, now = new Date()) {
+  const {deck} = workspace;
+  check(!deck.activeFocus, 'Finish the current timer before starting a block.');
+  const task = findTask(deck, expected.id);
+  const parts = scheduleParts(task);
+  check(Number.isInteger(index) && parts[index] && JSON.stringify(expected) === JSON.stringify(task),
+    'This task changed. Reopen Planner.');
+  const {startAt, minutes} = parts[index];
+  const seconds = interruptedSeconds(workspace, task.id, parts[index]) ?? minutes * 60;
+  const {taskID, initiatedAt} = focusStart(deck, task.id, now);
+  workspace.slotGoal = {taskID, initiatedAt, seconds, block:{number:index+1, count:parts.length, startAt, minutes}};
+  workspace.interrupted = interruptions(workspace).filter(row => row.taskID !== taskID
+    || row.startAt !== startAt || row.minutes !== minutes);
+}
+
+export function blockExtension(workspace, intervals, now = new Date()) {
+  const goal = matchingSlotGoal(workspace.deck, workspace.slotGoal);
+  if (!goal?.block) return;
+  const spent = elapsed(workspace.deck, now);
+  const seconds = Math.max(spent, goal.seconds) + 300;
+  if (seconds > 3600 * 60) return;
+  const start = Math.floor(+now / 1000) * 1000;
+  const busy = intervals.some(row => Date.parse(row.startAt) < start + (seconds-spent) * 1000
+    && start < Date.parse(row.endAt));
+  return {seconds, busy};
 }
 
 export function startSlotFocus(deck, id, minutes, now = new Date()) {
@@ -1111,8 +1167,8 @@ export function focusedSeconds(deck, key = dayKey(), now = new Date()) {
 
 // The recovery point belongs to this browser, never to an exported TaskDeck archive.
 // Keep exactly one level, so restoring it swaps the two workspaces without nesting.
-function workspacePayload({deck, samples, slotGoal, daily, weekly}) {
-  return {deck: JSON.parse(serializeDeck(deck)), samples, slotGoal,
+function workspacePayload({deck, samples, slotGoal, daily, weekly, interrupted}) {
+  return {deck: JSON.parse(serializeDeck(deck)), samples, slotGoal, interrupted,
     daily: dailyPreferences(deck, daily), weekly: weeklyPreferences(deck, weekly)};
 }
 
@@ -1123,7 +1179,7 @@ export function encodeWorkspace(workspace) {
 function readPayload(data) {
   const deck = parseDeck(JSON.stringify(data.deck));
   const samples = Array.isArray(data.samples) ? data.samples.map(uuid) : [];
-  return {deck, samples, slotGoal: data.slotGoal, daily:dailyPreferences(deck,data.daily),
+  return {deck, samples, slotGoal: data.slotGoal, interrupted: interruptions(data), daily:dailyPreferences(deck,data.daily),
     weekly:weeklyPreferences(deck,data.weekly)};
 }
 
@@ -1151,7 +1207,7 @@ export function previewWorkspaceImport(current, source) {
   const slotGoal = archive.focusGoalSeconds == null ? undefined : {
     taskID: deck.activeFocus.taskID, initiatedAt: deck.activeFocus.initiatedAt, seconds: archive.focusGoalSeconds
   };
-  return {legacy, replacement: {deck, samples, slotGoal}};
+  return {legacy, replacement: {deck, samples, slotGoal, interrupted: []}};
 }
 
 export function previewWorkspaceRestore(current) {

@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.10.2 (Build 43) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 3.11.0 (Build 44) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 3.11.0 · Focus on individual time blocks and resume interrupted work
+
+Select a time block in Planner to focus on that segment. Add five minutes from the timer or focus bar, checking loaded calendar conflicts first. End the segment separately from completing the task. Return to the same block to resume after switching.
 
 ### 3.10.2 · Check full time spans and busy calendars before moving tasks
 

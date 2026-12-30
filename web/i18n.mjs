@@ -51,6 +51,7 @@ export function bindShell(root) {
 }
 
 const zh = {
+  "+5m": "+5分",
   "Focus bar": "专注悬浮栏",
   "Show focus bar": "展开专注悬浮栏",
   "Go to focus timer": "前往专注计时器",
@@ -312,6 +313,7 @@ const zh = {
   "New task": "新建任务",
   "Save changes": "保存修改",
   "Create task": "创建任务",
+  "Finish the current timer before starting a block.": "请先结束当前计时再专注新时段。",
   "Choose a valid local date and time.": "请选择有效的本地日期和时间。",
   "This time has passed. Saving it will not trigger a new reminder.": "此时间已过，保存后不会再次提醒。",
   "Moved to Trash": "已移至回收站",

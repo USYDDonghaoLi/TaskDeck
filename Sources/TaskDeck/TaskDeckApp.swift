@@ -919,6 +919,9 @@ private struct FocusHUDView: View {
                                 .foregroundStyle(DeckTheme.muted)
                                 .lineLimit(1)
                         }
+                        if let block = focus.activeBlock {
+                            BlockStatus(block: block, now: context.date, remaining: target - Int(elapsed))
+                        }
                         Text(active.taskTitle)
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(DeckTheme.text)
@@ -990,15 +993,19 @@ private struct FocusHUDView: View {
                     .accessibilityLabel(language.text("打开任务切换菜单", "Open task switcher"))
 
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(formatDuration(Int(elapsed)))
+                        Text(focus.activeBlock == nil
+                             ? formatDuration(Int(elapsed))
+                             : (Int(elapsed) > target ? "+" : "") + FocusConsoleView.formatDuration(abs(target - Int(elapsed))))
                             .font(.system(size: 17, weight: .black))
                             .foregroundStyle(DeckTheme.text)
                             .monospacedDigit()
-                        Text(FocusConsoleView.goalLabel(target, language: language))
-                            .font(.system(size: 6, weight: .bold))
+                        Text(focus.activeBlock == nil ? FocusConsoleView.goalLabel(target, language: language)
+                             : (Int(elapsed) > target ? language.text("超时", "Overtime") : language.text("剩余", "Remaining")))
+                            .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(DeckTheme.muted)
                     }
 
+                    if focus.activeBlock != nil { BlockExtensionButton() }
                     pinButton
                     FocusFinishButton(variant: .hud)
                 }

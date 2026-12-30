@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+切换任务时最多在本机保留 24 个中断段的任务标识、起点、时长与剩余秒数。备份仅带当前计时目标，不含中断列表。
+
 改期只使用已选择的日历或导入的忙碌时段。
 
 网页恢复点新增本地日周选择，合并时勾选的记录不会自动上传。
@@ -81,6 +83,8 @@ Mac 版和网页版都把首次估时与当前估时保存在任务中，并在�
 ## English
 
 ### Browser trial
+
+Switching can keep up to 24 interrupted block references, start times, durations and remaining seconds locally. Backups include the current timer goal but not this list.
 
 Rescheduling uses only the selected calendars or imported busy intervals.
 

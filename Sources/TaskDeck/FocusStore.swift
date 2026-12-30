@@ -12,13 +12,28 @@ final class FocusStore: ObservableObject {
     private var database: TaskDatabase?
     private var sharedChangeObserver: NSObjectProtocol?
 
-    // A recommendation sets a local goal for one run, never a task estimate or an archive field.
+    // Local run context is separate from estimates. Only seconds travel in portable backups.
+    struct Block: Codable, Equatable {
+        let part: ScheduledPart
+        let number: Int
+        let count: Int
+    }
+
+    private struct Interrupted: Codable {
+        static let key = "TaskDeck.interruptedBlocks.v1"
+        let workspace: String?
+        let taskID: UUID
+        let part: ScheduledPart
+        let remaining: Int
+    }
+
     private struct SlotGoal: Codable {
         static let key = "TaskDeck.slotGoal.v1"
         let workspace: String?
         let taskID: UUID
         let initiatedAt: Date
-        let seconds: Int
+        var seconds: Int
+        var block: Block? = nil
 
         func matches(_ active: ActiveFocus?, in workspace: String?) -> Bool {
             guard let active, self.workspace == workspace, taskID == active.taskID,
@@ -35,6 +50,74 @@ final class FocusStore: ObservableObject {
         return slotGoal.seconds
     }
 
+    var activeBlock: Block? {
+        guard portableGoalSeconds != nil else { return nil }
+        return slotGoal?.block
+    }
+
+    private var interrupted: [Interrupted] = []
+
+    private func storeInterrupted(_ entries: [Interrupted]) {
+        interrupted = Array(entries.suffix(24))
+        if let data = try? JSONEncoder().encode(interrupted) {
+            goalDefaults?.set(data, forKey: Interrupted.key)
+        }
+    }
+
+    private func interruptedBlock(at now: Date) -> Interrupted? {
+        guard let active, let block = activeBlock else { return nil }
+        let seconds = Double(goalSeconds(for: active)) - elapsed(at: now)
+        guard seconds > 0 else { return nil }
+        return Interrupted(workspace: workspace, taskID: active.taskID, part: block.part, remaining: Int(ceil(seconds)))
+    }
+
+    func remainingBlockSeconds(_ task: TaskItem, part: ScheduledPart) -> Int? {
+        interrupted.last { $0.workspace == workspace && $0.taskID == task.id && $0.part == part }?.remaining
+    }
+
+    private func setGoal(_ goal: SlotGoal) {
+        slotGoal = goal
+        if let data = try? JSONEncoder().encode(goal) { goalDefaults?.set(data, forKey: SlotGoal.key) }
+    }
+
+    @discardableResult
+    func startBlock(_ task: TaskItem, part: ScheduledPart, now: Date = Date()) -> Bool {
+        let parts = task.scheduleParts
+        guard active == nil, !task.isDeleted, !task.isCompleted, task.hasValidSchedule,
+              let index = parts.firstIndex(of: part) else { return false }
+        let seconds = remainingBlockSeconds(task, part: part) ?? part.minutes * 60
+        let started = ActiveFocus(taskID: task.id, taskTitle: task.title, direction: task.normalizedDirection,
+                                  initiatedAt: now, estimatedMinutes: task.estimatedMinutes, runningSince: now,
+                                  accumulatedSeconds: 0)
+        guard persistActive(started, matching: nil, reason: "focus-block", expectedTask: task),
+              let active, active.taskID == task.id else { return false }
+        setGoal(SlotGoal(workspace: workspace, taskID: task.id, initiatedAt: active.initiatedAt, seconds: seconds,
+                         block: Block(part: part, number: index + 1, count: parts.count)))
+        storeInterrupted(interrupted.filter { $0.taskID != task.id || $0.part != part })
+        return true
+    }
+
+    // An overrun gets five real minutes from now. Paused sessions stay paused.
+    func blockExtension(at now: Date) -> (target: Int, span: DateInterval)? {
+        guard activeBlock != nil, let active else { return nil }
+        let spent = elapsed(at: now)
+        let ceiling = TaskItem.maximumEstimatedMinutes * 60
+        guard spent.isFinite, spent >= 0, spent <= Double(ceiling - 300) else { return nil }
+        let target = max(Int(spent), goalSeconds(for: active)) + 300
+        guard target <= ceiling else { return nil }
+        return (target, DateInterval(start: now, duration: Double(target - Int(spent))))
+    }
+
+    @discardableResult
+    func extendBlock(at now: Date, busy: [DateInterval]?, approved: Bool = false) -> Bool {
+        guard var goal = slotGoal, let extra = blockExtension(at: now) else { return false }
+        let conflict = busy?.contains { $0.start < extra.span.end && extra.span.start < $0.end } ?? true
+        guard approved || !conflict else { return false }
+        goal.seconds = extra.target
+        setGoal(goal)
+        return true
+    }
+
     func restoreImportedGoal(_ seconds: Int?, matching imported: ActiveFocus?) {
         guard imported == active else { return }
         slotGoal = nil
@@ -42,8 +125,7 @@ final class FocusStore: ObservableObject {
         guard let seconds, let active else { return }
         let goal = SlotGoal(workspace: workspace, taskID: active.taskID, initiatedAt: active.initiatedAt, seconds: seconds)
         guard goal.matches(active, in: workspace) else { return }
-        slotGoal = goal
-        if let data = try? JSONEncoder().encode(goal) { goalDefaults?.set(data, forKey: SlotGoal.key) }
+        setGoal(goal)
     }
 
     func goalSeconds(for active: ActiveFocus) -> Int {
@@ -52,8 +134,16 @@ final class FocusStore: ObservableObject {
     }
 
     private func restoreGoal(in workspace: String?) {
+        if self.workspace != workspace { interrupted = [] }
         self.workspace = workspace
         if let goalDefaults {
+            let saved = goalDefaults.data(forKey: Interrupted.key).flatMap {
+                try? JSONDecoder().decode([Interrupted].self, from: $0)
+            } ?? []
+            interrupted = saved.filter {
+                $0.workspace == workspace && (1...TaskItem.maximumEstimatedMinutes * 60).contains($0.remaining)
+            }
+
             slotGoal = goalDefaults.data(forKey: SlotGoal.key).flatMap { try? JSONDecoder().decode(SlotGoal.self, from: $0) }
         }
         if let slotGoal, !slotGoal.matches(active, in: workspace) {
@@ -181,8 +271,7 @@ final class FocusStore: ObservableObject {
               switchTo(task, now: now), let active, active.taskID == task.id else { return false }
         let goal = SlotGoal(workspace: workspace, taskID: task.id, initiatedAt: active.initiatedAt,
                             seconds: suggestion.remainingSeconds)
-        slotGoal = goal
-        if let data = try? JSONEncoder().encode(goal) { goalDefaults?.set(data, forKey: SlotGoal.key) }
+        setGoal(goal)
         return true
     }
 
@@ -218,8 +307,9 @@ final class FocusStore: ObservableObject {
     }
 
     @discardableResult
-    func finish(note: String = "", now: Date = Date()) -> FocusSession? {
+    func finish(note: String = "", now: Date = Date(), switching: Bool = false) -> FocusSession? {
         guard let active else { return nil }
+        let interruption = switching ? interruptedBlock(at: now) : nil
         var finalSessions = sessionsNeededToFinish(active, now: now)
         let cleanedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanedNote.isEmpty, let lastIndex = finalSessions.indices.last {
@@ -235,6 +325,7 @@ final class FocusStore: ObservableObject {
             try load(from: database)
             persistenceError = nil
             if changed {
+                if let interruption { storeInterrupted(interrupted + [interruption]) }
                 TaskDeckShared.notifyDataChanged()
                 return finalSessions.last
             }
@@ -376,11 +467,12 @@ final class FocusStore: ObservableObject {
     private func persistActive(
         _ updated: ActiveFocus,
         matching expected: ActiveFocus?,
-        reason: String
+        reason: String,
+        expectedTask: TaskItem? = nil
     ) -> Bool {
         guard let database else { return false }
         do {
-            let changed = try database.saveActiveFocus(updated, matching: expected, reason: reason)
+            let changed = try database.saveActiveFocus(updated, matching: expected, reason: reason, expectedTask: expectedTask)
             try load(from: database)
             persistenceError = nil
             if changed { TaskDeckShared.notifyDataChanged() }
@@ -413,6 +505,7 @@ final class FocusStore: ObservableObject {
 
     private func switchFocus(from current: ActiveFocus, to task: TaskItem, now: Date) -> Bool {
         guard let database else { return false }
+        let interruption = interruptedBlock(at: now)
         let newActive = ActiveFocus(
             taskID: task.id,
             taskTitle: task.title,
@@ -429,6 +522,7 @@ final class FocusStore: ObservableObject {
                 to: newActive
             )
             try load(from: database)
+            if changed, let interruption { storeInterrupted(interrupted + [interruption]) }
             persistenceError = nil
             if changed { TaskDeckShared.notifyDataChanged() }
             return changed

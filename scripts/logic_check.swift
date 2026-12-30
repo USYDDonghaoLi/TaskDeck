@@ -39,6 +39,7 @@ struct LogicCheck {
         try checkSubtasksSearchAndFilters()
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
+        try checkScheduledBlockFocus()
         checkFocusBarPin()
         try checkFocusLifecycle()
         try checkFocusRecordEditing()
@@ -2114,6 +2115,58 @@ struct LogicCheck {
         bar.apply(mode: .hidden)
         bar.revealTemporarily()
         precondition(!bar.isExpanded)
+    }
+
+    @MainActor
+    private static func checkScheduledBlockFocus() throws {
+        let root = temporaryRoot("TaskDeckBlockGoal")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let suite = "TaskDeckBlockCheck-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing preferences") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let base = Date(timeIntervalSince1970: 1_788_200_000)
+        func at(_ seconds: Int) -> Date { base.addingTimeInterval(Double(seconds)) }
+        let first = ScheduledPart(startAt: base, minutes: 30)
+        let last = ScheduledPart(startAt: at(86400), minutes: 90)
+        let draft = TaskItem(direction: "Work", title: "Draft", estimatedMinutes: 120, dueAt: base,
+                             createdAt: at(-90), plannedBlocks: [first,last], scheduleLocked: true)
+        let note = TaskItem(direction: "", title: "Interruption", estimatedMinutes: 10)
+        let db = try TaskDatabase(url: url)
+        try db.replaceTasks([draft, note], reason: "block-test")
+        func open() -> FocusStore { FocusStore(databaseURL: url, goalDefaults: defaults) }
+        let focus = open()
+        var stale = draft
+        stale.title = "Changed"
+        precondition(!focus.startBlock(stale, part: first, now: base))
+        precondition(!focus.startBlock(draft, part: ScheduledPart(startAt: base, minutes: 15), now: base))
+        precondition(focus.startBlock(draft, part: first, now: base))
+        precondition(focus.portableGoalSeconds == 1800 && focus.activeBlock?.number == 1)
+        precondition(!focus.startBlock(draft, part: last, now: at(1)))
+        focus.pause(now: at(120))
+        let restored = open()
+        precondition(restored.activeBlock?.count == 2 && restored.active?.isPaused == true)
+        precondition(!restored.extendBlock(at: at(180), busy: nil))
+        precondition(!restored.extendBlock(at: at(180), busy: [DateInterval(start: at(2000), end: at(3000))]))
+        precondition(restored.extendBlock(at: at(180), busy: [DateInterval(start: at(2160), end: at(3000))]))
+        precondition(restored.portableGoalSeconds == 2100 && restored.elapsed(at: at(180)) == 120)
+        restored.resume(now: at(180))
+        precondition(restored.switchTo(note, now: at(360)))
+        precondition(restored.portableGoalSeconds == nil && restored.activeBlock == nil)
+        _ = restored.finish(now: at(390))
+        let next = open()
+        precondition(next.remainingBlockSeconds(draft, part: first) == 1800)
+        precondition(next.startBlock(draft, part: first, now: at(400)))
+        precondition(next.portableGoalSeconds == 1800)
+        precondition(next.extendBlock(at: at(2300), busy: [], approved: false))
+        precondition(next.portableGoalSeconds == 2200)
+        _ = next.finish(now: at(2400))
+        precondition(next.seconds(for: draft.id) == 2300)
+        let tasks = try db.loadTasks()
+        precondition(tasks.contains(draft))
+        precondition(next.startBlock(draft, part: last, now: at(86400)))
+        precondition(next.portableGoalSeconds == 5400 && next.activeBlock?.number == 2)
+        _ = next.finish(now: at(86460))
     }
 
     @MainActor

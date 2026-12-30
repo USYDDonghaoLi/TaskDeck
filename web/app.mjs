@@ -3,6 +3,7 @@ import {newDeck, repeatMask, repeatPreview, keepSample, serializeDeck, dayKey, t
   decodeWorkspace, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
+  startBlockFocus, interruptedSeconds, rememberBlock, blockExtension,
   startSlotFocus, matchingSlotGoal, focusTimerTarget, createFocusDock, focusDockKey,
   weeklyPreferences, toggleWeeklyGoal, weeklyReview,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
@@ -29,6 +30,7 @@ const minutes = n => n >= 60
   ? Math.floor(n / 60) + tr('h', '时') + (n % 60 ? ' ' + n % 60 + tr('m', '分') : '')
   : n + tr('m', '分');
 const duration = sec => sec && sec < 60 ? sec + tr('s', '秒') : minutes(Math.floor(sec / 60));
+const exact = sec => sec >= 60 && sec % 60 ? `${duration(sec)} ${sec % 60}${tr('s', '秒')}` : duration(sec);
 function dateAt(offset, hours = 9, min = 0) {
   const date = new Date();
   date.setDate(date.getDate() + offset);
@@ -542,6 +544,7 @@ function renderFocus() {
   const choices=openTasks();
   selected=active?.taskID || choices.find(t=>t.id===selected)?.id || tasksFor(state.deck,'today').find(t=>!t.completedAt)?.id || choices[0]?.id || '';
   const task=taskByID(selected);
+  const block = matchingSlotGoal(state.deck,state.slotGoal)?.block;
   const marks = Array.from({length:60},(_,i)=>`<path transform="rotate(${i*6} 100 100)" d="M100 12v${i%5===0?8:4}"/>`).join('');
   $('#focus').classList.toggle('active', !!active);
   $('#focus').innerHTML=`<div class="sectionTitle"><h2>${icon('timer')} ${ui('Focus timer')}</h2>${button('timer','settings',ui('Timer settings'))}</div>
@@ -558,10 +561,12 @@ function renderFocus() {
     <div class="actions">${!task?`<p>${ui('Add a task to start a focus session.')}</p>`:
     `<button class="secondary focusAction" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?ui('Start focus'):active.runningSince?ui('Pause'):ui('Resume')}</button>
     ${active?button('stop','stop',ui('Finish focus'),'secondary'):''}`}</div>
+    ${block ? `<div class="blockTools"><span id="blockStatus"></span><button type="button" data-action="extendBlock" class="small">${ui('+5m')}</button></div>` : ''}
     ${active&&task.subtasks.length?`<div class="liveSteps">${task.subtasks.map((s,i)=>`<label><input type="checkbox" data-step="${i}" ${s.completedAt?'checked':''}>${esc(s.title)}</label>`).join('')}</div>`:''}`;
   focusDock.session(active ? active.taskID + ':' + active.initiatedAt : '');
   tick();
 }
+let calendarIntervals = [], busyNotice = '';
 let goal = 25, clockMode = 'countdown', announced = '';
 function syncRowClock() {
   const timer = $('#rowClock');
@@ -581,10 +586,34 @@ function tick() {
   $('#clockLabel').textContent = !active?(countdown?ui('Focus'):ui('Stopwatch')):!active.runningSince?ui('Paused'):over?ui('Overtime'):ui('Focusing');
   syncRowClock();
   $('#arc').style.strokeDashoffset=String(100*Math.min(1,sec/limit));
-  $('#jump strong').textContent = display;
-  $('#jump').setAttribute('aria-label', ui('Go to focus timer') + ' · ' + $('#clockLabel').textContent + ' ' + display);
+  const block = matchingSlotGoal(state.deck, state.slotGoal)?.block;
+  const marker = block ? `${block.number}/${block.count} · ` : '';
+  $('#dockExtend').hidden = !block;
+  let hint = '';
+  if (block) {
+    const now = Date.now();
+    const upcoming = calendarIntervals.find(row => Date.parse(row.endAt) > now);
+    if (upcoming) {
+      const until = Math.ceil((Date.parse(upcoming.startAt) - now) / 60000);
+      if (until <= 60) hint = until <= 0 ? tr('Busy now','正值忙时')
+        : tr('Busy in '+until+'m', until+' 分钟后忙时');
+      const key = active.initiatedAt + '/' + upcoming.startAt;
+      if (hint && until <= 5 && busyNotice !== key && active.runningSince) {
+        busyNotice = key;
+        toast(hint);
+      }
+    }
+    if (!$('#focusDockPanel').hidden) $('.jumpTask').textContent = hint || active.taskTitle;
+    $('#blockStatus').textContent = marker + (hint || tr('Block target ','本段目标 ') + duration(limit));
+    for (const button of document.querySelectorAll('[data-action="extendBlock"]')) {
+      button.disabled = Math.max(sec,limit) > 3600*60-300;
+      button.title = tr('Extend this block by 5 minutes without moving the plan','本段加时 5 分钟，保留原计划');
+    }
+  }
+  $('#jump strong').textContent = marker + display;
+  $('#jump').setAttribute('aria-label', ui('Go to focus timer') + ' · ' + marker + $('#clockLabel').textContent + ' ' + display + ' ' + hint);
   $('#focusDock').classList.toggle('overtime', !!active?.runningSince && over);
-  const run = active ? active.taskID + ':' + active.initiatedAt : '';
+  const run = active ? active.taskID + ':' + active.initiatedAt + ':' + limit : '';
   if (!active) announced = '';
   if (active && countdown && sec>=limit && announced!==run) {
     announced = run;
@@ -639,25 +668,53 @@ async function play(id, slot) {
   if (success && slot) clearSlots();
 }
 
+async function extendBlockTimer() {
+  const preview = blockExtension(state, calendarIntervals);
+  if (!preview) return;
+  const initial = state.slotGoal;
+  const apply = approved => change((deck, copy) => {
+    const extra = blockExtension(copy, calendarIntervals);
+    if (!extra || JSON.stringify(copy.slotGoal) !== JSON.stringify(initial) || (extra.busy && !approved)) {
+      throw new Error('This task changed. Reopen Planner.');
+    }
+    copy.slotGoal.seconds = extra.seconds;
+  });
+  if (!preview.busy) return apply(false);
+  dialog(tr('Extend by 5 minutes?', '仍要加时 5 分钟？'),
+    `<p>${tr('The longer session overlaps calendar busy time. Your schedule stays unchanged.',
+      '加时后的专注时段与日历忙时重叠，原计划保持不变。')}</p>`,
+    tr('Extend anyway','仍要加时'), () => apply(true));
+}
+
 function finish(next='', slot=null) {
   const active=state.deck.activeFocus;
   if(!active) return;
   const others=openTasks().filter(t=>t.id!==active.taskID);
-  dialog(ui('Finish focus'),`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
+  const block = matchingSlotGoal(state.deck, state.slotGoal)?.block;
+  const form = dialog(block ? tr('Block focus','本段专注') : ui('Finish focus'),`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
     <label>${ui('Outcome')}<textarea name="note" placeholder="${ui('What did you get done?')}" rows="3"></textarea></label>
-    <label class="inline"><input type="checkbox" name="complete">${ui('Complete this task')}</label>
+    <label class="inline"><input type="checkbox" name="complete">${block ? tr('Complete entire task','完成整项任务') : ui('Complete this task')}</label>
     <label>${ui('Up next')}<select name="next">${option('',ui('Stop focusing'),next)}${taskOptions(others,next)}</select></label>`,ui('Finish'),async data=>{
     const success = await change((deck,copy)=>{
       const now=new Date();
+      const chosen = data.get('next');
+      if (chosen && !data.has('complete')) rememberBlock(copy, now);
       focusStop(deck,now,data.get('note'));
       if(data.has('complete')) complete(deck,copy,active.taskID);
-      const chosen = data.get('next');
       if (slot && chosen === next) copy.slotGoal = startSlotFocus(deck, chosen, slot, now);
       else if (chosen) focusStart(deck, chosen, now);
     });
     if (success && slot && data.get('next')) clearSlots();
     return success;
   });
+  if (block) {
+    const box = form.elements.complete;
+    box.onchange = () => {
+      form.querySelector('[type="submit"]').textContent = box.checked
+        ? tr('Complete entire task','完成整项任务') : tr('Finish this block','结束本段');
+    };
+    box.onchange();
+  }
 }
 function timerSettings() {
   const form=dialog(ui('Timer settings'),`<label>${ui('Timer mode')}<select name="mode">
@@ -938,6 +995,7 @@ document.addEventListener('click',async e=>{
     case 'play': play(id, el.classList.contains('slotMatch') ? slotMinutes : null);break;
     case 'pause': change(deck=>focusPause(deck));break;
     case 'stop': finish();break;
+    case 'extendBlock': extendBlockTimer();break;
     case 'jump':
       $('#focus .focusAction')?.focus({preventScroll:true});
       $('#focus').scrollIntoView({block:'center'});
@@ -1387,7 +1445,6 @@ function budgetEditor() {
 function reviewLine({originalMinutes, actualSeconds, deltaSeconds, deltaPercent}) {
   const original = ui('Original {0}', minutes(originalMinutes));
   if (actualSeconds === null) return `${original} · ${ui('Untracked')}`;
-  const exact = sec => sec >= 60 && sec % 60 ? `${duration(sec)} ${sec % 60}${tr('s', '秒')}` : duration(sec);
   const sign = n => n > 0 ? '+' : n < 0 ? '−' : '';
   const delta = sign(deltaSeconds) + exact(Math.abs(deltaSeconds));
   const percent = sign(deltaPercent) + Math.abs(deltaPercent) + '%';
@@ -1440,7 +1497,7 @@ function plannerBlock(block, bounds) {
     continuation && ui('Continues from an earlier day')].filter(Boolean).join(' · ');
   const style = `top:${plannerY(Date.parse(start) - bounds.start)}px;height:${Math.max(height, 2)}px;left:${left}%;width:${100 / columnCount}%;--tone:${color(task.direction)}`;
   return `<button type="button" class="plannerBlock${height < 38 ? ' compact' : ''}${height < 16 ? ' tiny' : ''}${hasConflicts ? ' clash' : ''}"
-    data-plan-task="${task.id}" ${fixed ? 'data-continued' : ''} style="${style}" title="${esc(title)}" aria-label="${esc(title)}">
+    data-plan-task="${task.id}" data-plan-stamp="${start}" ${fixed ? 'data-continued' : ''} style="${style}" title="${esc(title)}" aria-label="${esc(title)}">
     <span class="plannerInfo">
       <strong>${hasConflicts ? '! ' : ''}${continuation ? '↳ ' : ''}${esc(task.title)}</strong>
       <span>${continuation ? ui('Continued') : plannerTime(start)} · ${minutes(blockLength)}</span>
@@ -1536,7 +1593,6 @@ function renderPlannerRail(rail, entries, inbox, context) {
 }
 
 // Busy times are scoped to this page, never to the portable deck or preferences.
-let calendarIntervals = [];
 
 function calendarPanel(context) {
   const days = plannerDays(context.day,context.week);
@@ -1629,11 +1685,11 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
   $('#availability').onclick = () => calendarPanel(context);
   const previous = $('#previousDate'), next = $('#nextDate');
   let showGroup;
-  const open = taskID => {
+  const open = (taskID, stamp) => {
     const task = taskByID(taskID);
     if (!task || task.completedAt || task.deletedAt) return;
     context.scroll = [timeline.scrollLeft, timeline.scrollTop, rail.scrollTop];
-    placementEditor(context, structuredClone(task));
+    placementEditor(context, structuredClone(task), null, stamp);
   };
   function paint() {
     const days = plannerDays(context.day, context.week);
@@ -1713,7 +1769,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
   form.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
-    if (button.dataset.planTask) open(button.dataset.planTask);
+    if (button.dataset.planTask) open(button.dataset.planTask,button.dataset.planStamp);
     else if (button.dataset.showGroup) showGroup(button.dataset.showGroup);
     else if (button.dataset.mode) visit(context.day, button.dataset.mode === 'week');
     else if (button.dataset.plannerDay) visit(button.dataset.plannerDay, false);
@@ -1841,12 +1897,48 @@ function enablePlanDrag(timeline, status, preview) {
   }, true);
 }
 
-function placementEditor(context, task, dropped) {
+function blockControls(task, stamp) {
+  const parts = scheduleParts(task);
+  if (!parts.length) return '';
+  const labels = parts.map((part,index) => {
+    const seconds = interruptedSeconds(state, task.id, part);
+    const selected = Date.parse(part.startAt) <= Date.parse(stamp)
+      && Date.parse(stamp) < Date.parse(part.startAt) + part.minutes * 60000;
+    const action = seconds ? tr('Resume block','继续这一段') : tr('Focus this block','专注这一段');
+    const range = planRange({...task,plannedBlocks:[],estimatedMinutes:part.minutes},part.startAt);
+    return `<div class="blockChoice">${parts.length > 1 ? '<span>'+esc(range)+'</span>' : ''}
+      <button type="button" data-block-index="${index}" class="${selected?'primary':'secondary'}" ${state.deck.activeFocus?'disabled':''}>
+        ${icon('play')}${action} · ${index+1}/${parts.length} · ${seconds ? exact(seconds) : minutes(part.minutes)}
+      </button></div>`;
+  });
+  if (state.deck.activeFocus) labels.unshift('<p>'+ui('Finish the current timer before starting a block.')+'</p>');
+  return labels.join('');
+}
+
+function wireBlockControls(form, task) {
+  for (const button of form.querySelectorAll('[data-block-index]')) {
+    button.onclick = async () => {
+      if (form.inert) return;
+      form.inert = true;
+      try {
+        const started = await change((deck,copy) => startBlockFocus(copy, task, Number(button.dataset.blockIndex)));
+        if (started && form.isConnected) {
+          modal.close();
+          focusDock.reveal();
+        }
+      } finally { form.inert = false; }
+    };
+  }
+}
+
+function placementEditor(context, task, dropped, stamp) {
   if (task.scheduleLocked || task.plannedBlocks?.length) {
     const form = dialog(tr('Scheduled blocks','计划时段'), `<strong>${esc(task.title)}</strong>
-      ${scheduleParts(task).map(p => `<p>${esc(planRange({...task,plannedBlocks:[],estimatedMinutes:p.minutes},p.startAt))}</p>`).join('')}
+      ${scheduleParts(task).length === 1 ? '<p>'+esc(planRange(task))+'</p>' : ''}
+      ${blockControls(task, stamp)}
       <p>${ui('Use Smart schedule to unlock or reschedule blocks.')}</p>
       <button type="button" class="primary" data-open-smart>${tr('Smart schedule','智能排期')}</button>`);
+    wireBlockControls(form,task);
     form.querySelector('[data-open-smart]').onclick = () => openSmartPlan(task.scheduleLocked ? [] : [task.id]);
     return;
   }
@@ -1858,6 +1950,7 @@ function placementEditor(context, task, dropped) {
     <div class="recordSummary"><div><strong>${esc(task.title)}</strong><b>${minutes(task.estimatedMinutes)}</b></div>
       <p>${esc(task.direction || ui('Uncategorized'))} · ${esc(planRange(task))}</p>
     </div>
+    ${dropped ? '' : blockControls(task,stamp)}
     <div id="placementFields" class="pair">
       <label>${ui('Plan date')}<input type="date" name="planDay" required value="${day}" min="1583-01-01" max="9999-12-31" autofocus></label>
       <label>${ui('Start time')}<input type="time" name="planTime" step="1" required value="${clock}"></label>
@@ -1879,6 +1972,7 @@ function placementEditor(context, task, dropped) {
   const cancel = form.querySelector('footer [data-action="close"]');
   delete cancel.dataset.action;
   cancel.onclick = () => planner(context);
+  wireBlockControls(form,task);
   const preview = $('#placementPreview'), save = form.querySelector('[type="submit"]');
   const {planDay, planTime} = form.elements;
   function selectedStart() {

@@ -303,7 +303,7 @@ struct PlannerView: View {
                 PlannerTimeline(
                     range: range, anchor: anchor, calendar: calendar, busy: busy ?? [], selection: draft?.task,
                     preview: preview, showDay: { anchor = $0; week = false },
-                    select: { select($0) }, propose: propose
+                    select: { select($0) }, propose: propose, startFocus: startFocus
                 )
                 Rectangle().fill(DeckTheme.border).frame(width: 1)
                 VStack(alignment: .leading, spacing: 12) {
@@ -514,6 +514,45 @@ struct PlannerView: View {
         .help(task.title)
     }
 
+    private func startFocus(_ task: TaskItem, part: ScheduledPart) {
+        guard focus.startBlock(task, part: part) else {
+            failed = true
+            feedback = language.text("请先结束计时并确认当前计划未变。", "Finish the current timer and check that the plan is unchanged.")
+            return
+        }
+        dismiss()
+    }
+
+    @ViewBuilder
+    private func blockActions(_ task: TaskItem, stale: Bool) -> some View {
+        if task.dueAt != nil {
+            if focus.active != nil {
+                Text(language.text("请先结束当前计时再专注新时段。", "Finish the current timer before starting a block."))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
+            } else {
+                let parts = task.scheduleParts
+                ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                    let remaining = focus.remainingBlockSeconds(task, part: part)
+                    Button {
+                        startFocus(task, part: part)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label((remaining == nil ? language.text("专注这一段", "Focus this block")
+                                                   : language.text("继续这一段", "Resume block"))
+                                   + "  \(index + 1)/\(parts.count)", systemImage: "play.fill")
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(DeckTheme.cyan)
+                            Text(PlannerText.stamp(part.startAt, calendar: calendar) + " · "
+                                 + (remaining.map(FocusConsoleView.formatDuration) ?? "\(part.minutes)m"))
+                                .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                        .background(DeckTheme.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    }.buttonStyle(.plain).disabled(stale)
+                }
+            }
+        }
+    }
+
     private func editor(_ binding: Binding<PlannerDraft>, tasks: [TaskItem]) -> some View {
         let task = binding.wrappedValue.task
         let start = binding.wrappedValue.resolved(in: calendar)
@@ -531,6 +570,7 @@ struct PlannerView: View {
                     Text(PlannerText.span(task, calendar: calendar, language: language.current))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(DeckTheme.muted)
+                    blockActions(task, stale: stale)
                     Divider()
                     Text(language.text("拟定开始时间", "Proposed start")).font(.callout.bold())
                     HStack(spacing: 8) {
@@ -1458,6 +1498,7 @@ private struct PlannerTimeline: View {
     let showDay: (Date) -> Void
     let select: (TaskItem) -> Void
     let propose: (TaskItem, Date?) -> Void
+    let startFocus: (TaskItem, ScheduledPart) -> Void
 
     @GestureState private var drag: PlannerPreview?
     private let axis: CGFloat = 48
@@ -1696,6 +1737,13 @@ private struct PlannerTimeline: View {
                 blockView(block, width: blockWidth, height: length, continued: continued)
                     .contentShape(Rectangle())
                     .onTapGesture { select(block.task) }
+                    .contextMenu {
+                        if let part = block.task.scheduleParts.first(where: { $0.startAt <= block.start && block.start < $0.end }) {
+                            Button { startFocus(block.task, part) } label: {
+                                Label(language.text("专注这一段", "Focus this block"), systemImage: "play.fill")
+                            }
+                        }
+                    }
                     .gesture(continued || block.task.scheduleLocked || !block.task.plannedBlocks.isEmpty
                              ? nil : blockDrag(block, from: day, width: width))
                     .accessibilityAddTraits(.isButton)

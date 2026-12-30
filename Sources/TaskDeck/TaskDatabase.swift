@@ -382,11 +382,15 @@ final class TaskDatabase {
     func saveActiveFocus(
         _ active: ActiveFocus,
         matching expected: ActiveFocus?,
-        reason: String
+        reason: String,
+        expectedTask: TaskItem? = nil
     ) throws -> Bool {
         try modify(reason: reason) { database in
             let persisted = try readActiveFocus(database)
             guard focusIdentityMatches(persisted, expected) else { return false }
+            if let expectedTask {
+                guard active.taskID == expectedTask.id, try readTasks(database).contains(expectedTask) else { return false }
+            }
             try writeActiveFocus(active, in: database)
             return true
         }
