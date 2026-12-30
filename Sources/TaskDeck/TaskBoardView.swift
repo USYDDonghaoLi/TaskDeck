@@ -385,6 +385,7 @@ private struct TodayPulse: View {
                       systemImage: overloaded ? "exclamationmark.triangle.fill" : "clock")
                     .foregroundStyle(overloaded ? DeckTheme.warning : DeckTheme.muted)
                 Spacer(minLength: 3)
+                SmartScheduleButton()
                 if overloaded && plan.completedCount < plan.tasks.count {
                     Menu {
                         ForEach(plan.pending) { task in

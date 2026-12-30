@@ -215,6 +215,51 @@ final class TaskDatabase {
         }
     }
 
+    struct ScheduleState: Equatable {
+        let tasks: [TaskItem]
+        let active: ActiveFocus?
+        let workspace: String?
+    }
+
+    private func readScheduleState(_ database: OpaquePointer) throws -> ScheduleState {
+        try ScheduleState(tasks: readTasks(database), active: readActiveFocus(database),
+                          workspace: readFocusWorkspace(database))
+    }
+
+    func loadScheduleState() throws -> ScheduleState {
+        try withConnection(readOnly: true) { database in
+            try execute(database, sql: "BEGIN DEFERRED TRANSACTION")
+            defer { try? execute(database, sql: "ROLLBACK") }
+            return try readScheduleState(database)
+        }
+    }
+
+    // Validate the preview or undo under the same lock that updates the dates.
+    // Neither a failed validation nor a partial batch can change the plan.
+    func updateSchedule(reason: String, changes: (ScheduleState) throws -> [TaskItem]) throws -> [TaskItem] {
+        try modify(reason: nil) { database in
+            let snapshot = try readScheduleState(database)
+            let moved = try changes(snapshot)
+            guard !moved.isEmpty else { return snapshot.tasks }
+            let backup = try backupUnderWriteLock(reason: reason)
+            try validateDatabase(at: backup)
+            let statement = try prepare(database, sql: """
+                UPDATE tasks SET due_at = ? WHERE id = ? AND completed_at IS NULL AND deleted_at IS NULL
+                """)
+            defer { sqlite3_finalize(statement) }
+            for task in moved {
+                sqlite3_reset(statement)
+                bind(task.dueAt, to: statement, at: 1)
+                try bind(task.id.uuidString, to: statement, at: 2, database: database)
+                try stepDone(database, statement: statement)
+                guard sqlite3_changes(database) == 1 else {
+                    throw TaskDatabaseError(operation: "Update schedule", message: "Task changed during scheduling")
+                }
+            }
+            return try readTasks(database)
+        }
+    }
+
     /// Finish the matching timer under the task write lock. A concurrent
     /// pause, switch or finish must never be overwritten by a stale widget.
     private func finishActiveFocus(_ active: ActiveFocus, at now: Date, in database: OpaquePointer) throws {
@@ -287,10 +332,7 @@ final class TaskDatabase {
             // Rejected submissions must not displace useful backups. Under
             // BEGIN IMMEDIATE a separate reader can copy the committed state
             // while another writer cannot slip in between validation and save.
-            try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-            _ = try withConnection(readOnly: true) { source in
-                try copyBackup(from: source, reason: "focus-record")
-            }
+            _ = try backupUnderWriteLock(reason: "focus-record")
             try writeRecord(change, in: database)
             let saved = try readFocusSessions(database)
             let id = change.after?.id ?? change.before?.id
@@ -437,10 +479,7 @@ final class TaskDatabase {
             // state through a second, read-only connection before replacing any rows.
             let reason = preview.isLegacy ? "legacy-json-import" : "json-import"
             do {
-                try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-                let backup = try withConnection(readOnly: true) { source in
-                    try copyBackup(from: source, reason: reason)
-                }
+                let backup = try backupUnderWriteLock(reason: reason)
                 try validateDatabase(at: backup)
             } catch {
                 throw TaskDeckImportError.backupFailed(error.localizedDescription)
@@ -1087,6 +1126,13 @@ final class TaskDatabase {
                     - expected.initiatedAt.timeIntervalSince1970) < 0.000_001
         default:
             return false
+        }
+    }
+
+    private func backupUnderWriteLock(reason: String) throws -> URL {
+        try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+        return try withConnection(readOnly: true) { source in
+            try copyBackup(from: source, reason: reason)
         }
     }
 

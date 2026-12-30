@@ -56,6 +56,11 @@ struct WebArchiveCheck {
         let day: String
         let week: [String]
         let tasks: [TaskItem]
+        struct ExpectedPlan: Decodable {
+            let id: UUID
+            let instant: Date?
+        }
+        let smart: [ExpectedPlan]
         let slots: [Slot]
         let blocks: [Block]
         let placement: Date
@@ -76,6 +81,15 @@ struct WebArchiveCheck {
             for item in fixture.slots {
                 let slot = Planner.slot(on: day, minute: item.minute, calendar: local)
                 precondition(slot == item.instant, "Slot mismatch for \(zone) \(fixture.day) \(item.minute)")
+            }
+            let start = local.startOfDay(for: day)
+            let planned = SmartSchedule.preview(tasks: fixture.tasks, ids: Set(fixture.smart.map(\.id)),
+                                                day: day, startMinute: 0, endMinute: 1440,
+                                                now: start.addingTimeInterval(17 * 60), calendar: local)
+            precondition(planned.count == fixture.smart.count)
+            for (actual, expected) in zip(planned, fixture.smart) {
+                precondition(actual.task.id == expected.id && actual.start == expected.instant,
+                             "Schedule mismatch for \(zone) \(fixture.day) \(actual.task.title)")
             }
             let blocks = Planner.blocks(tasks: fixture.tasks, on: day, calendar: local)
             precondition(blocks.count == fixture.blocks.count, "Block count mismatch for \(zone) \(fixture.day)")

@@ -22,6 +22,8 @@ struct LogicCheck {
         checkPlannerCalendar()
         checkPlannerBlocks()
         try checkPlannerMoves()
+        checkSmartScheduleSlots()
+        try checkSmartScheduleTransactions()
         checkQuickEntry()
         checkSlotSuggestions()
         try checkTaskLifecycleAndBackups()
@@ -535,6 +537,154 @@ struct LogicCheck {
         precondition(first.moveBlock(moved, to: Date(timeIntervalSince1970: .infinity)) == nil)
         let persisted = try TaskDatabase(url: url).loadTasks()
         precondition(persisted.first { $0.id == task.id } == moved)
+    }
+
+    private static func checkSmartScheduleSlots() {
+        let calendar = DayStamp.gregorian(.gmt)
+        let day = ISO8601DateFormatter().date(from: "2026-01-05T00:00:00Z")!
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        func item(_ n: Int, _ length: Int, _ due: Int? = nil, priority: TaskPriority = .normal,
+                  deadline: String? = nil) -> TaskItem {
+            let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!
+            return TaskItem(id: id, direction: "Test", title: String(n), estimatedMinutes: length,
+                            originalEstimatedMinutes: 1, priority: priority, dueAt: due.map(at), deadlineDay: deadline)
+        }
+        func slots(_ chosen: [TaskItem], blockers: [TaskItem] = [], end: Int = 630,
+                   now: Date? = nil) -> [SmartPlacement] {
+            SmartSchedule.preview(tasks: chosen + blockers, ids: Set(chosen.map(\.id)), day: day,
+                                  startMinute: 540, endMinute: end, now: now ?? day, calendar: calendar)
+        }
+        let urgent = item(9, 15, priority: .urgent)
+        let today = item(8, 15, deadline: "2026-01-05")
+        let tomorrow = item(7, 15, deadline: "2026-01-06")
+        let dated = item(6, 15, -90)
+        let earlier = item(5, 15, -100)
+        let ordered = slots([item(2, 15), tomorrow, dated, today, earlier, item(1, 15), urgent])
+        precondition(ordered.map(\.task.title) == ["9", "8", "7", "5", "6", "1", "2"])
+        precondition(ordered.map(\.start) == [at(540), at(555), at(570), at(585), at(600), at(615), nil])
+        let early = item(3, 20, 540)
+        let move = item(4, 15, 585, priority: .important)
+        let booked = slots([early, move, item(5, 15, 720)])
+        precondition(booked[0].start == at(570) && booked[1].start == at(540) && !booked[1].moves)
+        precondition(booked[2].start == at(585), "A successful move frees its original slot")
+        let held = slots([item(6, 91, 555, priority: .urgent), item(7, 20)])
+        precondition(held.allSatisfy { $0.start == nil }, "An unplaced task keeps its original booking")
+        var done = item(11, 90, 540)
+        done.completedAt = at(545)
+        var trash = item(12, 90, 540)
+        trash.deletedAt = at(545)
+        let overnight = item(10, 614, -60)
+        let gap = slots([done, trash, urgent], blockers: [overnight], now: at(540).addingTimeInterval(1))
+        precondition(gap.count == 1 && gap[0].start == at(555))
+        precondition(slots([urgent], now: at(615)).first?.start == at(615))
+        precondition(slots([urgent], now: at(615).addingTimeInterval(1)).first?.start == nil)
+        precondition(slots([urgent], end: 557).first?.start == nil)
+        precondition(slots([urgent], end: 1_440, now: at(1_425)).first?.start == at(1_425))
+        let la = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        let spring = ISO8601DateFormatter().date(from: "2026-03-08T08:00:00Z")!
+        let skipped = SmartSchedule.preview(tasks: [urgent], ids: [urgent.id], day: spring, startMinute: 120,
+                                            endMinute: 195, now: spring, calendar: la)
+        precondition(skipped.first?.start == spring.addingTimeInterval(7_200))
+    }
+
+    @MainActor
+    private static func checkSmartScheduleTransactions() throws {
+        let root = temporaryRoot("TaskDeckSmartSchedule")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let calendar = DayStamp.gregorian(.gmt)
+        let day = ISO8601DateFormatter().date(from: "2026-01-05T00:00:00Z")!
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let db = try TaskDatabase(url: url)
+        let first = store.add(direction: "Test", title: "Repeat", estimatedMinutes: 25, priority: .urgent,
+                              dueAt: at(-90), reminderEnabled: true, recurrence: .weekly,
+                              deadlineDay: "2026-01-04", recurrenceInterval: 3, recurrenceFromCompletion: true,
+                              reminderAt: at(-95))!
+        let inbox = store.add(direction: "", title: "Inbox", estimatedMinutes: 15, dueAt: nil, reminderEnabled: false)!
+        let other = store.add(direction: "", title: "Planned reminder", estimatedMinutes: 10,
+                              dueAt: at(-40), reminderEnabled: true)!
+        let ids: Set<UUID> = [first.id, inbox.id, other.id]
+        func review() throws -> SmartSchedulePreview {
+            try store.previewSchedule(ids: ids, day: day, startMinute: 540, endMinute: 600, budgetMinutes: 30, now: day)
+        }
+        let stale = try review()
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        precondition(focus.beginOrToggle(inbox, now: day))
+        do {
+            try store.applySchedule(stale, now: day)
+            preconditionFailure("A new timer must invalidate the preview")
+        } catch SmartScheduleError.stale {}
+        focus.pause(now: at(5))
+        do {
+            _ = try review()
+            preconditionFailure("A paused task must be excluded")
+        } catch SmartScheduleError.invalidSelection {}
+        _ = focus.finish(now: at(5))
+        let firstReview = try review()
+        let second = TaskStore(databaseURL: url, calendar: calendar)
+        let blocker = second.add(direction: "", title: "Blocker", estimatedMinutes: 15,
+                                 dueAt: at(540), reminderEnabled: false)!
+        do {
+            try store.applySchedule(firstReview, now: day)
+            preconditionFailure("A second window changed the schedule")
+        } catch SmartScheduleError.stale {}
+        second.delete(blocker)
+        let reviewed = try review()
+        precondition(reviewed.moves.count == 3 && reviewed.budget.plannedMinutes == 50 && reviewed.budget.excessMinutes == 20)
+        do {
+            try store.applySchedule(reviewed, now: at(541))
+            preconditionFailure("Do not apply elapsed slots")
+        } catch SmartScheduleError.stale {}
+        let original = try db.loadScheduleState()
+        // Fail a later update after the first statement has run.
+        try executeRawSQLite(at: url, sql: """
+            CREATE TRIGGER stop_batch BEFORE UPDATE OF due_at ON tasks WHEN OLD.id = '\(other.id.uuidString)'
+            BEGIN SELECT RAISE(ABORT, 'Synthetic rollback'); END;
+            """)
+        do {
+            try store.applySchedule(reviewed, now: day)
+            preconditionFailure("The partial batch must roll back")
+        } catch is TaskDatabaseError {}
+        try executeRawSQLite(at: url, sql: "DROP TRIGGER stop_batch;")
+        let rollback = try db.loadScheduleState()
+        precondition(rollback == original && !store.canUndoSchedule)
+        let count = try store.listBackups().count
+        try store.applySchedule(reviewed, now: day)
+        let after = try store.listBackups().count
+        precondition(after == count + 1 && store.canUndoSchedule)
+        let moved = store.tasks.first { $0.id == first.id }!
+        precondition(moved.dueAt == at(540) && moved.effectiveReminderAt == at(-95))
+        precondition(moved.recurrence == .weekly && moved.recurrenceInterval == 3 && moved.recurrenceFromCompletion)
+        precondition(moved.deadlineDay == first.deadlineDay && moved.originalEstimatedMinutes == first.originalEstimatedMinutes)
+        precondition(store.tasks.first { $0.id == other.id }?.effectiveReminderAt == at(570))
+        precondition(store.tasks.first { $0.id == inbox.id }?.dueAt == at(585))
+        let obstacle = second.add(direction: "", title: "New overlap", estimatedMinutes: 5,
+                                  dueAt: at(-75), reminderEnabled: false)!
+        do {
+            try store.undoSchedule()
+            preconditionFailure("An undo must not introduce a new conflict")
+        } catch SmartScheduleError.cannotUndo {}
+        second.delete(obstacle)
+        try store.undoSchedule()
+        precondition(!store.canUndoSchedule && store.tasks.first { $0.id == inbox.id }?.dueAt == nil)
+        precondition(store.tasks.first { $0.id == other.id }?.effectiveReminderAt == at(-40))
+        precondition(store.tasks.first { $0.id == first.id }?.dueAt == at(-90))
+        try store.applySchedule(review(), now: day)
+        var changed = store.tasks.first { $0.id == inbox.id }!
+        changed.notes = "New note"
+        precondition(second.update(changed) != nil)
+        do {
+            try store.undoSchedule()
+            preconditionFailure("Do not undo an edited task")
+        } catch SmartScheduleError.cannotUndo {}
+        let replacement = try db.loadTasks()
+        try db.replaceAll(tasks: replacement, sessions: focus.sessions, active: nil)
+        do {
+            try store.undoSchedule()
+            preconditionFailure("Do not undo across a workspace replacement")
+        } catch SmartScheduleError.cannotUndo {}
+        precondition(!store.canUndoSchedule)
     }
 
     private static func checkQuickEntry() {

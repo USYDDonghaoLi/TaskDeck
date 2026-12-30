@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 3.2.0 (Build 32) - Smart scheduling
+
+Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Each task needs its full estimate in a free slot starting on a local quarter hour. Active and paused tasks stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
+
 ## 3.1.1 (Build 31) - Safer imports and scheduling
 
 Review the before and after counts before replacing data. Legacy lists replace tasks only and preserve focus history and budget. End active or paused timers before importing such a list. Mac backs up locally. Web keeps one recovery point in Settings, serializes writes across supported tabs and rejects stale saves. If storage is full, replacement fails without overwriting the old workspace.

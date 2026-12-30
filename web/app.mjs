@@ -6,7 +6,7 @@ import {newDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccu
   focusRecords, focusRecordDirection, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
   effectiveReminderAt, reminderQueue, inputInstant,
-  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves,
+  plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, movePlan, previewBudgetMoves, smartPreview, applySmartPlan, undoSmartPlan,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -134,8 +134,10 @@ let view = 'today', direction = '', sort = 'default', selected = '', today = day
 const viewsKey = 'taskdeck.savedViews.v1';
 let priorityFilter = 'all', dateFilter = 'all';
 let slotMinutes = null;
+let scheduleUndo = null;
 let recordUndo = null;
 function clearRecordUndo() {
+  scheduleUndo = null;
   recordUndo = null;
   $('#undoRecord')?.remove();
 }
@@ -730,6 +732,7 @@ document.addEventListener('click',async e=>{
     case 'menu': drawer($('#shade').hidden);break;
     case 'filters': filterEditor();break;
     case 'planner': planner();break;
+    case 'smart': openSmartPlan();break;
     case 'clearFilters': priorityFilter = dateFilter = 'all';slotMinutes = null;renderList();break;
     case 'nav': navigate(el.dataset.view);break;
     case 'direction': navigate('all',el.dataset.name);break;
@@ -1097,6 +1100,7 @@ function budgetEditor() {
   const body = `
     <label>Daily budget (min)<input type="number" name="budget" min="15" max="1440" step="15" required value="${state.deck.budgetMinutes}"></label>
     <p aria-live="polite" data-summary></p>
+    <button type="button" class="secondary" id="replanSmart">${tr('Smart schedule','智能排期')}</button>
     <p class="deadline late" data-move-warning role="status"></p>
     <label class="inline" data-approve hidden><input type="checkbox" name="approve">Move despite the warnings</label>
     <div data-replan hidden>
@@ -1108,6 +1112,11 @@ function budgetEditor() {
     if (dayKey(dateAt(1)) !== dayKey(target)) throw new Error('The day changed. Reopen the daily budget.');
     for (const {task, conflicts} of proposal) movePlan(deck, task, target, conflicts);
   }));
+  $('#replanSmart').onclick = () => {
+    const data = new FormData(form);
+    if (Number(data.get('budget')) !== state.deck.budgetMinutes) return error(tr('Save your budget first.', '请先保存预算。'));
+    openSmartPlan(data.getAll('move'));
+  };
   function preview() {
     const limit = form.elements.budget.valueAsNumber;
     const selected = new Set(new FormData(form).getAll('move'));
@@ -1298,6 +1307,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
         <button type="button" id="nextDate" aria-label="Next period" class="icon">${icon('arrow')}</button>
       </div>
       <input id="plannerDate" type="date" aria-label="Planner date" min="1583-01-01" max="9999-12-31" required>
+      <button type="button" class="secondary" data-action="smart">${tr('Smart schedule','智能排期')}</button>
       <p id="plannerCount" role="status"></p>
     </div>
     <div id="plannerContent">
@@ -1895,4 +1905,88 @@ function report() {
   form.onsubmit = e => e.preventDefault();
   print.onclick = () => window.print();
   update();
+}
+
+function tr(english) { return english; }
+
+function openSmartPlan(preselected = []) {
+  const eligible = state.deck.tasks.filter(t => !t.completedAt && !t.deletedAt && t.id !== state.deck.activeFocus?.taskID);
+  const key = 'taskdeck.hours.v1';
+  let hours = [540,1080];
+  try {
+    const savedHours = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(savedHours) && savedHours.length === 2 && savedHours[0] < savedHours[1]
+      && savedHours.every(v => Number.isInteger(v) && v >= 0 && v <= 1440 && v % 15 === 0)) hours = savedHours;
+  } catch { /* Storage is optional for the workday preference. */ }
+  const options = index => Array.from({length:96}, (_,i) => {
+    const value = (i + index) * 15;
+    return '<option value="' + value + '"' + (value === hours[index] ? ' selected' : '') + '>' +
+      pad(Math.floor(value / 60)) + ':' + pad(value % 60) + '</option>';
+  }).join('');
+  const selectedIDs = new Set(preselected);
+  const form = dialog(tr('Smart schedule','智能排期'), `
+    <div class="smartHours">
+      <label>${tr('Plan for','目标日期')}<input name="day" type="date" required min="${dayKey()}" max="9999-12-31" value="${dayKey(dateAt(1))}"></label>
+      <label>${tr('Start','开始')}<select name="start">${options(0)}</select></label>
+      <label>${tr('End','结束')}<select name="end">${options(1)}</select></label>
+    </div>
+    <p>${tr('Priority first. Unselected bookings stay put. Timed tasks are excluded.','优先安排高优先级任务，保留未选时段，排除正在计时的任务。')}</p>
+    <div class="smartChoices">${eligible.map(t => `<label class="inline"><input type="checkbox" name="task" value="${esc(t.id)}" ${selectedIDs.has(t.id)?'checked':''}>
+      <span>${esc(t.title)} · ${minutes(t.estimatedMinutes)}<small>${t.dueAt ? dayKey(t.dueAt)+' '+time(t.dueAt) : tr('Inbox','收件箱')}${t.deadlineDay ? ' · '+tr('Due ','截止 ')+esc(t.deadlineDay) : ''}</small></span></label>`).join('') ||
+      tr('No eligible tasks.','暂无可排期任务。')}</div>
+    <div id="scheduleResult" aria-live="polite"></div>
+    ${scheduleUndo ? `<button type="button" class="small" id="undoSchedule">${tr('Undo last schedule','撤销上次排期')}</button>` : ''}`,
+    tr('Apply schedule','确认排期'), async () => {
+      if (!proposal) return false;
+      let undo;
+      const ok = await change(deck => { undo = applySmartPlan(deck,proposal); });
+      if (ok) {
+        scheduleUndo = undo;
+        try { localStorage.setItem(key,JSON.stringify([proposal.startMinute,proposal.endMinute])); } catch { /* Session only. */ }
+        toast(tr('Schedule applied. Undo in Smart schedule.','已排期。可到智能排期中撤销。'));
+      }
+      return ok;
+    });
+  if (scheduleUndo) $('#undoSchedule').onclick = async () => {
+    if (form.inert) return;
+    form.inert = true;
+    try {
+      if (await change(deck => undoSmartPlan(deck,scheduleUndo))) {
+        scheduleUndo = null;
+        modal.close();
+        toast(tr('Schedule undone.','已撤销排期。'));
+      }
+    } finally { form.inert = false; }
+  };
+  let proposal;
+  const output = $('#scheduleResult'), submit = form.querySelector('[type=submit]');
+  function refresh() {
+    proposal = null;
+    submit.disabled = true;
+    const data = new FormData(form), ids = data.getAll('task'), day = data.get('day');
+    const startMinute = Number(data.get('start')), endMinute = Number(data.get('end'));
+    if (!ids.length) { output.textContent = tr('Choose tasks to preview their times.','勾选任务预览时段。'); return; }
+    if (day < dayKey() || !plannerBounds(day) || startMinute >= endMinute) {
+      output.textContent = tr('Check the day and work hours.','请核对日期与工作时间。'); return;
+    }
+    try {
+      const rows = smartPreview(state.deck,ids,day,startMinute,endMinute);
+      const moves = rows.filter(r => r.start && r.start !== r.task.dueAt);
+      const changed = new Map(moves.map(r => [r.task.id,r.start]));
+      const projected = state.deck.tasks.map(t => changed.has(t.id) ? {...t,dueAt:changed.get(t.id)} : t);
+      const {planned,excess} = budget({...state.deck,tasks:projected},new Date(plannerBounds(day).start));
+      output.innerHTML = `<div class="sectionTitle">${moves.length} ${tr('to move','项改期')} · ${minutes(planned)} / ${minutes(state.deck.budgetMinutes)}
+        ${excess ? '<span class="late">'+tr('Over ','超出 ')+minutes(excess)+'</span>' : ''}</div>` +
+        rows.map(({task,start}) => {
+          const late = start && task.deadlineDay && day > task.deadlineDay;
+          const result = !start ? tr('No room · unchanged','没有空档 · 保留原计划')
+            : start === task.dueAt ? tr('Unchanged','无需调整') : time(start)+' – '+time(Date.parse(start)+task.estimatedMinutes*60000);
+          return `<div class="smartRow"><span>${esc(task.title)}</span><strong class="${late || !start?'late':''}">${result}${late?' · '+tr('Past deadline','超出截止日'):''}</strong></div>`;
+        }).join('');
+      proposal = {day,startMinute,endMinute,rows};
+      submit.disabled = !moves.length;
+    } catch (e) { output.textContent = e.message; }
+  }
+  form.onchange = refresh;
+  refresh();
 }

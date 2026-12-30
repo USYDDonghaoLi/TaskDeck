@@ -144,10 +144,80 @@ enum Planner {
             && (1583...9999).contains(calendar.component(.year, from: date))
     }
 
-    private static func end(of task: TaskItem, starting start: Date) -> Date? {
+    fileprivate static func end(of task: TaskItem, starting start: Date) -> Date? {
         guard !task.isDeleted, !task.isCompleted, start.timeIntervalSince1970.isFinite,
               (TaskItem.minimumEstimatedMinutes...TaskItem.maximumEstimatedMinutes).contains(task.estimatedMinutes)
         else { return nil }
         return start.addingTimeInterval(TimeInterval(task.estimatedMinutes) * 60)
+    }
+}
+
+struct SmartPlacement: Identifiable, Equatable, Sendable {
+    let task: TaskItem
+    let start: Date?
+    var id: UUID { task.id }
+    var moves: Bool { start != nil && start != task.dueAt }
+}
+
+enum SmartSchedule {
+    static let startKey = "TaskDeck.workStartMinute"
+    static let endKey = "TaskDeck.workEndMinute"
+    static let defaultStart = 9 * 60
+    static let defaultEnd = 18 * 60
+
+    static func ordered(_ lhs: TaskItem, _ rhs: TaskItem) -> Bool {
+        if lhs.priority != rhs.priority { return lhs.priority.sortOrder > rhs.priority.sortOrder }
+        if lhs.deadlineDay != rhs.deadlineDay {
+            guard let a = lhs.deadlineDay else { return false }
+            guard let b = rhs.deadlineDay else { return true }
+            return a < b
+        }
+        if lhs.dueAt != rhs.dueAt {
+            guard let a = lhs.dueAt else { return false }
+            guard let b = rhs.dueAt else { return true }
+            return a < b
+        }
+        return lhs.id.uuidString.lowercased() < rhs.id.uuidString.lowercased()
+    }
+
+    static func validHours(start: Int, end: Int) -> Bool {
+        start >= 0 && end <= 1_440 && start < end && start % 15 == 0 && end % 15 == 0
+    }
+
+    static func preview(tasks: [TaskItem], ids: Set<UUID>, day: Date, startMinute: Int, endMinute: Int,
+                        now: Date, calendar: Calendar) -> [SmartPlacement] {
+        let selected = tasks.filter { ids.contains($0.id) && !$0.isDeleted && !$0.isCompleted }.sorted(by: ordered)
+        guard !selected.isEmpty else { return [] }
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let unavailable = { selected.map { SmartPlacement(task: $0, start: nil) } }
+        guard validHours(start: startMinute, end: endMinute), day.timeIntervalSince1970.isFinite,
+              let bounds = local.dateInterval(of: .day, for: day),
+              let limit = endMinute == 1_440 ? bounds.end : Planner.slot(on: day, minute: endMinute, calendar: local)
+        else { return unavailable() }
+        // Use local quarter hours, but measure the full task duration in elapsed seconds.
+        let starts = stride(from: startMinute, to: endMinute, by: 15).compactMap {
+            Planner.slot(on: day, minute: $0, calendar: local)
+        }.filter { $0 >= now && $0 < limit }
+        guard let first = starts.first else { return unavailable() }
+        var occupied: [UUID: DateInterval] = [:]
+        for task in tasks {
+            guard let start = task.dueAt, start < limit,
+                  let end = Planner.end(of: task, starting: start), end > first else { continue }
+            occupied[task.id] = DateInterval(start: start, end: end)
+        }
+        return selected.map { task in
+            // Keep every original booking until its own move succeeds. A failed
+            // placement must still block later choices, including overnight work.
+            for start in starts {
+                guard let finish = Planner.end(of: task, starting: start), finish <= limit else { break }
+                if occupied.contains(where: { id, span in
+                    id != task.id && span.start < finish && start < span.end
+                }) { continue }
+                guard start == task.dueAt || Planner.canPlace(task, at: start, calendar: local) else { continue }
+                occupied[task.id] = DateInterval(start: start, end: finish)
+                return SmartPlacement(task: task, start: start)
+            }
+            return SmartPlacement(task: task, start: nil)
+        }
     }
 }

@@ -16,6 +16,10 @@ Review the before and after counts before replacing data. Legacy lists replace t
 
 Starting a time suggestion uses the remaining time as the session goal without editing the estimate. Budget moves warn about conflicts and late plans before saving.
 
+## 3.2.0 updates
+
+Open Smart schedule from Planner or Daily budget. Select a date, work hours and tasks. Priority, deadline and original plan time determine the order. Each task needs its full estimate in a free slot starting on a local quarter hour. Active and paused tasks stay in place. Review deadlines, the projected daily budget and unplaced tasks before applying. Only plan times change. Undo the last batch in Smart schedule before reloading or quitting. A changed task or a new conflict at an old time blocks the entire undo.
+
 ## The 3.1.0 workspace
 
 Both clients use a dark workspace with fine separators and monospaced timers. **Today** shows the completion count, planned time and remaining budget in one line. Click the summary for details. Start focus with the play button. The active row stays highlighted and shows a `+` when a countdown runs over.
@@ -229,6 +233,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 3.1.1 (Build 31).
+The current version is TaskDeck 3.2.0 (Build 32).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

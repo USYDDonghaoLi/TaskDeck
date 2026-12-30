@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {newDeck, planBlocks, plannerBounds, plannerConflicts, plannerDays, plannerSlot,
-  saveTask} from '../web/model.mjs';
+  saveTask, smartPreview} from '../web/model.mjs';
 
 const zone = process.env.TZ;
 const stamp = value => new Date(value).toISOString().replace('.000Z', 'Z');
@@ -44,9 +44,11 @@ for (const day of ['2026-03-08', '2026-11-01', '2026-04-05', '2026-10-04', '2018
     .map(minute => ({minute, instant:plannerSlot(day, minute)}));
   const week = plannerDays(day, true);
   assert.equal(week.length, zone === 'Pacific/Apia' && day.startsWith('2011-12') ? 6 : 7);
-  fixtures.push({day, week, slots, tasks:deck.tasks, placement, conflicts:conflicts.map(item => item.id),
+  const smart = smartPreview(deck,deck.tasks.filter(t=>!t.completedAt && !t.deletedAt).slice(0,6).map(t=>t.id),
+    day,0,1440,at(17)).map(r=>({id:r.task.id,instant:r.start}));
+  fixtures.push({day, week, slots, smart, tasks:deck.tasks, placement, conflicts:conflicts.map(item => item.id),
     blocks:blocks.map(({task, start, end, column, columnCount, conflicts}) =>
       ({id:task.id, start, end, column, columnCount, conflicts:conflicts.map(item => item.id)}))});
 }
 execFileSync(process.argv[2], ['timeline', zone], {input:JSON.stringify(fixtures)});
-console.log('Timeline dates, slots, clipping, columns and conflicts passed in', zone);
+console.log('Timeline dates, slots, clipping, columns, conflicts and smart scheduling passed in', zone);

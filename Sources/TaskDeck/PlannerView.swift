@@ -183,6 +183,13 @@ struct PlannerView: View {
             Button { step(1) } label: { Image(systemName: "chevron.right") }
                 .accessibilityLabel(week ? language.text("下一周", "Next week") : language.text("后一天", "Next day"))
             Spacer()
+            SmartScheduleButton { day in
+                anchor = day
+                draft = nil
+                query = ""
+                inbox = false
+                feedback = ""
+            }
             Button(language.text("完成", "Done")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
@@ -460,6 +467,354 @@ struct PlannerView: View {
         anchor = start
         let stamp = PlannerText.stamp(start, calendar: calendar)
         feedback = language.text("已安排到 \(stamp)。", "Planned for \(stamp).")
+    }
+}
+
+struct SmartScheduleButton: View {
+    @EnvironmentObject private var language: LanguageStore
+    @State private var showing = false
+    var didApply: (Date) -> Void = { _ in }
+
+    var body: some View {
+        Button { showing = true } label: {
+            Label(language.text("智能排期", "Smart schedule"), systemImage: "calendar.badge.clock")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DeckTheme.cyan)
+                .lineLimit(1)
+                .frame(height: 26)
+        }
+        .buttonStyle(.plain)
+        .help(language.text("按优先级为多个任务寻找空档", "Find open slots for several tasks in priority order"))
+        .sheet(isPresented: $showing) { SmartScheduleView(didApply: didApply) }
+    }
+}
+
+private struct SmartScheduleView: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var notifications: NotificationManager
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SmartSchedule.startKey) private var start = SmartSchedule.defaultStart
+    @AppStorage(SmartSchedule.endKey) private var end = SmartSchedule.defaultEnd
+    @AppStorage(DailyPlan.budgetKey) private var budget = DailyPlan.defaultBudget
+    @State private var day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+    @State private var ids = Set<UUID>()
+    @State private var query = ""
+    @State private var preview: SmartSchedulePreview?
+    @State private var message = ""
+    @State private var failed = false
+    let didApply: (Date) -> Void
+
+    private var calendar: Calendar { DayStamp.gregorian(.current) }
+    private var candidates: [TaskItem] {
+        store.tasks.filter { !$0.isDeleted && !$0.isCompleted && $0.id != focus.active?.taskID }
+            .sorted(by: SmartSchedule.ordered)
+    }
+
+    var body: some View {
+        let size = NSScreen.main?.visibleFrame.size ?? CGSize(width: 930, height: 740)
+        VStack(alignment: .leading, spacing: 0) {
+            controls
+            Divider()
+            HStack(spacing: 0) {
+                selection
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Divider()
+                results
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(DeckTheme.panel)
+            }
+            Divider()
+            footer
+        }
+        .frame(width: min(748, max(660, size.width - 100)), height: min(526, max(400, size.height - 120)))
+        .font(.system(size: 13))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+        .environment(\.locale, language.current.locale)
+        .environment(\.calendar, calendar)
+        .onChange(of: start) { _ in invalidate() }
+        .onChange(of: end) { _ in invalidate() }
+        .onChange(of: day) { _ in invalidate() }
+        .onChange(of: budget) { _ in invalidate() }
+        .onChange(of: focus.active) { _ in
+            if let active = focus.active { ids.remove(active.taskID) }
+            invalidate()
+        }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                Label(language.text("智能排期", "Smart schedule"), systemImage: "calendar.badge.clock")
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Text(language.text("工作时间保存在这台 Mac 上", "Work hours are saved on this Mac."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            HStack(spacing: 10) {
+                DatePicker(language.text("目标日", "Schedule for"), selection: $day,
+                           in: calendar.startOfDay(for: Date())..., displayedComponents: .date)
+                    .datePickerStyle(.field)
+                    .fixedSize()
+                Spacer()
+                Text(language.text("工作时间", "Work hours"))
+                hourPicker($start, label: language.text("开始时间", "Start time"), lower: 0)
+                Text("–").foregroundStyle(DeckTheme.muted)
+                hourPicker($end, label: language.text("结束时间", "End time"), lower: 15)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
+    }
+
+    private func hourPicker(_ value: Binding<Int>, label: String, lower: Int) -> some View {
+        Picker(label, selection: value) {
+            ForEach(0..<96, id: \.self) { index in
+                let minute = lower + index * 15
+                Text(String(format: "%02d:%02d", minute / 60, minute % 60)).tag(minute)
+            }
+        }
+        .labelsHidden()
+        .accessibilityLabel(label)
+        .frame(width: 90)
+        .monospacedDigit()
+    }
+
+    private var selection: some View {
+        let all = candidates
+        let matches = all.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+            || $0.direction.localizedCaseInsensitiveContains(query) }
+        let visible = Set(matches.map(\.id))
+        let allSelected = visible.isSubset(of: ids)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(language.format("已选 %d 项", "%d selected", ids.count))
+                    .fontWeight(.semibold)
+                Spacer()
+                Button(allSelected && !visible.isEmpty ? language.text("取消全选", "Deselect all")
+                       : language.text("全选", "Select all")) {
+                    if allSelected { ids.subtract(visible) } else { ids.formUnion(visible) }
+                    invalidate()
+                }
+                .disabled(visible.isEmpty)
+                .buttonStyle(.plain)
+                .foregroundStyle(DeckTheme.cyan)
+            }
+            TextField(language.text("搜索任务或方向", "Search tasks or directions"), text: $query)
+                .textFieldStyle(.roundedBorder)
+            if focus.active != nil {
+                Text(language.text("已排除正在专注或暂停的任务。", "The running or paused task is excluded."))
+                    .font(.system(size: 12)).foregroundStyle(DeckTheme.muted)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if matches.isEmpty {
+                        Text(language.text("没有符合条件的待办。", "No matching open tasks."))
+                            .foregroundStyle(DeckTheme.muted).padding(.vertical, 12)
+                    }
+                    ForEach(matches) { task in
+                        Toggle(isOn: Binding(get: { ids.contains(task.id) }, set: { selected in
+                            if selected { ids.insert(task.id) } else { ids.remove(task.id) }
+                            invalidate()
+                        })) {
+                            taskLabel(task)
+                        }
+                        .toggleStyle(.checkbox)
+                        .tint(DeckTheme.cyan)
+                        .padding(.vertical, 9)
+                        Divider()
+                    }
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func taskLabel(_ task: TaskItem) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(task.title).fontWeight(.medium).lineLimit(1).help(task.title)
+                Spacer(minLength: 2)
+                Text(DailyPlan.duration(task.estimatedMinutes)).monospacedDigit().foregroundStyle(DeckTheme.muted)
+            }
+            HStack(spacing: 8) {
+                Text(task.priority.title(in: language.current)).foregroundStyle(PlannerText.color(task))
+                Text(task.dueAt.map { PlannerText.stamp($0, calendar: calendar) }
+                     ?? TaskFilter.inbox.title(in: language.current))
+                    .monospacedDigit().foregroundStyle(DeckTheme.muted)
+            }
+            .font(.system(size: 12))
+        }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if let preview {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(language.format("可移动 %d 项", "%d to move", preview.moves.count)).fontWeight(.semibold)
+                budgetSummary(preview.budget)
+                Divider()
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(preview.placements) { placement in
+                            placementRow(placement)
+                            Divider()
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(language.text("排期预览", "Schedule preview")).fontWeight(.semibold)
+                budgetSummary(store.dailyPlan(on: day, budgetMinutes: budget))
+                Divider()
+                Text(language.text(
+                    "选择任务后预览。优先安排高优先级、截止日更近的任务，按完整估时寻找空档，每 15 分钟一个起点。",
+                    "Select tasks to preview. Higher priorities and earlier deadlines go first. Each full estimate needs an open slot starting on a quarter hour."
+                ))
+                Text(language.text("没有合适空档的任务保留原计划。确认前不会改动任务。",
+                                   "Tasks without a slot stay in place. Nothing moves until you confirm."))
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(DeckTheme.muted)
+            .padding(16)
+        }
+    }
+
+    private func budgetSummary(_ plan: DailyPlan) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(language.text("已安排 ", "Planned ") + DailyPlan.duration(plan.plannedMinutes)
+                 + language.text("  /  预算 ", "  /  Budget ") + DailyPlan.duration(plan.budgetMinutes))
+            if plan.excessMinutes > 0 {
+                Text(language.text("超出预算 ", "Over budget by ") + DailyPlan.duration(plan.excessMinutes))
+                    .foregroundStyle(DeckTheme.warning)
+            }
+        }
+        .font(.system(size: 12, weight: .medium)).monospacedDigit()
+    }
+
+    private func placementRow(_ placement: SmartPlacement) -> some View {
+        let task = placement.task
+        let proposed = placement.start ?? task.dueAt
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(task.title).fontWeight(.medium).lineLimit(1).help(task.title)
+            if let start = placement.start {
+                let end = start.addingTimeInterval(Double(task.estimatedMinutes) * 60)
+                let finish = calendar.isDate(start, inSameDayAs: end) ? PlannerText.localTime(end, calendar: calendar) : "24:00"
+                HStack(spacing: 8) {
+                    Text(PlannerText.localTime(start, calendar: calendar) + " – " + finish)
+                        .monospacedDigit()
+                    if !placement.moves { Text(language.text("不变", "Unchanged")) }
+                }
+                .foregroundStyle(placement.moves ? DeckTheme.cyan : DeckTheme.muted)
+            } else {
+                Text(language.text("无合适空档，保留原计划", "No slot available. Kept in place."))
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            if let deadline = task.deadlineDay {
+                let late = proposed.map { DayStamp.string($0, calendar: calendar) > deadline } ?? false
+                Text((late ? language.text("晚于截止日 ", "After deadline ") : language.text("截止 ", "Due ")) + deadline)
+                    .foregroundStyle(late ? DeckTheme.warning : DeckTheme.muted)
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.vertical, 9)
+    }
+
+    private var footer: some View {
+        let validHours = SmartSchedule.validHours(start: start, end: end)
+        return VStack(alignment: .leading, spacing: 9) {
+            if !validHours {
+                Text(language.text("结束时间必须晚于开始时间。", "End time must be later than start time."))
+                    .foregroundStyle(DeckTheme.warning)
+            } else if !message.isEmpty {
+                Text(message).foregroundStyle(failed ? DeckTheme.warning : DeckTheme.lime)
+            }
+            HStack(spacing: 12) {
+                if store.canUndoSchedule {
+                    Button(action: undo) {
+                        Label(language.text("撤销上次排期", "Undo last schedule"), systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                Button(language.text("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                if let preview {
+                    Button(language.format("确认移动 %d 项", "Move %d tasks", preview.moves.count)) { apply(preview) }
+                        .disabled(preview.moves.isEmpty)
+                        .buttonStyle(.borderedProminent)
+                        .tint(DeckTheme.cyan)
+                        .foregroundStyle(DeckTheme.void)
+                } else {
+                    Button(language.text("预览排期", "Preview schedule"), action: review)
+                        .disabled(ids.isEmpty || !validHours)
+                        .buttonStyle(.borderedProminent)
+                        .tint(DeckTheme.cyan)
+                        .foregroundStyle(DeckTheme.void)
+                }
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
+    }
+
+    private func invalidate() {
+        preview = nil
+        message = ""
+    }
+
+    private func review() {
+        do {
+            preview = try store.previewSchedule(ids: ids, day: day, startMinute: start, endMinute: end, budgetMinutes: budget)
+            message = ""
+        } catch { showError(error) }
+    }
+
+    private func apply(_ plan: SmartSchedulePreview) {
+        do {
+            try store.applySchedule(plan)
+            didApply(plan.day)
+            finish(language.format("已移动 %d 项任务。", "Moved %d tasks.", plan.moves.count))
+        } catch { showError(error) }
+    }
+
+    private func undo() {
+        do {
+            try store.undoSchedule()
+            finish(language.text("已恢复上次排期前的时间。", "Restored the previous schedule."))
+        } catch { showError(error) }
+    }
+
+    private func finish(_ text: String) {
+        notifications.reconcileTaskReminders()
+        ids.removeAll()
+        preview = nil
+        failed = false
+        message = text
+    }
+
+    private func showError(_ error: Error) {
+        store.refreshFromDisk()
+        focus.refreshFromDatabase()
+        ids.formIntersection(candidates.map(\.id))
+        preview = nil
+        failed = true
+        switch error as? SmartScheduleError {
+        case .cannotUndo:
+            message = language.text("任务已变更、正在专注或原时段已被占用，无法撤销。",
+                                    "Undo unavailable. Check changed tasks, the active timer and new conflicts.")
+        case .stale, .invalidSelection, .noMoves:
+            message = language.text("任务、计时或可用时间已变化，请重新预览。", "The plan or timer changed. Preview again.")
+        default:
+            message = language.text("未能读取或保存排期，请检查本机数据和备份目录。",
+                                    "Could not load or save the plan. Check the local data and backup folders.")
+        }
     }
 }
 

@@ -1068,3 +1068,77 @@ export function saveWorkspace(storage, key, expected, workspace, replacing = fal
   }
   return raw;
 }
+
+// One local day, with the first occurrence of repeated wall-clock minutes.
+export function smartPreview(deck, ids, day, startMinute, endMinute, now = new Date()) {
+  const bounds = plannerBounds(day);
+  check(bounds && [startMinute, endMinute].every(n => Number.isInteger(n) && n % 15 === 0)
+    && 0 <= startMinute && startMinute < endMinute && endMinute <= 1440, 'Choose valid work hours in 15-minute steps.');
+  const finish = endMinute === 1440 ? bounds.end : Date.parse(plannerSlot(day, endMinute));
+
+  const slots = [];
+  for (let i = startMinute; i < endMinute; i += 15) {
+    const stamp = plannerSlot(day, i);
+    if (stamp && Date.parse(stamp) >= +now && Date.parse(stamp) < finish) slots.push(stamp);
+  }
+  const available = deck.tasks.filter(t => !t.completedAt && !t.deletedAt);
+  const chosen = new Set(ids);
+  const tasks = available.filter(t => chosen.has(t.id));
+  check(tasks.length === chosen.size && !chosen.has(deck.activeFocus?.taskID),
+    'The selection has changed. Review the tasks again.');
+  const compare = (a,b) => a === b ? 0 : a < b ? -1 : 1;
+  tasks.sort((a,b) => priorities.indexOf(b.priority) - priorities.indexOf(a.priority)
+    || compare(a.deadlineDay || 'z', b.deadlineDay || 'z')
+    || compare(a.dueAt || 'z', b.dueAt || 'z') || compare(a.id,b.id));
+  const busy = new Map();
+  const reserve = (task, stamp) => {
+    const from = Date.parse(stamp), to = from + task.estimatedMinutes * 60000;
+    if (from < finish && to > Date.parse(slots[0])) busy.set(task.id, {from, to});
+  };
+  for (const t of available) if (t.dueAt) reserve(t, t.dueAt);
+  const rows = [];
+  for (const task of tasks) {
+    let placement = null;
+    for (const slot of slots) {
+      const from = Date.parse(slot), to = from + task.estimatedMinutes * 60000;
+      if (to > finish || !plannerFits(task, slot)) break;
+      let conflict = false;
+      for (const [id,other] of busy) {
+        if (id !== task.id && other.from < to && other.to > from) { conflict = true; break; }
+      }
+      if (!conflict) { placement = slot; break; }
+    }
+    if (placement) reserve(task, placement);
+    rows.push({task:structuredClone(task), start:placement});
+  }
+  return rows;
+}
+
+export function applySmartPlan(deck, proposal, now = new Date()) {
+  const {day, startMinute, endMinute, rows} = proposal;
+  const current = smartPreview(deck, rows.map(r => r.task.id), day, startMinute, endMinute, now);
+  check(JSON.stringify(rows) === JSON.stringify(current), 'Availability changed. Preview the plan again.');
+  const moves = rows.filter(r => r.start && r.start !== r.task.dueAt);
+  check(moves.length, 'No tasks can be moved.');
+  const items = moves.map(r => ({task:findTask(deck, r.task.id), start:r.start, before:r.task.dueAt}));
+  const previous = items.map(({task,before}) => before ? plannerConflicts(deck,task,before) : []);
+  for (const item of items) item.task.dueAt = item.start;
+  return items.map((item,i) => ({task:structuredClone(item.task), before:item.before, conflicts:previous[i]}));
+}
+
+export function undoSmartPlan(deck, undo) {
+  check(undo?.length, 'No plan to undo.');
+  const ids = new Set(undo.map(item => item.task.id));
+  const edits = undo.map(item => {
+    const task = findTask(deck, item.task.id);
+    check(JSON.stringify(task) === JSON.stringify(item.task) && task.id !== deck.activeFocus?.taskID,
+      'A moved task changed. Review the plan instead.');
+    if (item.before) {
+      check(!plannerConflicts(deck, task, item.before).some(t => !ids.has(t.id) &&
+        !item.conflicts.some(old => old.id === t.id && old.dueAt === t.dueAt && old.estimatedMinutes === t.estimatedMinutes)),
+        'A previous time is occupied. Review the plan instead.');
+    }
+    return {task, before:item.before};
+  });
+  for (const {task, before} of edits) task.dueAt = before;
+}

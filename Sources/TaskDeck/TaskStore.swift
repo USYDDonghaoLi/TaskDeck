@@ -173,11 +173,35 @@ struct SlotSuggestion: Equatable, Sendable {
     }
 }
 
+enum SmartScheduleError: Error {
+    case unavailable, invalidSelection, stale, noMoves, cannotUndo
+}
+
+struct SmartSchedulePreview {
+    fileprivate let original: TaskDatabase.ScheduleState
+    fileprivate let timeZoneID: String
+    let day: Date
+    let placements: [SmartPlacement]
+    let budget: DailyPlan
+
+    var moves: [SmartPlacement] { placements.filter(\.moves) }
+    var movedTasks: [TaskItem] {
+        moves.map { placement in
+            var task = placement.task
+            task.dueAt = placement.start
+            return task
+        }
+    }
+}
+
 @MainActor
 final class TaskStore: ObservableObject {
     @Published private(set) var tasks: [TaskItem] = []
     @Published private(set) var persistenceError: String?
     @Published private(set) var lastDeletedTask: TaskItem?
+    @Published private var lastSchedule: SmartSchedulePreview?
+
+    var canUndoSchedule: Bool { lastSchedule != nil }
 
     let databaseURL: URL
     private let calendar: Calendar
@@ -432,6 +456,88 @@ final class TaskStore: ObservableObject {
         return saved ? moved : nil
     }
 
+    func previewSchedule(ids: Set<UUID>, day: Date, startMinute: Int, endMinute: Int,
+                         budgetMinutes: Int, now: Date = Date()) throws -> SmartSchedulePreview {
+        guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
+        let state = try database.loadScheduleState()
+        let local = DayStamp.gregorian(calendar.timeZone)
+        guard !ids.isEmpty, state.active.map({ !ids.contains($0.taskID) }) ?? true,
+              SmartSchedule.validHours(start: startMinute, end: endMinute) else {
+            throw SmartScheduleError.invalidSelection
+        }
+        let placements = SmartSchedule.preview(tasks: state.tasks, ids: ids, day: day,
+                                                startMinute: startMinute, endMinute: endMinute,
+                                                now: now, calendar: local)
+        guard placements.count == ids.count else { throw SmartScheduleError.invalidSelection }
+        let dates = Dictionary(uniqueKeysWithValues: placements.filter(\.moves).map { ($0.id, $0.start) })
+        var projected = state.tasks
+        for index in projected.indices {
+            if let start = dates[projected[index].id] { projected[index].dueAt = start }
+        }
+        let budget = DailyPlan(tasks: projected, on: day, calendar: local, budgetMinutes: budgetMinutes)
+        return SmartSchedulePreview(original: state, timeZoneID: local.timeZone.identifier, day: day,
+                                    placements: placements, budget: budget)
+    }
+
+    func applySchedule(_ preview: SmartSchedulePreview, now: Date = Date()) throws {
+        let moved = preview.movedTasks
+        guard !moved.isEmpty else { throw SmartScheduleError.noMoves }
+        try changeSchedule(reason: "smart-schedule") { current in
+            guard current == preview.original, calendar.timeZone.identifier == preview.timeZoneID,
+                  moved.allSatisfy({ ($0.dueAt ?? .distantPast) >= now }) else {
+                throw SmartScheduleError.stale
+            }
+            return moved
+        }
+        lastSchedule = preview
+    }
+
+    func undoSchedule() throws {
+        guard let preview = lastSchedule else { throw SmartScheduleError.cannotUndo }
+        let originals = Dictionary(uniqueKeysWithValues: preview.moves.map { ($0.id, $0.task) })
+        try changeSchedule(reason: "undo-smart-schedule") { current in
+            guard current.workspace == preview.original.workspace else {
+                lastSchedule = nil
+                throw SmartScheduleError.cannotUndo
+            }
+            let byID = Dictionary(uniqueKeysWithValues: current.tasks.map { ($0.id, $0) })
+            for expected in preview.movedTasks {
+                guard current.active?.taskID != expected.id, let task = byID[expected.id],
+                      Self.matchesBlock(task, expected) else { throw SmartScheduleError.cannotUndo }
+            }
+            // Restore the whole batch virtually before checking its old slots.
+            // Pre-existing overlaps are allowed, newly occupied slots are not.
+            let restored = current.tasks.map { originals[$0.id] ?? $0 }
+            for task in originals.values {
+                guard let start = task.dueAt else { continue }
+                let prior = Planner.conflicts(for: task, at: start, tasks: preview.original.tasks)
+                for other in Planner.conflicts(for: task, at: start, tasks: restored) {
+                    guard prior.contains(where: { $0.id == other.id && $0.dueAt == other.dueAt
+                        && $0.estimatedMinutes == other.estimatedMinutes }) else {
+                        throw SmartScheduleError.cannotUndo
+                    }
+                }
+            }
+            return Array(originals.values)
+        }
+        lastSchedule = nil
+    }
+
+    private func changeSchedule(reason: String, changes: (TaskDatabase.ScheduleState) throws -> [TaskItem]) throws {
+        guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
+        do {
+            tasks = try database.updateSchedule(reason: reason, changes: changes)
+        } catch {
+            refreshFromDisk()
+            throw error
+        }
+        persistenceError = nil
+        #if !TASKDECK_LOCAL_WIDGET
+        WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
+        #endif
+        TaskDeckShared.notifyDataChanged()
+    }
+
     nonisolated static func matchesBlock(_ current: TaskItem, _ expected: TaskItem) -> Bool {
         if current == expected { return true }
         // The SQLite epoch can lose a fraction of a microsecond when a newly
@@ -660,6 +766,7 @@ final class TaskStore: ObservableObject {
         guard try database.loadActiveFocus() == nil else { throw TaskDeckImportError.destinationTimer }
         try database.restoreBackup(at: backup.url)
         focusStore.clearRecordUndo()
+        lastSchedule = nil
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
@@ -685,6 +792,7 @@ final class TaskStore: ObservableObject {
         }
         try database.applyImport(preview)
         focusStore.clearRecordUndo()
+        lastSchedule = nil
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
