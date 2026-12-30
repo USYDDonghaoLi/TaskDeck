@@ -16,6 +16,7 @@ struct LogicCheck {
         try checkCorruptDatabaseProtection()
         try checkSchedulesAndWidgetCompletion()
         try checkLocalWidgetSnapshot()
+        try checkProjectReadiness()
         try checkRepeatSchedules()
         try checkDeadlinesAndSkipping()
         try checkOvernightWarnings()
@@ -62,6 +63,8 @@ struct LogicCheck {
         try checkImportPreviewAndRecovery()
         try checkCompletionStreak()
         checkLanguagePreference()
+        checkDeliveryForecast()
+        try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
 
@@ -1656,6 +1659,47 @@ struct LogicCheck {
         precondition(store.toggle(next, now: date(14, 12)) == nil && store.tasks.count == 4)
     }
 
+    @MainActor
+    private static func checkProjectReadiness() throws {
+        let now = ISO8601DateFormatter().date(from: "2027-03-01T08:00:00Z")!
+        let local = DayStamp.gregorian(.gmt)
+        var first = TaskItem(direction: "", title: "Draft", estimatedMinutes: 30, dueAt: now)
+        var last = TaskItem(direction: "", title: "Proofread", estimatedMinutes: 15, priority: .urgent,
+                            dueAt: now.addingTimeInterval(1800), reminderEnabled: true)
+        let project = UUID()
+        let deadline = now.addingTimeInterval(7200)
+        first.project = DeliveryProject(id: project, name: "Brief", deadlineAt: deadline, requires: [])
+        last.project = DeliveryProject(id: project, name: "Brief", deadlineAt: deadline, requires: [first.id])
+        let both = [first, last]
+        precondition(TaskItem.nextProjectStep(in: both, now: now)?.id == first.id)
+        precondition(!last.readyForFocus(in: [last], at: now))
+        let suggestions = SlotSuggestion.matches(tasks: both, sessions: [], activeID: nil, minutes: 30, now: now, calendar: local)
+        precondition(suggestions.map(\.task.id) == [first.id])
+        let snapshot = LocalWidgetSnapshot(tasks: both, language: .english, now: now, calendar: local)
+        let day = snapshot.day(at: now, calendar: local)!
+        precondition(day.totalCount == 2 && day.completedCount == 0 && day.blockedCount == 1)
+        precondition(day.rows.map(\.id) == [first.id])
+        let text = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        precondition(!text.contains("Brief") && !text.contains("Proofread"))
+        first.completedAt = now
+        let released = [first,last]
+        let filtered = SlotSuggestion.matches(tasks: [last], sessions: [], activeID: nil, minutes: 30, now: now,
+                                              calendar: local, workspace: released)
+        precondition(filtered.map(\.task.id) == [last.id])
+        precondition(TaskItem.nextProjectStep(in: released, now: now)?.id == last.id)
+        let allowed = NotificationManager.reminderChanges(tasks: released, pending: [], language: .english, now: now)
+        precondition(allowed.schedule.map(\.identifier) == [last.id.uuidString])
+        let locked = NotificationManager.reminderChanges(tasks: both,
+            pending: allowed.schedule.map(NotificationManager.PendingReminder.init), language: .english, now: now)
+        precondition(locked.cancel == [last.id.uuidString] && locked.schedule.isEmpty)
+        let ready = LocalWidgetSnapshot(tasks: released, language: .english, now: now, calendar: local).day(at: now, calendar: local)!
+        precondition(ready.completedCount == 1 && ready.rows.map(\.id) == [last.id])
+        first.deletedAt = now
+        precondition(!last.readyForFocus(in: [first,last], at: now))
+        last.availableAt = deadline
+        precondition(!last.readyForFocus(in: released, at: now))
+    }
+
     private static func checkLocalWidgetSnapshot() throws {
         let root = temporaryRoot("TaskDeckWidgetSnapshot")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1964,7 +2008,7 @@ struct LogicCheck {
             at: databaseURL,
             sql: "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'deleted_at'"
         )
-        precondition(schemaVersion == 11)
+        precondition(schemaVersion == 12)
         precondition(deletedColumnCount == 1)
         precondition(tasks.first?.originalEstimatedMinutes == 25)
     }
@@ -2000,7 +2044,7 @@ struct LogicCheck {
         let store = TaskStore(databaseURL: url)
         let saved = try scalarRawSQLite(at: url, sql: "SELECT original_estimated_minutes FROM tasks")
         precondition(saved == 60)
-        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v11") }) else {
+        guard let backup = try store.listBackups().first(where: { $0.url.lastPathComponent.contains("before-schema-v12") }) else {
             preconditionFailure("Missing pre-migration backup")
         }
         let prior = try TaskDatabase(url: backup.url, readOnly: true).loadTasks()
@@ -2066,8 +2110,8 @@ struct LogicCheck {
         let database = try TaskDatabase(url: url)
         let upgraded = try database.loadTasks()
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(upgraded == [task] && version == 11)
-        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v11") }!
+        precondition(upgraded == [task] && version == 12)
+        let backup = try database.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v12") }!
         let backupVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         precondition(backupVersion == 4)
         var edited = task
@@ -2126,10 +2170,10 @@ struct LogicCheck {
         precondition(legacy == [task] && legacy[0].effectiveReminderAt == date && before == unchanged)
         let db = try TaskDatabase(url: url)
         let version = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v11") }!
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v12") }!
         let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
         let afterUpgrade = try db.loadTasks()
-        precondition(version == 11 && oldVersion == 5 && afterUpgrade == [task])
+        precondition(version == 12 && oldVersion == 5 && afterUpgrade == [task])
         var custom = task
         custom.reminderAt = date.addingTimeInterval(-123)
         let inbox = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 5, reminderEnabled: true,
@@ -2167,7 +2211,7 @@ struct LogicCheck {
         let restored = try db.loadTasks()
         let runtime = try db.loadActiveFocus()
         let restoredVersion = try scalarRawSQLite(at: url, sql: "PRAGMA user_version")
-        precondition(restoredVersion == 11 && restored == [task] && runtime == active)
+        precondition(restoredVersion == 12 && restored == [task] && runtime == active)
     }
 
     private static func checkEstimateAndTimingArchive() throws {
@@ -3362,7 +3406,7 @@ extension LogicCheck {
             precondition(legacy == [task] && before == unchanged)
             let db = try TaskDatabase(url: url)
             let migrated = try db.loadTasks()
-            let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v11") }!
+            let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("before-schema-v12") }!
             let oldVersion = try scalarRawSQLite(at: backup.url, sql: "PRAGMA user_version")
             precondition(oldVersion == version && migrated == [task])
 
@@ -3819,4 +3863,106 @@ extension LogicCheck {
         let current = try db.loadScheduleState()
         precondition(current.tasks.map(\.id) == [extra.id])
     }
+
+    @MainActor
+    private static func checkDeliveryStorage() throws {
+        let root = temporaryRoot("TaskDeckDelivery")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("db.sqlite3")
+        let zone = DayStamp.gregorian(.gmt)
+        let day = zone.startOfDay(for: DayStamp.date("2026-03-13", calendar: zone)!)
+        func at(_ hour: Int, _ minutes: Int = 0) -> Date { day.addingTimeInterval(Double(hour * 60 + minutes) * 60) }
+        let db = try TaskDatabase(url: url)
+        let first = TaskItem(direction: "", title: "Outline", estimatedMinutes: 30, createdAt: at(1))
+        let second = TaskItem(direction: "", title: "Draft", estimatedMinutes: 90, createdAt: at(2))
+        let last = TaskItem(direction: "", title: "Proof", estimatedMinutes: 30, createdAt: at(3))
+        let other = TaskItem(direction: "", title: "Material", estimatedMinutes: 30, dueAt: at(10,30), createdAt: at(4))
+        let original = [first,second,last,other]
+        try db.replaceTasks(original)
+        try executeRawSQLite(at: url, sql: "ALTER TABLE tasks DROP COLUMN delivery_project; ALTER TABLE tasks DROP COLUMN series_timing; PRAGMA user_version = 10;")
+        let store = TaskStore(databaseURL: url, calendar: zone)
+        precondition(store.tasks == original)
+        let id = UUID(), deadline = at(11,30)
+        let links = [first.id:[], second.id:[first.id], last.id:[second.id]]
+        var cycle = links
+        cycle[first.id] = [last.id]
+        do {
+            try store.saveProject(id: id, name: "Article", deadlineAt: deadline, members: cycle, expected: store.tasks)
+            preconditionFailure("Accepted cycle")
+        } catch SmartScheduleError.invalidSelection {}
+        try store.saveProject(id: id, name: "Article", deadlineAt: deadline, members: links, expected: store.tasks)
+        let saved = store.tasks
+        let reopened = TaskStore(databaseURL: url, calendar: zone)
+        precondition(saved == reopened.tasks && saved[1].isBlocked(in: saved))
+        let preview = try store.previewDelivery(id: id, startMinute: 540, endMinute: 720, busy: [], focusUntil: nil, now: at(8))
+        precondition(preview.options.count == 2 && store.tasks == saved)
+        do {
+            _ = try store.applyDelivery(preview, index: 1, busy: [DateInterval(start:at(9),end:at(10))], focusUntil: nil, now: at(8))
+            preconditionFailure("Accepted stale preview")
+        } catch SmartScheduleError.stale {}
+        let undo = try store.applyDelivery(preview, index: 1, busy: [], focusUntil: nil, now: at(8))
+        let moved = try db.loadTasks()
+        precondition(moved.map(\.dueAt) == [at(9),at(9,30),at(11),at(11,30)])
+        precondition(moved[3].plannedBlocks.isEmpty)
+        try store.undoDelivery(undo, busy: [], focusUntil: nil)
+        precondition(store.tasks == saved)
+        store.delete(saved[2])
+        var reduced = links
+        reduced.removeValue(forKey: last.id)
+        let exact = deadline.addingTimeInterval(15)
+        try store.saveProject(id: id, name: "Release", deadlineAt: exact, members: reduced, expected: store.tasks)
+        let restored = store.restore(store.tasks[2])!
+        precondition(restored.project?.name == "Release" && restored.project?.requires == [second.id])
+        precondition(restored.project?.deadlineAt == exact && restored.isBlocked(in: store.tasks))
+    }
+
+    private static func checkDeliveryForecast() {
+        let zone = DayStamp.gregorian(.gmt)
+        let day = zone.startOfDay(for: DayStamp.date("2026-03-13", calendar: zone)!)
+        func at(_ hour: Int, _ minutes: Int = 0) -> Date { day.addingTimeInterval(Double(hour * 60 + minutes) * 60) }
+        let id = UUID()
+        func step(_ name: String, _ minutes: Int, after: [UUID] = []) -> TaskItem {
+            var item = TaskItem(direction: "", title: name, estimatedMinutes: minutes, createdAt: day)
+            item.project = DeliveryProject(id: id, name: "Article", deadlineAt: at(11,30), requires: after)
+            return item
+        }
+        var first = step("Outline", 30)
+        var draft = step("Draft", 90, after: [first.id])
+        var proof = step("Proofread", 30, after: [draft.id])
+        var other = TaskItem(direction: "", title: "Sort material", estimatedMinutes: 30,
+                             dueAt: at(10,30), createdAt: day)
+        func forecast(_ records: [FocusSession] = [], busy: [DateInterval] = []) -> [DeliveryOption] {
+            DeliveryPlanner.forecast(tasks: [proof, draft, other, first], sessions: records, active: nil, id: id,
+                                     now: at(8), startMinute: 540, endMinute: 720, busy: busy, calendar: zone)
+        }
+        let result = forecast()
+        precondition(result.count == 2 && result[0].finish == at(12) && result[0].latestStart == nil)
+        precondition(result[0].shortage == 30 && result[0].parts[draft.id]?.map(\.minutes) == [60, 30])
+        precondition(result[1].finish == at(11,30) && result[1].latestStart == at(9) && result[1].shortage == 0)
+        precondition(result[1].moved == other.id && result[1].parts[other.id]?.first?.startAt == at(11,30))
+        precondition(result[1].parts[proof.id]?.first?.startAt == at(11))
+        first.project?.requires = [proof.id]
+        precondition(forecast().first?.reason == "blocked")
+        first.project?.requires = []
+        first.deletedAt = at(7)
+        precondition(forecast().first?.reason == "blocked")
+        first.deletedAt = nil
+        first.completedAt = at(8)
+        other.scheduleLocked = true
+        draft.availableAt = at(9,15)
+        let records = [FocusSession(taskID: draft.id, taskTitle: draft.title, direction: "",
+                                    startedAt: at(7), endedAt: at(7,45), durationSeconds: 2700)]
+        let meeting = [DateInterval(start: at(10), end: at(10,30))]
+        proof.dueAt = at(11)
+        proof.scheduleLocked = true
+        let locked = forecast(records, busy: meeting)
+        precondition(locked.count == 1 && locked[0].finish == at(11,30) && locked[0].latestStart == at(9,15))
+        precondition(locked[0].parts[first.id] == nil && locked[0].parts[draft.id]?.first?.minutes == 45)
+        precondition(forecast(records + records).first?.reason == "estimate")
+        draft.availableAt = at(9,16)
+        precondition(forecast(records, busy: meeting).first?.reason == "capacity")
+        proof.dueAt = at(10)
+        precondition(forecast(records, busy: meeting).first?.reason == "locked")
+    }
+
 }

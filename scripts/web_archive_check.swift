@@ -30,6 +30,8 @@ struct WebArchiveCheck {
             try verifyRecords(URL(fileURLWithPath: arguments[2]))
         case "block-source", "block-import", "block-fallback":
             try verifyHandoff(arguments[1], databaseURL: URL(fileURLWithPath: arguments[2]))
+        case "delivery":
+            try verifyDelivery(zone: arguments[2])
         case "timeline":
             try verifyTimeline(zone: arguments[2])
         case "verify":
@@ -56,6 +58,50 @@ struct WebArchiveCheck {
             verifyEdits(edited, original: original)
         default:
             preconditionFailure("Expected export, verify, records, planning or timeline")
+        }
+    }
+
+    private struct DeliveryFixture: Decodable {
+        struct Busy: Decodable { let startAt, endAt: Date }
+        struct Option: Decodable {
+            let parts: [String: [ScheduledPart]]
+            let finish, latestStart: Date?
+            let moved: UUID?
+            let shortage: Int
+            let reason: String?
+        }
+        let archive: String
+        let id: UUID
+        let now: Date
+        let start, end: Int
+        let busy: [Busy]
+        let options: [Option]
+    }
+
+    private static func verifyDelivery(zone: String) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let fixtures = try decoder.decode([DeliveryFixture].self, from: input)
+        let calendar = DayStamp.gregorian(TimeZone(identifier: zone)!)
+        for (i, fixture) in fixtures.enumerated() {
+            guard case .archive(let file) = try TaskDeckArchiveCodec.decode(Data(fixture.archive.utf8)),
+                  file.schemaVersion == 10 else { preconditionFailure("Expected a project archive") }
+            let actual = DeliveryPlanner.forecast(tasks: file.tasks, sessions: file.focusSessions, active: file.activeFocus,
+                                                  id: fixture.id, now: fixture.now, startMinute: fixture.start,
+                                                  endMinute: fixture.end, busy: fixture.busy.map {
+                                                      DateInterval(start: $0.startAt, end: $0.endAt)
+                                                  }, calendar: calendar)
+            let expected = fixture.options.map { option in
+                let parts = Dictionary(uniqueKeysWithValues: option.parts.map { (UUID(uuidString: $0.key)!, $0.value) })
+                return DeliveryOption(parts: parts, finish: option.finish, latestStart: option.latestStart,
+                                      shortage: option.shortage, moved: option.moved, reason: option.reason)
+            }
+            precondition(actual == expected, "Project schedule mismatch for (zone) fixture (i)")
+            if i == 0 {
+                let export = TaskDeckArchive(tasks: file.tasks, focusSessions: file.focusSessions, activeFocus: file.activeFocus)
+                FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(export))
+            }
         }
     }
 

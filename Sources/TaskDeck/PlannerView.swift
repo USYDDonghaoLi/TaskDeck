@@ -2179,3 +2179,539 @@ private struct PlannerTimeline: View {
         return range.days[index].slot(at: day.offset(block.start) + translation.height, calendar: calendar)
     }
 }
+
+// Project definitions and proposed bookings stay separate. Changing a draft
+// never writes task dates, and the previous preview cannot be applied to it.
+private struct DeliveryDraft: Equatable {
+    var id = UUID()
+    var name = ""
+    var deadline = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0,
+                                         of: TaskSchedule.tomorrowMorning()) ?? TaskSchedule.tomorrowMorning()
+    var members = [UUID: [UUID]]()
+
+    var unresolved: Bool { members.values.contains { ids in ids.contains { members[$0] == nil } } }
+
+    var cyclic: Bool {
+        var pending = Set(members.keys)
+        while !pending.isEmpty {
+            let ready = pending.filter { pending.isDisjoint(with: members[$0] ?? []) }
+            if ready.isEmpty { return true }
+            pending.subtract(ready)
+        }
+        return false
+    }
+
+    var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+struct DeliveryProjectsView: View {
+    private enum Decision: Identifiable, Hashable {
+        case close, change(UUID?), dissolve, apply(Int)
+        var id: Self { self }
+    }
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var notifications: NotificationManager
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var availability = CalendarAvailability.shared
+    @State private var snapshot = [TaskItem]()
+    @State private var original = DeliveryDraft()
+    @State private var draft = DeliveryDraft()
+    @State private var loaded = false
+    @State private var decision: Decision?
+    @State private var query = ""
+    @State private var start = 540
+    @State private var end = 1020
+    @State private var preview: DeliveryPreview?
+    @State private var rollback: DeliveryUndo?
+    @State private var message = ""
+    @State private var failed = false
+    @State private var showCalendar = false
+
+    private var calendar: Calendar { DayStamp.gregorian(.current) }
+    private var dirty: Bool { loaded && draft != original }
+    private var existing: Bool { !original.members.isEmpty }
+    private var stale: Bool { loaded && (snapshot != store.tasks || store.persistenceError != nil) }
+    private var members: [TaskItem] { snapshot.filter { !$0.isDeleted && draft.members[$0.id] != nil } }
+    private var projects: [DeliveryProject] {
+        var ids = Set<UUID>()
+        return snapshot.compactMap { task -> DeliveryProject? in
+            guard !task.isDeleted, let project = task.project, ids.insert(project.id).inserted else { return nil }
+            return project
+        }.sorted { $0.deadlineAt < $1.deadlineAt }
+    }
+
+    private var issue: String? {
+        if draft.cleanName.utf16.count > 120 { return language.text("项目名称过长，最多 120 个字符。", "Use a shorter name (120 UTF-16 units).") }
+        if draft.members.count > 128 { return language.text("项目最多包含 128 项任务。", "A project can include up to 128 tasks.") }
+        if draft.unresolved { return language.text("请重新加入缺失的前置任务，或明确移除对应依赖。", "Re-add missing prerequisites or remove their links.") }
+        if draft.cyclic { return language.text("存在循环依赖，请调整前置任务。", "Break the dependency cycle before saving.") }
+        return nil
+    }
+
+    var body: some View {
+        let size = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1000, height: 780)
+        VStack(spacing: 0) {
+            header
+            Divider()
+            HStack(spacing: 0) {
+                editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Divider()
+                forecast.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(DeckTheme.panel)
+            }
+            Divider()
+            footer
+        }
+        .frame(width: min(930, max(720, size.width - 80)), height: min(720, max(450, size.height - 100)))
+        .font(.system(size: 13))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+        .environment(\.calendar, calendar)
+        .environment(\.locale, language.current.locale)
+        .interactiveDismissDisabled(dirty)
+        .onAppear {
+            guard !loaded else { return }
+            store.refreshFromDisk()
+            snapshot = store.tasks
+            load(projects.first?.id)
+        }
+        .onChange(of: draft) { _ in preview = nil }
+        .onChange(of: start) { _ in preview = nil }
+        .onChange(of: end) { _ in preview = nil }
+        .onChange(of: availability.revision) { _ in preview = nil }
+        .onChange(of: focus.active) { _ in preview = nil }
+        .onChange(of: store.tasks) { _ in preview = nil }
+        .alert(item: $decision, content: confirmation)
+    }
+
+    private var header: some View {
+        HStack {
+            Label(language.text("项目试排", "Projects"), systemImage: "rectangle.3.group")
+                .font(.system(size: 16, weight: .semibold))
+            if !projects.isEmpty {
+                Menu {
+                    ForEach(projects, id: \.id) { project in
+                        Button(project.name + " · " + PlannerText.stamp(project.deadlineAt, calendar: calendar)) {
+                            if draft.id != project.id { request(.change(project.id)) }
+                        }
+                    }
+                } label: {
+                    Text(existing ? original.name : language.text("选择项目", "Choose project")).lineLimit(1)
+                }.frame(maxWidth: 300)
+            }
+            Spacer()
+            Button { request(.change(nil)) } label: {
+                Label(language.text("新建项目", "New project"), systemImage: "plus")
+            }
+            Button(language.text("完成", "Done")) { request(.close) }.keyboardShortcut(.cancelAction)
+        }.padding(16)
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField(language.text("项目名称", "Project name"), text: $draft.name)
+                .textFieldStyle(.roundedBorder)
+            DatePicker(language.text("交付时间", "Deliver by"), selection: $draft.deadline,
+                       displayedComponents: [.date, .hourAndMinute]).datePickerStyle(.field)
+            if let issue {
+                Text(issue).foregroundStyle(DeckTheme.warning).fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text(language.format("项目任务 · %d", "Project tasks · %d", draft.members.count)).fontWeight(.semibold)
+                    if members.isEmpty {
+                        Text(language.text("从下方选择已有的单次任务，再为每项指定前置任务。",
+                                           "Choose existing one-off tasks below, then set their prerequisites."))
+                            .foregroundStyle(DeckTheme.muted)
+                    }
+                    ForEach(members) { task in memberRow(task) }
+                    Divider()
+                    TextField(language.text("筛选可加入的任务", "Find tasks to add"), text: $query)
+                        .textFieldStyle(.roundedBorder)
+                    let choices = candidates
+                    if choices.isEmpty {
+                        Text(language.text("没有符合条件的任务。可先在主窗口添加单次任务。",
+                                           "No matching tasks. Add one-off tasks in the main window."))
+                            .foregroundStyle(DeckTheme.muted)
+                    }
+                    ForEach(choices) { task in
+                        Button {
+                            draft.members[task.id] = task.project?.requires ?? []
+                            query = ""
+                        } label: {
+                            HStack {
+                                Image(systemName: "plus.circle").foregroundStyle(DeckTheme.cyan)
+                                Text(task.title).lineLimit(2)
+                                Spacer()
+                                Text(task.direction).lineLimit(1).foregroundStyle(DeckTheme.muted)
+                                Text(DailyPlan.duration(task.estimatedMinutes)).monospacedDigit()
+                            }
+                            .frame(minHeight: 26).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(task.title)
+                    }
+                }.padding(.trailing, 8)
+            }
+            HStack {
+                if existing {
+                    Button(language.text("解散项目", "Dissolve project"), role: .destructive) { decision = .dissolve }
+                        .disabled(stale)
+                }
+                Spacer()
+                Button(language.text("保存项目", "Save project")) { save(dissolve: false) }
+                    .disabled(stale || !dirty || !TaskItem.hasTitle(draft.cleanName) || draft.members.isEmpty || issue != nil)
+            }
+        }.padding(16)
+    }
+
+    private var candidates: [TaskItem] {
+        snapshot.filter { task in
+            !task.isDeleted && task.recurrence == .none && draft.members[task.id] == nil
+                && (task.project == nil || task.project?.id == draft.id) && (!task.isCompleted || task.project?.id == draft.id)
+                && (query.isEmpty || task.title.localizedCaseInsensitiveContains(query) || task.direction.localizedCaseInsensitiveContains(query))
+        }.sorted(by: SmartSchedule.ordered)
+    }
+
+    private func memberRow(_ task: TaskItem) -> some View {
+        let requires = draft.members[task.id] ?? []
+        let blocked = dirty ? requires.contains { id in !members.contains { $0.id == id && $0.isCompleted } }
+            : task.isBlocked(in: snapshot)
+        let waiting = task.isWaiting(at: Date())
+        let status = task.isCompleted ? language.text("已完成", "Done") : blocked ? language.text("等待前置", "Blocked")
+            : waiting ? language.text("未到时间", "Waiting") : language.text("可开始", "Ready")
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(task.title).fontWeight(.medium).lineLimit(2).help(task.title)
+                if task.scheduleLocked { Image(systemName: "lock.fill").foregroundStyle(DeckTheme.muted) }
+                Spacer()
+                Button { draft.members.removeValue(forKey: task.id) } label: {
+                    Image(systemName: "minus.circle")
+                }.buttonStyle(.plain).help(language.text("移出项目，保留任务", "Remove from project and keep task"))
+            }
+            HStack(spacing: 8) {
+                Text(status).foregroundStyle(task.isCompleted ? DeckTheme.muted : blocked || waiting ? DeckTheme.warning : DeckTheme.lime)
+                Text(DailyPlan.duration(task.estimatedMinutes)).monospacedDigit()
+                if !task.direction.isEmpty { Text(task.direction).foregroundStyle(DeckTheme.muted).lineLimit(1) }
+            }.font(.caption)
+            ForEach(requires.filter { draft.members[$0] == nil }, id: \.self) { missing in
+                HStack {
+                    let title = snapshot.first(where: { $0.id == missing && !$0.isDeleted })?.title ?? String(missing.uuidString.prefix(8))
+                    Text(language.text("缺少前置 · ", "Missing · ") + title).lineLimit(2).foregroundStyle(DeckTheme.warning)
+                    Spacer()
+                    Button(language.text("移除依赖", "Remove link")) { draft.members[task.id]?.removeAll { $0 == missing } }
+                }
+            }
+            if draft.members.count > 1 {
+                DisclosureGroup(language.format("前置任务 · %d", "Prerequisites · %d", requires.count)) {
+                    ForEach(members.filter { $0.id != task.id }) { other in
+                        Toggle(isOn: Binding(get: { draft.members[task.id]?.contains(other.id) == true }, set: { required in
+                            draft.members[task.id]?.removeAll { $0 == other.id }
+                            if required { draft.members[task.id]?.append(other.id) }
+                        })) {
+                            Text(other.title).lineLimit(2).help(other.title)
+                        }.toggleStyle(.checkbox).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.font(.system(size: 12))
+            }
+        }.deckPanel(padding: 10)
+    }
+
+    private var forecast: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(language.text("未来 14 天", "Next 14 days")).fontWeight(.semibold)
+                Spacer()
+                Button { showCalendar = true } label: {
+                    Label(language.text("日历", "Calendars"), systemImage: "calendar")
+                }.popover(isPresented: $showCalendar) { CalendarSettings(bounds: horizon) }
+            }
+            HStack {
+                Text(language.text("每日试排", "Daily hours"))
+                Spacer()
+                hour($start, first: 0, label: language.text("开始", "Start"))
+                Text("–")
+                hour($end, first: 15, label: language.text("结束", "End"))
+            }
+            Text(language.text("每天使用以上时段，含周末，不自动扣除午休。试排不会改动日程。",
+                               "These hours apply daily, including weekends, with no lunch break. Preview keeps your schedule unchanged."))
+                .foregroundStyle(DeckTheme.muted).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Text(availability.selected.isEmpty ? language.text("未选择日历，仅检查 TaskDeck。", "No calendars selected. Checking TaskDeck only.")
+                : language.text("避开所选日历的忙时。", "Avoid selected calendar events."))
+                .font(.caption).foregroundStyle(DeckTheme.muted)
+            if let until = focus.runningGoalEnd, until > Date() {
+                Text(language.text("计时占用至 ", "Running timer until ") + PlannerText.stamp(until, calendar: calendar))
+                    .font(.caption).foregroundStyle(DeckTheme.violet)
+            }
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if !existing || dirty {
+                        hint(language.text("先保存项目和依赖，再比较可行的安排。", "Save the project and prerequisites to compare plans."))
+                    } else if members.allSatisfy(\.isCompleted) {
+                        hint(language.text("所有项目任务均已完成。", "All project tasks are complete."))
+                    } else if start >= end {
+                        hint(language.text("结束时间必须晚于开始时间。", "End must be after start."))
+                    } else if let preview, !preview.options.isEmpty {
+                        ForEach(preview.options.indices, id: \.self) { index in
+                            optionCard(preview.options[index], index: index)
+                        }
+                    } else {
+                        hint(language.text("先看保留其他安排时预计何时交付。若能挪动一项腾出时间，再比较调整的代价。",
+                                           "Check when the project could finish. If moving another booking helps, compare both plans."))
+                    }
+                }.padding(.trailing, 6).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button { predict() } label: {
+                Text(language.text("试排项目", "Preview delivery")).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(DeckTheme.cyan).foregroundStyle(DeckTheme.void)
+            .disabled(stale || !existing || dirty || start >= end || members.allSatisfy(\.isCompleted) || issue != nil)
+        }.padding(16)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+    }
+
+    private func hour(_ minute: Binding<Int>, first: Int, label: String) -> some View {
+        Picker(label, selection: minute) {
+            ForEach(0..<96, id: \.self) { index in
+                let value = first + index * 15
+                Text(String(format: "%02d:%02d", value / 60, value % 60)).tag(value)
+            }
+        }.labelsHidden().frame(width: 90).monospacedDigit().accessibilityLabel(label)
+    }
+
+    private func reason(_ code: String) -> String {
+        switch code {
+        case "blocked": return language.text("请补齐前置任务并检查依赖。", "Check missing or blocked prerequisites.")
+        case "estimate": return language.text("有任务估时已用完，请补充剩余工时。", "Update remaining work on tasks that have used their estimate.")
+        case "active": return language.text("请先结束项目任务的计时再试排。", "Finish the active project timer before planning.")
+        case "bounds": return language.text("请检查交付时间和 14 天试排范围。", "Check the delivery time and 14-day horizon.")
+        case "locked": return language.text("请在智能排期中检查锁定时段。", "Review locks in Smart schedule.")
+        default: return language.text("当前时段内未找到完整方案。可扩大每日时段或调整交付时间。",
+                                      "No complete plan found. Try longer hours or a different deadline.")
+        }
+    }
+
+    private func timing(_ finish: Date) -> String {
+        let delta = draft.deadline.timeIntervalSince(finish)
+        let minutes = Int(floor(delta / 60))
+        if minutes < 0 { return language.format("预计晚 %d 分钟", "%d min late", -minutes) }
+        if minutes == 0 { return language.text("没有缓冲", "No buffer") }
+        return language.format("余量 %d 分钟", "%d min to spare", minutes)
+    }
+
+    private func hasMoves(_ option: DeliveryOption) -> Bool {
+        snapshot.contains { task in
+            guard let parts = option.parts[task.id], !parts.isEmpty else { return false }
+            return task.scheduleParts != parts
+        }
+    }
+
+    private func optionCard(_ option: DeliveryOption, index: Int) -> some View {
+        let moved = option.moved.flatMap { id in snapshot.first { $0.id == id } }
+        let heading = moved == nil ? language.text("保留其他安排", "Keep other bookings") : language.text("移动一项", "Move one booking")
+        let parts = option.parts.keys.sorted { a, b in
+            (option.parts[a]?.first?.startAt ?? .distantFuture) < (option.parts[b]?.first?.startAt ?? .distantFuture)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text((index == 0 ? "A  " : "B  ") + heading).fontWeight(.semibold)
+            if let moved {
+                Text(language.text("调整 · ", "Move · ") + moved.title).foregroundStyle(DeckTheme.violet)
+                Text(language.text("原计划 · ", "Before · ") + PlannerText.span(moved, calendar: calendar, language: language.current))
+                    .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
+            }
+            if option.shortage > 0 {
+                Text(language.format("交付前还缺 %d 分钟", "%d min short before delivery", option.shortage))
+                    .foregroundStyle(DeckTheme.warning)
+            }
+            if let note = option.reason {
+                Text(reason(note)).foregroundStyle(DeckTheme.warning)
+            } else if let finish = option.finish {
+                Text(language.text("预计交付 · ", "Finish · ") + PlannerText.stamp(finish, calendar: calendar))
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                Text(timing(finish)).foregroundStyle(finish >= draft.deadline ? DeckTheme.warning : DeckTheme.lime)
+                if let latest = option.latestStart {
+                    Text(language.text("最晚开始 · ", "Latest start · ") + PlannerText.stamp(latest, calendar: calendar))
+                        .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.violet)
+                }
+                Divider()
+                ForEach(parts, id: \.self) { id in
+                    if let task = snapshot.first(where: { $0.id == id }) {
+                        Text(task.title).fontWeight(.medium)
+                            .foregroundStyle(id == option.moved ? DeckTheme.violet : DeckTheme.text)
+                        ForEach(option.parts[id] ?? [], id: \.self) { part in
+                            let finish = calendar.isDate(part.startAt, inSameDayAs: part.end)
+                                ? PlannerText.localTime(part.end, calendar: calendar) : PlannerText.stamp(part.end, calendar: calendar)
+                            Text(PlannerText.stamp(part.startAt, calendar: calendar) + " – " + finish)
+                                .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
+                        }
+                    }
+                }
+                if hasMoves(option) {
+                    Button(language.text("应用此方案", "Apply this plan")) { decision = .apply(index) }
+                        .disabled(stale || dirty)
+                } else {
+                    Text(language.text("计划已一致，无需调整。", "Already scheduled. No changes needed."))
+                        .foregroundStyle(DeckTheme.muted)
+                }
+            } else {
+                Text(reason("capacity")).foregroundStyle(DeckTheme.warning)
+            }
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var footer: some View {
+        HStack {
+            if stale {
+                Text(language.text("任务已更改，请重新载入。", "Tasks changed. Reload before continuing."))
+                    .foregroundStyle(DeckTheme.warning)
+                Button(language.text("重新载入", "Reload")) { request(.change(draft.id)) }
+            } else {
+                Text(message).foregroundStyle(failed ? DeckTheme.warning : DeckTheme.lime)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if rollback?.projectID == draft.id {
+                Button(language.text("撤销上次试排", "Undo last plan")) { undo() }.disabled(stale || dirty)
+            }
+        }.font(.system(size: 12)).frame(minHeight: 22).padding(12)
+    }
+
+    private var horizon: DateInterval {
+        let day = calendar.startOfDay(for: Date())
+        return DateInterval(start: day, end: calendar.date(byAdding: .day, value: 14, to: day) ?? day)
+    }
+
+    private func request(_ action: Decision) {
+        if dirty { decision = action } else { perform(action) }
+    }
+
+    private func perform(_ action: Decision) {
+        switch action {
+        case .close: dismiss()
+        case .change(let id): load(id)
+        case .dissolve: save(dissolve: true)
+        case .apply(let index): apply(index)
+        }
+    }
+
+    private func confirmation(_ action: Decision) -> Alert {
+        let title: String, detail: String, accept: Alert.Button
+        switch action {
+        case .dissolve:
+            title = language.text("解散项目？", "Dissolve project?")
+            detail = language.text("仅移除项目和任务依赖，保留任务、计划与计时。", "Tasks, bookings and focus records stay. Project links are removed.")
+            accept = .destructive(Text(language.text("解散项目", "Dissolve project"))) { perform(action) }
+        case .apply(let index):
+            guard let options = preview?.options, options.indices.contains(index), let finish = options[index].finish else {
+                return Alert(title: Text(language.text("请重新试排。", "Preview again.")))
+            }
+            title = language.text("确认应用方案？", "Apply this plan?")
+            detail = PlannerText.stamp(finish, calendar: calendar) + " · " + timing(finish) + "\n"
+                + language.text("将更新以上任务的计划和相关提醒。可在此窗口撤销上次排期。",
+                                "Updates the listed tasks and related reminders. Undo is available in this window.")
+            accept = .default(Text(language.text("确认应用", "Apply"))) { perform(action) }
+        case .close, .change:
+            title = language.text("放弃未保存的修改？", "Discard unsaved changes?")
+            detail = language.text("已保存的项目和任务不会改变。", "Saved projects and tasks stay unchanged.")
+            accept = .destructive(Text(language.text("放弃修改", "Discard"))) { perform(action) }
+        }
+        return Alert(title: Text(title), message: Text(detail), primaryButton: accept, secondaryButton: .cancel(Text(language.text("取消", "Cancel"))))
+    }
+
+    private func load(_ id: UUID?) {
+        store.refreshFromDisk()
+        snapshot = store.tasks
+        var next = DeliveryDraft()
+        if let id, let project = projects.first(where: { $0.id == id }) {
+            next.id = id
+            next.name = project.name
+            next.deadline = project.deadlineAt
+            for task in snapshot where !task.isDeleted && task.project?.id == id {
+                next.members[task.id] = task.project?.requires ?? []
+            }
+        }
+        original = next
+        draft = next
+        loaded = true
+        query = ""
+        preview = nil
+        message = ""
+        failed = false
+    }
+
+    private func save(dissolve: Bool) {
+        guard !stale, dissolve || (!draft.members.isEmpty && issue == nil && TaskItem.hasTitle(draft.cleanName)) else { return }
+        do {
+            let project = dissolve ? original : draft
+            try store.saveProject(id: project.id, name: project.cleanName, deadlineAt: project.deadline,
+                                  members: dissolve ? [:] : project.members, expected: snapshot)
+            rollback = nil
+            load(dissolve ? nil : project.id)
+            notifications.reconcileTaskReminders()
+            message = dissolve ? language.text("项目已解散，任务已保留。", "Project dissolved. Tasks kept.")
+                : language.text("项目已保存，可开始试排。", "Project saved. Ready to preview.")
+        } catch {
+            reject(language.text("项目未保存，请检查成员和依赖并重新载入。", "Project not saved. Check members and links, then reload."))
+        }
+    }
+
+    private func busy() -> [DateInterval]? {
+        guard let spans = availability.intervals(in: horizon, fresh: true) else {
+            reject(language.text("无法读取所选日历，请检查权限或清除日历选择。", "Check calendar access or clear selected calendars."))
+            return nil
+        }
+        return spans
+    }
+
+    private func predict() {
+        guard !stale, !dirty, existing, let spans = busy() else { return }
+        do {
+            preview = try store.previewDelivery(id: draft.id, startMinute: start, endMinute: end,
+                                                busy: spans, focusUntil: focus.runningGoalEnd)
+            failed = false
+            message = preview?.options.isEmpty == true ? reason("capacity") : ""
+        } catch {
+            reject(language.text("试排未完成，请核对项目、时段和计时。", "Check the project, hours and timer, then preview again."))
+        }
+    }
+
+    private func apply(_ index: Int) {
+        guard let preview, preview.options.indices.contains(index), !dirty, !stale, let spans = busy() else { return }
+        do {
+            rollback = try store.applyDelivery(preview, index: index, busy: spans, focusUntil: focus.runningGoalEnd)
+            load(draft.id)
+            notifications.reconcileTaskReminders()
+            message = language.text("已应用。可在此窗口撤销上次排期。", "Applied. Undo is available in this window.")
+        } catch {
+            reject(language.text("未应用，任务、计时或日历可能已更改，请重新试排。", "Not applied. Check tasks, timer and calendars, then preview again."))
+        }
+    }
+
+    private func undo() {
+        guard !stale, !dirty, let rollback, let spans = busy() else { return }
+        do {
+            try store.undoDelivery(rollback, busy: spans, focusUntil: focus.runningGoalEnd)
+            self.rollback = nil
+            load(draft.id)
+            notifications.reconcileTaskReminders()
+            message = language.text("已恢复原计划。", "Previous schedule restored.")
+        } catch {
+            reject(language.text("任务、计时或日历已变化，无法撤销。", "Tasks, timer or calendar changed. Could not undo."))
+        }
+    }
+
+    private func reject(_ text: String) {
+        store.refreshFromDisk()
+        focus.refreshFromDatabase()
+        preview = nil
+        failed = true
+        message = text
+    }
+}

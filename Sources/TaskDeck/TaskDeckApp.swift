@@ -16,10 +16,16 @@ struct TaskDeckApp: App {
     @StateObject private var focusHUD: FocusHUDController
     @StateObject private var quickCapture: QuickCaptureController
     private let widgetUpdates: AnyCancellable
+    private let reminderUpdates: AnyCancellable
 
     init() {
         let store = TaskStore()
         let notifications = NotificationManager()
+        // Editing, reopening or completing a prerequisite changes the reminder
+        // eligibility of other tasks without modifying those tasks themselves.
+        reminderUpdates = store.$tasks.removeDuplicates().dropFirst().sink { [weak notifications] _ in
+            notifications?.reconcileTaskReminders()
+        }
         let focus = FocusStore()
         let language = LanguageStore()
         #if TASKDECK_LOCAL_WIDGET
@@ -195,7 +201,7 @@ struct TaskDeckApp: App {
 
     private func switchToRecentTask() {
         guard let activeTaskID = focus.active?.taskID else { return }
-        let pending = store.pendingTasks.filter { $0.id != activeTaskID }
+        let pending = store.focusCandidates.filter { $0.id != activeTaskID }
         let recent = focusExperience.recentTaskIDs
             .compactMap { id in pending.first { $0.id == id } }
             .first
@@ -1371,7 +1377,7 @@ private struct FocusTaskSwitcherPopover: View {
     private var candidates: [TaskItem] {
         guard let activeTaskID = focus.active?.taskID else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.pendingTasks.filter { task in
+        return store.focusCandidates.filter { task in
             guard task.id != activeTaskID else { return false }
             return query.isEmpty
                 || task.title.localizedCaseInsensitiveContains(query)
@@ -1450,7 +1456,8 @@ private struct FocusTaskSwitcherPopover: View {
     }
 
     private func switchTo(_ task: TaskItem) {
-        guard focus.switchTo(task) else { return }
+        guard let current = store.focusCandidates.first(where: { $0.id == task.id }),
+              focus.switchTo(current) else { return }
         experience.recordRecentTask(task.id)
         searchText = ""
         isPresented = false

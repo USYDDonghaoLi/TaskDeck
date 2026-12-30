@@ -441,7 +441,7 @@ struct FocusFinishButton: View {
 
     private var nextTask: TaskItem? {
         guard let activeTaskID = focus.active?.taskID else { return nil }
-        return store.pendingTasks.first { $0.id != activeTaskID }
+        return store.focusCandidates.first { $0.id != activeTaskID }
     }
 
     private func finish(_ action: FocusFinishAction) {

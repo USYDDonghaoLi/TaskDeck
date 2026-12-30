@@ -174,7 +174,7 @@ struct SlotSuggestion: Equatable, Sendable {
 
     static func matches(
         tasks: [TaskItem], sessions: [FocusSession], activeID: UUID?, minutes: Int,
-        now: Date = Date(), calendar: Calendar = .current
+        now: Date = Date(), calendar: Calendar = .current, workspace: [TaskItem]? = nil
     ) -> [SlotSuggestion] {
         guard minutes > 0, let tomorrow = calendar.dateInterval(of: .day, for: now)?.end else { return [] }
         let limit = min(minutes, TaskItem.maximumEstimatedMinutes) * 60
@@ -183,7 +183,7 @@ struct SlotSuggestion: Equatable, Sendable {
             recorded[session.taskID, default: 0] += session.durationSeconds
         }
         return tasks.compactMap { task -> SlotSuggestion? in
-            guard !task.isCompleted, !task.isDeleted, task.id != activeID, !task.isWaiting(at: now),
+            guard task.id != activeID, task.readyForFocus(in: workspace ?? tasks, at: now),
                   task.visibleStart(on: now, calendar: calendar).map({ $0 < tomorrow }) ?? true else { return nil }
             let remaining = task.estimatedMinutes * 60 - recorded[task.id, default: 0]
             guard remaining > 0, remaining <= limit else { return nil }
@@ -398,6 +398,11 @@ final class TaskStore: ObservableObject {
         activeTasks.filter { !$0.isCompleted }.sorted(by: TaskItem.displayOrder)
     }
 
+    var focusCandidates: [TaskItem] {
+        let now = Date()
+        return pendingTasks.filter { $0.readyForFocus(in: tasks, at: now) }
+    }
+
     func dailyPlan(on date: Date = Date(), budgetMinutes: Int = DailyPlan.defaultBudget) -> DailyPlan {
         DailyPlan(tasks: tasks, on: date, calendar: calendar, budgetMinutes: budgetMinutes)
     }
@@ -512,6 +517,7 @@ final class TaskStore: ObservableObject {
             // Apply editable fields to the stored record so even a rebuilt draft
             // cannot replace its original estimate or recurrence history.
             var current = persistedTasks[index]
+            guard current.project == task.project, current.project == nil || task.recurrence == .none else { return false }
             current.direction = task.direction.trimmingCharacters(in: .whitespacesAndNewlines)
             current.title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
             current.notes = task.notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -775,7 +781,7 @@ final class TaskStore: ObservableObject {
               current.notes == expected.notes, current.priority == expected.priority,
               current.estimatedMinutes == expected.estimatedMinutes,
               current.originalEstimatedMinutes == expected.originalEstimatedMinutes,
-              current.seriesTiming == expected.seriesTiming, current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
+              current.project == expected.project, current.seriesTiming == expected.seriesTiming, current.recurrenceAnchorDay == expected.recurrenceAnchorDay,
               same(current.recurrenceOriginAt, expected.recurrenceOriginAt), same(current.availableAt, expected.availableAt),
               current.plannedBlocks == expected.plannedBlocks, current.scheduleLocked == expected.scheduleLocked,
               current.recurrence == expected.recurrence, current.recurrenceInterval == expected.recurrenceInterval,
@@ -1389,7 +1395,7 @@ struct CapturePreview {
               lhs.plannedBlocks == rhs.plannedBlocks, lhs.scheduleLocked == rhs.scheduleLocked,
               lhs.reminderEnabled == rhs.reminderEnabled, lhs.reminderAt == rhs.reminderAt,
               lhs.recurrence == rhs.recurrence, lhs.recurrenceInterval == rhs.recurrenceInterval,
-              lhs.seriesTiming == rhs.seriesTiming, lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
+              lhs.project == rhs.project, lhs.seriesTiming == rhs.seriesTiming, lhs.recurrenceAnchorDay == rhs.recurrenceAnchorDay,
               lhs.recurrenceOriginAt == rhs.recurrenceOriginAt,
               lhs.availableAt == rhs.availableAt,
               lhs.recurrenceFromCompletion == rhs.recurrenceFromCompletion else { return false }
@@ -1474,5 +1480,117 @@ extension TaskStore {
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)
         #endif
         TaskDeckShared.notifyDataChanged()
+    }
+}
+
+struct DeliveryPreview {
+    let options: [DeliveryOption]
+    fileprivate let state: TaskDatabase.ScheduleState
+    fileprivate let id: UUID
+    fileprivate let startMinute: Int
+    fileprivate let endMinute: Int
+    fileprivate let busy: [DateInterval]
+    fileprivate let focusUntil: Date?
+    fileprivate let zone: String
+}
+
+struct DeliveryUndo {
+    var projectID: UUID { preview.id }
+    fileprivate let original: [TaskItem]
+    fileprivate let applied: [TaskItem]
+    fileprivate let preview: DeliveryPreview
+}
+
+extension TaskStore {
+    func saveProject(id: UUID, name: String, deadlineAt: Date, members: [UUID: [UUID]], expected: [TaskItem]) throws {
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard members.count <= 128, members.values.allSatisfy({ $0.allSatisfy(members.keys.contains) }) else {
+            throw SmartScheduleError.invalidSelection
+        }
+        let due = Date(timeIntervalSince1970: floor(deadlineAt.timeIntervalSince1970))
+        var proposed = expected
+        var seen = 0
+        for i in proposed.indices {
+            let task = proposed[i]
+            if let requires = members[task.id] {
+                guard task.recurrence == .none, !task.isDeleted, task.project == nil || task.project?.id == id else {
+                    throw SmartScheduleError.invalidSelection
+                }
+                proposed[i].project = DeliveryProject(id: id, name: label, deadlineAt: due, requires: requires)
+                seen += 1
+            } else if task.project?.id == id {
+                if task.isDeleted && !members.isEmpty {
+                    proposed[i].project?.name = label
+                    proposed[i].project?.deadlineAt = due
+                } else {
+                    proposed[i].project = nil
+                }
+            }
+        }
+        guard seen == members.count, DeliveryProject.valid(proposed) else { throw SmartScheduleError.invalidSelection }
+        guard mutateTasks(reason: "project-edit", { current in
+            guard current.count == expected.count, zip(current, expected).allSatisfy(Self.matchesBlock) else { return false }
+            for index in current.indices { current[index].project = proposed[index].project }
+            return true
+        }) else { throw SmartScheduleError.stale }
+        lastSchedule = nil
+    }
+
+    func previewDelivery(id: UUID, startMinute: Int, endMinute: Int, busy: [DateInterval], focusUntil: Date?,
+                         now: Date = Date()) throws -> DeliveryPreview {
+        guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
+        let state = try database.loadScheduleState()
+        guard state.tasks.count == tasks.count, zip(state.tasks, tasks).allSatisfy(Self.matchesBlock) else {
+            throw SmartScheduleError.stale
+        }
+        var occupied = busy
+        if state.active?.runningSince != nil, let end = focusUntil, end > now {
+            occupied.append(DateInterval(start: now, end: end))
+        }
+        let options = DeliveryPlanner.forecast(tasks: state.tasks, sessions: state.sessions, active: state.active, id: id,
+                                               now: now, startMinute: startMinute, endMinute: endMinute, busy: occupied,
+                                               calendar: calendar)
+        return DeliveryPreview(options: options, state: state, id: id, startMinute: startMinute, endMinute: endMinute,
+                               busy: busy, focusUntil: focusUntil, zone: calendar.timeZone.identifier)
+    }
+
+    func applyDelivery(_ preview: DeliveryPreview, index: Int, busy: [DateInterval], focusUntil: Date?,
+                       now: Date = Date()) throws -> DeliveryUndo {
+        let fresh = try previewDelivery(id: preview.id, startMinute: preview.startMinute, endMinute: preview.endMinute,
+                                        busy: busy, focusUntil: focusUntil, now: now)
+        guard fresh.state == preview.state, fresh.busy == preview.busy, fresh.focusUntil == preview.focusUntil,
+              fresh.zone == preview.zone, fresh.options.indices.contains(index), preview.options.indices.contains(index),
+              fresh.options[index] == preview.options[index] else { throw SmartScheduleError.stale }
+        let choice = fresh.options[index]
+        guard choice.reason == nil, choice.finish != nil else { throw SmartScheduleError.noMoves }
+        var originals = [TaskItem](), updated = [TaskItem]()
+        for var item in fresh.state.tasks {
+            guard let parts = choice.parts[item.id], let first = parts.first, item.scheduleParts != parts else { continue }
+            guard !item.isDeleted, !item.isCompleted, !item.scheduleLocked, item.recurrence == .none,
+                  item.id != fresh.state.active?.taskID else { throw SmartScheduleError.stale }
+            originals.append(item)
+            item.dueAt = first.startAt
+            item.plannedBlocks = parts.count == 1 && first.minutes == item.estimatedMinutes ? [] : parts
+            guard item.hasValidSchedule else { throw SmartScheduleError.invalidSelection }
+            updated.append(item)
+        }
+        guard !updated.isEmpty else { throw SmartScheduleError.noMoves }
+        try changeSchedule(reason: "project-apply") { current in
+            guard current == fresh.state else { throw SmartScheduleError.stale }
+            return updated
+        }
+        lastSchedule = nil
+        return DeliveryUndo(original: originals, applied: tasks, preview: preview)
+    }
+
+    func undoDelivery(_ undo: DeliveryUndo, busy: [DateInterval], focusUntil: Date?) throws {
+        guard busy == undo.preview.busy, focusUntil == undo.preview.focusUntil,
+              calendar.timeZone.identifier == undo.preview.zone else { throw SmartScheduleError.cannotUndo }
+        try changeSchedule(reason: "project-undo") { current in
+            guard current.tasks == undo.applied, current.workspace == undo.preview.state.workspace,
+                  current.active == undo.preview.state.active else { throw SmartScheduleError.cannotUndo }
+            // The database operation restores scheduling columns only. Later sessions stay intact.
+            return undo.original
+        }
     }
 }

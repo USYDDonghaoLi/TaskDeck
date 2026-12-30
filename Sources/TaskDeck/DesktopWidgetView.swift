@@ -11,7 +11,8 @@ struct DesktopWidgetView: View {
 
     var body: some View {
         let plan = store.dailyPlan()
-        let pending = plan.pending
+        let pending = plan.pending.filter { !$0.isBlocked(in: store.tasks) }
+        let blocked = pending.isEmpty && !plan.pending.isEmpty
         ZStack {
             DeckTheme.void.ignoresSafeArea()
 
@@ -56,7 +57,7 @@ struct DesktopWidgetView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(language.text("今日进度", "Today's progress"))
                             .font(.system(size: 11, weight: .black))
-                        Text(language.format("已完成 %d · 待办 %d", "%d done · %d open", plan.completedCount, pending.count))
+                        Text(language.format("已完成 %d · 待办 %d", "%d done · %d open", plan.completedCount, plan.pending.count))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(DeckTheme.muted)
                             .tracking(0.6)
@@ -82,12 +83,13 @@ struct DesktopWidgetView: View {
                     LazyVStack(spacing: 0) {
                         if pending.isEmpty {
                             VStack(spacing: 10) {
-                                Image(systemName: "checkmark.seal.fill")
+                                Image(systemName: blocked ? "lock" : "checkmark.seal.fill")
                                     .font(.system(size: 27, weight: .light))
                                     .foregroundStyle(DeckTheme.lime)
-                                Text(language.text("队列已清空", "Queue Cleared"))
+                                Text(blocked ? language.text("等待前置任务", "Waiting on prerequisites") : language.text("队列已清空", "Queue Cleared"))
                                     .font(.system(size: 14, weight: .semibold))
-                                Text(language.text("点击右上角的加号添加任务", "Use the plus button to add a task."))
+                                Text(blocked ? language.text("完成前置任务后可继续", "Finish the previous steps to continue.")
+                                             : language.text("点击右上角的加号添加任务", "Use the plus button to add a task."))
                                     .font(.system(size: 12))
                                     .foregroundStyle(DeckTheme.muted)
                             }

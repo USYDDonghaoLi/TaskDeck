@@ -367,6 +367,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     var recurrenceAnchorDay: Int?
     var recurrenceOriginAt: Date?
     var seriesTiming: SeriesTiming?
+    var project: DeliveryProject?
     var availableAt: Date?
 
     func isWaiting(at now: Date) -> Bool {
@@ -544,7 +545,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     var hasValidOrigin: Bool {
-        (seriesTiming == nil || (dueAt != nil && recurrence != .none && seriesTiming?.valid == true))
+        (project == nil || recurrence == .none) && (seriesTiming == nil || (dueAt != nil && recurrence != .none && seriesTiming?.valid == true))
             && (recurrenceOriginAt == nil || (dueAt != nil && recurrence != .none && DayStamp.supportsReminder(recurrenceOriginAt)))
     }
 
@@ -623,6 +624,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         case recurrenceFromCompletion
         case recurrenceAnchorDay
         case seriesTiming
+        case project
         case recurrenceOriginAt
         case availableAt
         case createdAt
@@ -682,6 +684,7 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         recurrenceFromCompletion = recurrence != .none && fromCompletion
         recurrenceAnchorDay = try container.decodeIfPresent(Int.self, forKey: .recurrenceAnchorDay)
         seriesTiming = try container.decodeIfPresent(SeriesTiming.self, forKey: .seriesTiming)
+        project = try container.decodeIfPresent(DeliveryProject.self, forKey: .project)
         recurrenceOriginAt = try container.decodeIfPresent(Date.self, forKey: .recurrenceOriginAt)
         availableAt = try container.decodeIfPresent(Date.self, forKey: .availableAt)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -693,6 +696,20 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         guard hasValidBlocks && hasValidOrigin && DayStamp.supportsReminder(availableAt) else {
             throw DecodingError.dataCorruptedError(forKey: .plannedBlocks, in: container,
                                                    debugDescription: "Invalid task schedule")
+        }
+    }
+
+    // Scheduled tasks remain visible. Recommendations require both a released
+    // start time and completion of every prerequisite in this workspace.
+    func readyForFocus(in tasks: [TaskItem], at now: Date = Date()) -> Bool {
+        !isCompleted && !isDeleted && !isWaiting(at: now) && !isBlocked(in: tasks)
+    }
+
+    static func nextProjectStep(in tasks: [TaskItem], now: Date = Date()) -> TaskItem? {
+        tasks.filter { $0.project != nil && $0.readyForFocus(in: tasks, at: now) }.min { left, right in
+            let a = left.project?.deadlineAt ?? .distantFuture
+            let b = right.project?.deadlineAt ?? .distantFuture
+            return a == b ? displayOrder(left, right) : a < b
         }
     }
 
@@ -952,5 +969,50 @@ struct DailyTopPicks: Codable, Equatable, Sendable {
 
     func orderedTasks(in tasks: [TaskItem]) -> [TaskItem] {
         ids.compactMap { id in tasks.first { $0.id == id && !$0.isDeleted } }
+    }
+}
+
+/// Project membership travels with each task, including in the recycle bin.
+/// Missing prerequisites remain blocking until reviewed in the project editor.
+struct DeliveryProject: Codable, Equatable, Sendable {
+    var id: UUID
+    var name: String
+    var deadlineAt: Date
+    var requires: [UUID]
+
+    static func valid(_ tasks: [TaskItem]) -> Bool {
+        var projects: [UUID: DeliveryProject] = [:]
+        var records: [UUID: DeliveryProject] = [:]
+        var sizes: [UUID: Int] = [:]
+        for item in tasks {
+            guard let p = item.project else { continue }
+            guard item.recurrence == .none, TaskItem.hasTitle(p.name), p.name.utf16.count <= 120,
+                  DayStamp.supportsReminder(p.deadlineAt), p.requires.count < 128,
+                  Set(p.requires).count == p.requires.count, !p.requires.contains(item.id),
+                  records.updateValue(p, forKey: item.id) == nil else { return false }
+            if let first = projects[p.id], first.name != p.name || first.deadlineAt != p.deadlineAt { return false }
+            projects[p.id] = p
+            sizes[p.id, default: 0] += 1
+            if sizes[p.id, default: 0] > 128 { return false }
+        }
+        var visiting = Set<UUID>(), done = Set<UUID>()
+        func visit(_ id: UUID, _ group: UUID) -> Bool {
+            guard let project = records[id], project.id == group else { return true }
+            if done.contains(id) { return true }
+            guard visiting.insert(id).inserted, project.requires.allSatisfy({ visit($0, group) }) else { return false }
+            visiting.remove(id)
+            done.insert(id)
+            return true
+        }
+        return records.allSatisfy { visit($0.key, $0.value.id) }
+    }
+}
+
+extension TaskItem {
+    func isBlocked(in tasks: [TaskItem]) -> Bool {
+        guard let project else { return false }
+        return project.requires.contains { id in
+            !tasks.contains { $0.id == id && $0.project?.id == project.id && !$0.isDeleted && $0.isCompleted }
+        }
     }
 }

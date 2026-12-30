@@ -40,4 +40,5 @@ done
 
 for zone in Asia/Shanghai America/Los_Angeles Australia/Lord_Howe America/Sao_Paulo Pacific/Apia; do
     TZ="$zone" node web-tests/timeline-parity.mjs "$WORK_DIR/archive-check"
+    TZ="$zone" node web-tests/delivery-parity.mjs "$WORK_DIR/archive-check"
 done

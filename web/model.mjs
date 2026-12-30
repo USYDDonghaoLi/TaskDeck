@@ -155,6 +155,15 @@ function readAvailability(value) {
   catch { throw new Error('Choose a valid earliest start between 1583 and 9999 UTC.'); }
 }
 
+export function readyForFocus(task, tasks, now = new Date()) {
+  return !task.deletedAt && !task.completedAt && !isWaiting(task,now) && !projectBlocked(task,tasks);
+}
+
+export function nextProjectStep(deck, now = new Date()) {
+  return tasksFor(deck,'all',now).filter(task => task.project && readyForFocus(task,deck.tasks,now))
+    .sort((a,b)=>Date.parse(a.project.deadlineAt)-Date.parse(b.project.deadlineAt))[0];
+}
+
 export function isWaiting(task, now = new Date()) {
   return !task.completedAt && !task.deletedAt && !!task.availableAt && Date.parse(task.availableAt) > +now;
 }
@@ -175,7 +184,7 @@ export function reminderQueue(deck, previous = [], now = new Date()) {
   const current = date(now).getTime();
   for (const task of deck.tasks) {
     const at = effectiveReminderAt(task);
-    if (!at || task.deletedAt || task.completedAt) continue;
+    if (!at || task.deletedAt || task.completedAt || projectBlocked(task,deck.tasks)) continue;
     if (Date.parse(at) <= current) {
       if (watched.get(task.id) !== at) continue;
       pending.push(task);
@@ -291,6 +300,7 @@ function readTask(fields, now, previous) {
     return {id, title: title(merged.title), position, createdAt: iso(merged.createdAt ?? now),
       completedAt: optionalDate(merged.completedAt)};
   });
+  check(input.project == null || recurrence === 'none', 'Remove the task from its project before repeating it.');
   let defaults = input.seriesTiming;
   if (previous && !Object.hasOwn(fields,'seriesTiming')) {
     const temporary = sameRule && (fields.onlyThis ?? (dueAt !== previous.dueAt || !!previous.seriesTiming || !!previous.recurrenceOriginAt));
@@ -312,6 +322,7 @@ function readTask(fields, now, previous) {
     deletedAt: optionalDate(input.deletedAt), subtasks: unique(subtasks),
     generatedNextTaskID: input.generatedNextTaskID == null ? null : uuid(input.generatedNextTaskID),
     ...(availableAt ? {availableAt} : {}),
+    ...(input.project != null ? {project:readProject(input.project)} : {}),
     ...(defaults != null ? {seriesTiming:seriesTiming(defaults)} : {}),
     ...(origin ? {recurrenceOriginAt:origin} : {})
   };
@@ -343,7 +354,7 @@ export function parseDeck(source) {
   const legacy = Array.isArray(input);
   const deck = newDeck();
   if (!legacy) {
-    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 9,
+    check(input && Number.isInteger(input.schemaVersion) && input.schemaVersion >= 1 && input.schemaVersion <= 10,
       'Unsupported TaskDeck archive.');
     deck.budgetMinutes = input.budgetMinutes ?? deck.budgetMinutes;
     check(Number.isInteger(deck.budgetMinutes) && deck.budgetMinutes >= 15 && deck.budgetMinutes <= 1440,
@@ -355,6 +366,7 @@ export function parseDeck(source) {
     if (item?.subtasks) list(item.subtasks).sort((a, b) => a.position - b.position);
     return readTask(item, now);
   }));
+  validateProjects(deck.tasks);
   unique(deck.tasks.flatMap(task => task.subtasks));
   if (input.activeFocus != null) {
     const active = input.activeFocus;
@@ -394,7 +406,7 @@ export function withoutSamples(data) {
 export function serializeDeck(deck, slotGoal, {includeCurrentBlock = false, exportedAt = new Date()} = {}) {
   const focusGoalSeconds = matchingSlotGoal(deck, slotGoal)?.seconds;
   const focusBlock = includeCurrentBlock ? transferableBlock(deck,slotGoal) : undefined;
-  const schemaVersion = deck.tasks.some(t => t.seriesTiming) ? 9 : focusBlock ? 8 : deck.tasks.some(t => t.availableAt) ? 7 :
+  const schemaVersion = deck.tasks.some(t => t.project) ? 10 : deck.tasks.some(t => t.seriesTiming) ? 9 : focusBlock ? 8 : deck.tasks.some(t => t.availableAt) ? 7 :
     deck.tasks.some(t => t.recurrenceOriginAt) ? 6 : 5;
   // The native reader ignores the extra budget preference.
   return JSON.stringify({...deck, schemaVersion, focusGoalSeconds, focusBlock, exportedAt: exportedAt === null ? undefined : iso(exportedAt)}, (key, value) =>
@@ -520,8 +532,8 @@ export function slotSuggestions(deck, minutes, now = new Date()) {
   const seconds = lifetimeFocusByTask(deck.focusSessions);
   const matches = [];
   for (const task of deck.tasks) {
-    if (task.deletedAt || task.completedAt || task.id === deck.activeFocus?.taskID) continue;
-    if (isWaiting(task,now) || (task.dueAt && dayKey(visibleStart(task,today)) > today)) continue;
+    if (task.id === deck.activeFocus?.taskID || !readyForFocus(task,deck.tasks,now)) continue;
+    if (task.dueAt && dayKey(visibleStart(task,today)) > today) continue;
     const remainingSeconds = task.estimatedMinutes * 60 - (seconds.get(task.id) ?? 0);
     if (remainingSeconds > 0 && remainingSeconds <= minutes * 60) matches.push({task, remainingSeconds});
   }
@@ -841,6 +853,7 @@ export function saveTask(deck, fields, now = new Date(), context) {
     // Keep optional fields in the same order as a freshly loaded task.
     delete previous.availableAt;
     delete previous.recurrenceOriginAt;
+    delete previous.project;
     delete previous.seriesTiming;
     Object.assign(previous, task);
   }
@@ -2663,7 +2676,7 @@ const mergeTaskGroups = {
   title:['title'], notes:['notes'], priority:['priority'], direction:['direction'], subtasks:['subtasks'],
   plan:['estimatedMinutes','originalEstimatedMinutes','dueAt','plannedBlocks','scheduleLocked','deadlineDay',
     'reminderEnabled','reminderAt','recurrence','recurrenceInterval','recurrenceFromCompletion',
-    'seriesTiming','recurrenceAnchorDay','recurrenceOriginAt','availableAt','completedAt','generatedNextTaskID']
+    'seriesTiming','project','recurrenceAnchorDay','recurrenceOriginAt','availableAt','completedAt','generatedNextTaskID']
 };
 
 function mergeGroups(key, field, here, incoming, differences) {
@@ -2858,6 +2871,7 @@ export function resolveFileMerge(current, preview, choices, writeBack = false, e
   }
   checkMergedSeries(current.deck.tasks, file.tasks, tasks);
   // A step ID may only belong to one parent, including demo tasks.
+  validateProjects(deck.tasks);
   unique(deck.tasks.flatMap(task => task.subtasks));
   const shared = {...file, tasks, focusSessions};
   if (!Object.hasOwn(JSON.parse(source), 'budgetMinutes')) delete shared.budgetMinutes;
@@ -3142,4 +3156,285 @@ export function compareWeekPlan(workspace, week) {
   }
   result.changes.sort((a,b)=>a.current-b.current || a.id.localeCompare(b.id));
   return result;
+}
+
+// One person's local, minute-resolution schedule. A caller with a running
+// timer adds the exact hold to busy, alongside authorized calendar intervals.
+export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = []) {
+  const failure = reason => ({parts:{}, finish:null, latestStart:null, shortage:0, moved:null, reason});
+  const members = deck.tasks.filter(task => !task.deletedAt && task.project?.id === id);
+  const pending = members.filter(task => !task.completedAt);
+  const project = pending[0]?.project;
+  if (!project || members.some(task => task.project.deadlineAt !== project.deadlineAt) ||
+      pending.some(task => task.recurrence !== 'none')) return [failure('blocked')];
+  // Advance from the previous civil date, so a skipped day cannot book the next one twice.
+  const days = [date(now)];
+  for (let i=1; i<=14; i++) days.push(plusDays(days[i-1],1));
+  const instant = +date(now), horizon = plannerBounds(dayKey(days[14]))?.start;
+  const deadline = Date.parse(project.deadlineAt);
+  if (!Number.isInteger(startMinute) || !Number.isInteger(endMinute) || startMinute < 0 ||
+      endMinute > 1440 || endMinute <= startMinute || pending.length > 128 ||
+      !Number.isFinite(horizon) || !Number.isFinite(deadline) || deadline > horizon) return [failure('bounds')];
+  if (pending.some(task => task.id === deck.activeFocus?.taskID)) return [failure('active')];
+  const stamp = t => iso(new Date(t)), windows = [];
+  for (let offset = 0; offset < 14; offset++) {
+    const day = dayKey(days[offset]), bounds = plannerBounds(day);
+    if (!bounds) continue;
+    const from = Math.max(instant, startMinute === 0 ? bounds.start : Date.parse(plannerSlot(day,startMinute)));
+    const to = endMinute === 1440 ? bounds.end : Date.parse(plannerSlot(day,endMinute));
+    if (to > from) windows.push({from,to});
+  }
+  const byID = (a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const seconds = lifetimeFocusByTask(deck.focusSessions);
+  const ready = new Set(members.filter(t => t.completedAt).map(t => t.id));
+  const ids = new Set(pending.map(t => t.id)), ordered = [];
+  const unsorted = pending.slice().sort(byID);
+  while (unsorted.length) {
+    const index = unsorted.findIndex(t => t.project.requires.every(prior => ready.has(prior)));
+    if (index < 0) return [failure('blocked')];
+    const [task] = unsorted.splice(index,1);
+    const minutes = task.estimatedMinutes - Math.floor((seconds.get(task.id) ?? 0)/60);
+    if (minutes <= 0) return [failure('estimate')];
+    const bookings = scheduleParts(task);
+    if (!task.scheduleLocked && bookings.some(part => {
+      const {from,to} = spanOf(part);
+      return from < instant && (to > instant || bookings.length > 1);
+    })) return [failure('locked')];
+    const limit = task.deadlineDay ? Math.min(horizon, plannerBounds(task.deadlineDay)?.end) : horizon;
+    if (!Number.isFinite(limit)) return [failure('bounds')];
+    ordered.push({id:task.id, requires:task.project.requires.filter(prior => ids.has(prior)),
+      minutes, earliest:Math.max(instant,task.availableAt ? Date.parse(task.availableAt) : instant),
+      fixed:task.scheduleLocked ? bookings : [], limit});
+    ready.add(task.id);
+  }
+
+  // Earlier deadlines propagate to predecessors, including the first fixed
+  // booking of a locked successor. Ties retain topological order.
+  const limits = new Map(), pinned = {}, flexible = [], locks = [];
+  for (const step of ordered.slice().reverse()) {
+    const limit = Math.min(step.limit, limits.get(step.id) ?? horizon);
+    const first = step.fixed.length ? Date.parse(step.fixed[0].startAt) : null;
+    if (first !== null) {
+      if (first < step.earliest || spanOf(step.fixed.at(-1)).to > limit ||
+          step.fixed.reduce((n,p) => n+p.minutes,0) < step.minutes) return [failure('locked')];
+      pinned[step.id] = step.fixed.map(part => ({...part}));
+      locks.push(...step.fixed.map(spanOf));
+    } else flexible.push({...step,limit});
+    for (const prior of step.requires) limits.set(prior, Math.min(limits.get(prior) ?? horizon,first ?? limit));
+  }
+  flexible.reverse().sort((a,b) => a.limit-b.limit);
+  const outside = deck.tasks.filter(t => !t.completedAt && !t.deletedAt && t.project?.id !== id);
+  const holds = busy.map(span => ({from:Date.parse(span.startAt), to:Date.parse(span.endAt)})).filter(h => h.from < h.to);
+  for (const h of repeatReservations(outside,{start:instant,end:horizon},new Date(instant))) {
+    if (!h.tentative) holds.push({from:h.from,to:h.to});
+  }
+  for (const task of outside) {
+    for (const part of scheduleParts(task)) {
+      const span = spanOf(part);
+      if (span.to > instant && span.from < horizon) holds.push({...span,owner:task.id});
+    }
+  }
+
+  function gaps(open, excluded) {
+    const ranges = excluded.slice().sort((a,b) => a.from-b.from), output = [];
+    let index = 0;
+    for (const window of open) {
+      let cursor = window.from;
+      while (index < ranges.length && ranges[index].to <= cursor) index++;
+      for (let i = index; i < ranges.length && ranges[i].from < window.to; i++) {
+        const hold = ranges[i];
+        if (hold.from > cursor) output.push({from:cursor,to:hold.from});
+        cursor = Math.max(cursor, hold.to);
+        if (cursor >= window.to) break;
+      }
+      if (cursor < window.to) output.push({from:cursor,to:window.to});
+    }
+    return output;
+  }
+  function allocate(left, after, before, free, split) {
+    const parts = [];
+    for (const gap of free) {
+      const start = Math.ceil(Math.max(after,gap.from)/minuteMS)*minuteMS;
+      const minutes = Math.min(left,Math.floor((Math.min(before,gap.to)-start)/minuteMS));
+      if (minutes <= 0 || (!split && minutes !== left)) continue;
+      parts.push({startAt:stamp(start),minutes});
+      left -= minutes;
+      if (!left) return parts;
+    }
+    return [];
+  }
+  function place(free, after) {
+    const parts = {...pinned};
+    for (const step of flexible) {
+      let start = Math.max(after,step.earliest);
+      for (const prior of step.requires) {
+        if (!parts[prior]) return null;
+        start = Math.max(start,spanOf(parts[prior].at(-1)).to);
+      }
+      const chosen = allocate(step.minutes,start,step.limit,free,true);
+      if (!chosen.length) return null;
+      parts[step.id] = chosen;
+      free = gaps(free,chosen.map(spanOf));
+    }
+    const finish = Math.max(...Object.values(parts).map(list => spanOf(list.at(-1)).to));
+    return {parts,free,finish};
+  }
+  function evaluate(moving, computeLatest) {
+    let free = gaps(windows, moving ? holds.filter(h => h.owner !== moving.id) : holds);
+    for (const lock of locks) {
+      if (!free.some(g => g.from <= lock.from && lock.to <= g.to)) return failure('locked');
+      free = gaps(free,[lock]);
+    }
+    const trial = place(free,instant);
+    if (!trial) return failure('capacity');
+    if (moving) {
+      const day = dayKey(moving.dueAt);
+      if (moving.deadlineDay && moving.deadlineDay < day) return failure('capacity');
+      const after = Math.max(Date.parse(moving.dueAt)+1000,moving.availableAt ? Date.parse(moving.availableAt) : instant);
+      const replacement = allocate(moving.estimatedMinutes,after,plannerBounds(day).end,trial.free,false);
+      if (!replacement.length) return failure('capacity');
+      trial.parts[moving.id] = replacement;
+      free = gaps(free,replacement.map(spanOf));
+    }
+    let shortage = 0, latestStart = null;
+    for (const step of ordered) {
+      let covered = 0;
+      for (const part of trial.parts[step.id]) {
+        const {from,to} = spanOf(part);
+        covered += Math.max(0,Math.floor((Math.min(to,deadline)-from)/minuteMS));
+      }
+      shortage += Math.max(0,step.minutes-covered);
+    }
+    if (computeLatest && trial.finish <= deadline) {
+      let low = Math.floor(instant/minuteMS);
+      let high = Math.floor(locks.reduce((end,h) => Math.min(end,h.from),deadline)/minuteMS);
+      while (low < high) {
+        const mid = low + Math.ceil((high-low)/2);
+        if (place(free,mid*minuteMS)?.finish <= deadline) low = mid;
+        else high = mid-1;
+      }
+      latestStart = stamp(low*minuteMS);
+    }
+    return {parts:trial.parts,finish:stamp(trial.finish),latestStart,shortage,moved:moving?.id ?? null,reason:null};
+  }
+
+  const base = evaluate(null,true);
+  if (base.finish && Date.parse(base.finish) <= deadline) return [base];
+  const candidates = outside.filter(t => t.dueAt && Date.parse(t.dueAt) >= instant &&
+    Date.parse(t.dueAt) < deadline && !t.project && t.id !== deck.activeFocus?.taskID &&
+    t.recurrence === 'none' && !t.scheduleLocked && !t.plannedBlocks.length && !t.reminderAt)
+    .sort((a,b) => Date.parse(a.dueAt)-Date.parse(b.dueAt) || byID(a,b));
+  let best = base.finish ? Date.parse(base.finish) : Infinity, winner = null;
+  for (const candidate of candidates.slice(0,32)) {
+    const end = Date.parse(evaluate(candidate,false).finish);
+    if (end < best) { best = end; winner = candidate; }
+  }
+  return winner ? [base,evaluate(winner,true)] : [base];
+}
+
+// Project relationships are explicit. Missing predecessors never become "done".
+export function projectBlocked(task,tasks) {
+  return task.project?.requires.some(id => !tasks.some(other => other.id === id &&
+    other.project?.id === task.project.id && !other.deletedAt && other.completedAt)) ?? false;
+}
+
+function readProject(input) {
+  const id = uuid(input.id), name = input.name;
+  const deadlineAt = readReminder(input.deadlineAt);
+  check(typeof name === 'string' && name.length <= 120 && /[^\s\u0085\u200B]/u.test(name) && deadlineAt &&
+    Array.isArray(input.requires) && input.requires.length < 128, 'Invalid project.');
+  const requires = input.requires.map(uuid);
+  check(new Set(requires).size === requires.length, 'Invalid project.');
+  return {id,name,deadlineAt,requires};
+}
+
+function validateProjects(tasks) {
+  const groups = new Map();
+  for (const task of tasks) {
+    if (!task.project) continue;
+    const p = task.project;
+    const members = groups.get(p.id) ?? new Map();
+    const first = members.values().next().value;
+    check(task.recurrence === 'none' && members.size < 128 && (!first ||
+      first.name === p.name && first.deadlineAt === p.deadlineAt), 'Invalid project.');
+    members.set(task.id,p);
+    groups.set(p.id,members);
+  }
+  for (const members of groups.values()) {
+    const visiting = new Set(), done = new Set();
+    function visit(id) {
+      if (!members.has(id) || done.has(id)) return;
+      check(!visiting.has(id),'Circular dependency.');
+      visiting.add(id);
+      members.get(id).requires.forEach(visit);
+      visiting.delete(id);
+      done.add(id);
+    }
+    for (const id of members.keys()) visit(id);
+  }
+}
+
+export function saveProject(deck, {id,name,deadlineAt,members}, expectedTasks) {
+  check(JSON.stringify(deck.tasks) === JSON.stringify(expectedTasks),'Review the latest project.');
+  id = id ? uuid(id) : newID();
+  const keys = new Set(Object.keys(members));
+  const due = new Date(Math.floor(+new Date(deadlineAt)/1000)*1000);
+  const proposed = deck.tasks.map(task => {
+    if (keys.has(task.id)) {
+      const requires = members[task.id];
+      check(!task.deletedAt && (!task.project || task.project.id === id) &&
+        Array.isArray(requires) && requires.every(step => keys.has(step)), 'Invalid project.');
+      return {...task,project:readProject({id,name:name.trim(),deadlineAt:due,requires})};
+    }
+    if (task.project?.id !== id) return task;
+    if (task.deletedAt && keys.size) {
+      return {...task,project:readProject({...task.project,name:name.trim(),deadlineAt:due})};
+    }
+    const copy = {...task};
+    delete copy.project;
+    return copy;
+  });
+  check(proposed.filter(t=>!t.deletedAt && t.project?.id === id).length === keys.size, 'Invalid project.');
+  validateProjects(proposed);
+  deck.tasks = proposed;
+  return id;
+}
+
+function deliverySnapshot(deck,busy,focusUntil) {
+  return JSON.stringify([deck.tasks,deck.activeFocus,busy,focusUntil,Intl.DateTimeFormat().resolvedOptions().timeZone]);
+}
+
+export function previewDelivery(deck,id,startMinute,endMinute,busy=[],focusUntil,now=new Date()) {
+  const occupied = busy.slice();
+  if (deck.activeFocus?.runningSince && focusUntil > +now) {
+    occupied.push({startAt:iso(now),endAt:iso(new Date(focusUntil))});
+  }
+  return {id,startMinute,endMinute,snapshot:deliverySnapshot(deck,busy,focusUntil),
+    history:JSON.stringify(deck.focusSessions),options:deliveryForecast(deck,id,now,startMinute,endMinute,occupied)};
+}
+
+export function applyDelivery(deck,preview,index,busy=[],focusUntil,now=new Date()) {
+  const {id,startMinute,endMinute} = preview;
+  const fresh = previewDelivery(deck,id,startMinute,endMinute,busy,focusUntil,now);
+  const option = fresh.options[index];
+  check(fresh.snapshot === preview.snapshot && fresh.history === preview.history && option &&
+    option.finish && !option.reason && JSON.stringify(option) === JSON.stringify(preview.options[index]),
+    'Review the latest project.');
+  const before = {};
+  const proposed = deck.tasks.map(task => {
+    const parts = option.parts[task.id];
+    if (!parts?.length || task.scheduleLocked || JSON.stringify(scheduleParts(task)) === JSON.stringify(parts)) return task;
+    check(!task.completedAt && !task.deletedAt && task.recurrence === 'none' &&
+      task.id !== deck.activeFocus?.taskID,'Review the latest project.');
+    before[task.id] = {dueAt:task.dueAt, plannedBlocks:task.plannedBlocks};
+    return readTask({...task,dueAt:parts[0].startAt,plannedBlocks:parts.length === 1 && parts[0].minutes === task.estimatedMinutes ? [] : parts},now);
+  });
+  check(Object.keys(before).length > 0,'No schedule changes.');
+  deck.tasks = proposed;
+  return {before,snapshot:deliverySnapshot(deck,busy,focusUntil)};
+}
+
+export function undoDelivery(deck,undo,busy=[],focusUntil) {
+  check(undo.snapshot === deliverySnapshot(deck,busy,focusUntil),'Review the latest project.');
+  deck.tasks = deck.tasks.map(task => undo.before[task.id] ? {...task,...undo.before[task.id]} : task);
 }

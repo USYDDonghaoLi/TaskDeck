@@ -128,6 +128,7 @@ enum TaskDeckShared {
         let database = try TaskDatabase(url: databaseURL ?? self.databaseURL())
         var completion: Completion?
         try database.mutateTasks(reason: "widget-complete", finishingFocus: (id, now)) { tasks in
+            if expectedPlan != nil, tasks.first(where: { $0.id == id })?.isBlocked(in: tasks) == true { return false }
             completion = try markComplete(id: id, in: &tasks, now: now, calendar: calendar, expectedPlan: expectedPlan)
             return completion != nil
         }
@@ -188,9 +189,11 @@ enum TaskDeckShared {
     static func reminderRequest(
         for task: TaskItem,
         language: AppLanguage,
-        now: Date = Date()
+        now: Date = Date(),
+        tasks: [TaskItem] = []
     ) -> UNNotificationRequest? {
         guard !task.isDeleted, !task.isCompleted, let date = task.effectiveReminderAt,
+              !task.isBlocked(in: tasks),
               DayStamp.supportsPlan(date), DayStamp.supportsReminder(task.reminderAt),
               date.timeIntervalSince1970.rounded(.down) > now.timeIntervalSince1970 else { return nil }
         let content = UNMutableNotificationContent()

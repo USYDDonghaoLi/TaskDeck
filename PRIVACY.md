@@ -78,6 +78,8 @@ TaskDeck 不收集、上传、出售或与第三方共享用户的任务、专�
 
 ### 本地存储
 
+项目名称、交付时刻和前置任务标识保存在当前工作区，并包含在第 10 版 JSON 和数据库备份中。试排只在本地计算，不向外部日历写入。
+
 工作时段、指定方向名称和会议缓冲保存在当前设备或浏览器，不随任务 JSON 传输。
 
 选择纳入预计重复时，系列标识、日期范围和预计分钟数随周计划留在本机，不随任务 JSON 传输。
@@ -185,6 +187,8 @@ TaskDeck is a local-first macOS task and focus manager.
 TaskDeck does not collect, upload, sell, or share tasks, focus records, reminders, usage analytics, or personal information. It contains no analytics SDK, advertising SDK, or user tracker.
 
 ### Local storage
+
+Project names, deadlines and prerequisite IDs are local and included in version 10 JSON and database backups. Trial schedules are computed locally and never written to external calendars.
 
 Work windows, explicit direction names and calendar buffers stay in local preferences outside task JSON.
 

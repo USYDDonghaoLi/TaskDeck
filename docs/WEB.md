@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 3.25.0 (Build 67) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.0.0 (Build 68) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.0.0 · Preview project delivery before booking time
+
+Open Projects and group one-time tasks with a precise deadline and prerequisites. Preview 14 days in one daily window, including weekends. Compare keeping other bookings with moving one eligible task when it helps. Check the latest start, work left at the deadline and projected finish. Review before applying, and undo within the open project view. The calculation uses separate trial hours and loaded calendar events, without updating external calendars. A missing prerequisite blocks suggestions. Project backups require version 4.
 
 ### 3.25.0 · Set working windows for each weekday
 

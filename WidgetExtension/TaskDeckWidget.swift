@@ -39,9 +39,10 @@ struct TaskDeckWidgetEntry: TimelineEntry {
         self.language = language
         self.unavailable = unavailable
         isTop = !top.isEmpty
-        pending = top.isEmpty ? Array(plan.pending.prefix(6)) : top.filter { !$0.isCompleted }
+        let open = top.isEmpty ? plan.pending : top.filter { !$0.isCompleted }
+        pending = Array(open.filter { !$0.isBlocked(in: tasks) }.prefix(6))
         totalCount = top.isEmpty ? plan.tasks.count : top.count
-        completedCount = top.isEmpty ? plan.completedCount : top.count - pending.count
+        completedCount = totalCount - open.count
     }
 
     #if TASKDECK_LOCAL_WIDGET
@@ -167,8 +168,10 @@ struct ToggleTaskIntent: AppIntent {
         if let completion = try TaskDeckShared.completeTask(id: id, expectedPlan: displayedPlan) {
             let center = UNUserNotificationCenter.current()
             center.removePendingNotificationRequests(withIdentifiers: [completion.task.id.uuidString])
-            if let next = completion.nextTask,
-               let request = TaskDeckShared.reminderRequest(for: next, language: TaskDeckShared.storedLanguage()) {
+            let tasks = (try? TaskDeckShared.loadTasks(from: url)) ?? [completion.nextTask].compactMap { $0 }
+            for next in tasks where next.id == completion.nextTask?.id || next.project?.requires.contains(id) == true {
+                guard let request = TaskDeckShared.reminderRequest(for: next, language: TaskDeckShared.storedLanguage(),
+                                                                   tasks: tasks) else { continue }
                 do {
                     try await center.add(request)
                 } catch {
@@ -336,8 +339,10 @@ private struct TaskListWidgetView: View {
 
             Rectangle().fill(ink.rule).frame(height: 1)
             if visibleTasks.isEmpty {
-                Label(entry.isTop ? text("重点已完成", "TOP TASKS COMPLETE")
-                      : text("今日队列已清空", "TODAY'S QUEUE IS CLEAR"), systemImage: "checkmark.seal.fill")
+                Label(entry.openCount > 0 ? text("等待前置任务", "Waiting on prerequisites")
+                      : entry.isTop ? text("重点已完成", "TOP TASKS COMPLETE")
+                      : text("今日队列已清空", "TODAY'S QUEUE IS CLEAR"),
+                      systemImage: entry.openCount > 0 ? "lock" : "checkmark.seal.fill")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(ink.lime)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

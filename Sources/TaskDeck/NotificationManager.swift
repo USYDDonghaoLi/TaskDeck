@@ -44,7 +44,7 @@ final class NotificationManager: ObservableObject {
         for item in pending where UUID(uuidString: item.id) != nil { existing[item.id] = item }
         var additions: [UNNotificationRequest] = []
         for task in tasks {
-            guard let request = TaskDeckShared.reminderRequest(for: task, language: language, now: now) else { continue }
+            guard let request = TaskDeckShared.reminderRequest(for: task, language: language, now: now, tasks: tasks) else { continue }
             if existing.removeValue(forKey: request.identifier) != PendingReminder(request) {
                 additions.append(request)
             }
@@ -85,6 +85,7 @@ final class NotificationManager: ObservableObject {
     }
 
     func schedule(for task: TaskItem) {
+        if task.project != nil { reconcileTaskReminders(); return }
         guard managesNotifications, authorizationStatus == .authorized || authorizationStatus == .provisional,
               let request = TaskDeckShared.reminderRequest(for: task, language: reminderLanguage) else { return }
         submit(request)

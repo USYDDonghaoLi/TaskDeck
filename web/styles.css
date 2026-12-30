@@ -811,3 +811,58 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
 #captureRows{max-height:min(50dvh,440px)}
 #captureInput select{max-width:100%}
 #captureInput label{grid-template-columns:minmax(0,1fr)}
+
+/* Keep planning and project edits in the same workspace dialog. */
+#projectNav .i{color:var(--accent)}
+#modal:has(.projectPanel){width:min(700px,95vw)}
+#modal:has(.projectChoices article+article){width:min(880px,95vw)}
+#modal:has(.projectPanel) footer{flex-wrap:wrap}
+#modal .projectPanel{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);min-width:0;overflow-wrap:anywhere}
+#modal .projectPanel label{grid-template-columns:minmax(0,1fr)}
+#modal .projectPanel button{min-height:36px}
+#modal .projectPanel .projectStatus,.projectStep[data-state="0"] .i,.projectStep[data-state="0"] small{color:var(--accent)}
+#modal .projectPanel .projectLate,.projectStep[data-state="2"] .i{color:var(--warning)}
+#modal .projectPanel .projectShift{color:var(--accent);padding:8px;background:var(--tint);border-radius:6px}
+.projectBlank{justify-items:center;text-align:center;padding:14px 8px}
+.projectBlank>.i{width:34px;height:34px;color:var(--accent)}
+.projectBlank p{max-width:45ch}
+.projectActions,.projectMeta,.projectStep{display:flex;align-items:center;justify-content:space-between;gap:9px}
+.projectActions>select,.projectActions>input,.projectActions>label,.projectStep div{flex:1;min-width:0}
+.projectMeta{color:var(--muted);font-size:13px;flex-wrap:wrap}
+.projectMeta strong{color:var(--text);font-size:16px}
+.projectPanel time,.projectPanel output,.projectEta{font:12px/1.5 var(--mono);font-variant-numeric:tabular-nums}
+.projectPanel output{white-space:nowrap;color:var(--accent)}
+.projectPanel progress{width:100%;height:5px;accent-color:var(--accent)}
+.projectRows{margin:0;list-style:none;padding:0;max-height:min(43dvh,390px);overflow:auto;scrollbar-width:thin}
+.projectMember,.projectStep,.projectBlock{border-top:1px solid var(--line);padding:9px 2px;font-size:13px}
+.projectStep strong,.projectBlock strong{font-weight:550}
+.projectStep time,.projectBlock time,.projectRows small{color:var(--muted);display:block}
+.projectRows small{font-size:12px;margin-top:2px}
+.projectRows label{padding:4px 3px;min-height:34px}
+.projectStep[data-state="3"] strong{text-decoration:line-through;color:var(--muted)}
+.projectStep time{max-width:42%;text-align:right}
+.projectHours,.projectBasics,.projectChoices{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.projectHours{grid-template-columns:repeat(2,minmax(0,1fr)) auto;align-items:end}
+.projectHours .primary{min-height:39px}
+.projectPrerequisites{margin:6px 0 0 10px;padding:6px 12px;border-left:2px solid var(--accent);background:var(--nav)}
+.projectMember [aria-expanded=true]{background:var(--tint);color:var(--accent)}
+.projectMember [aria-expanded=true] .down{transform:rotate(180deg)}
+.projectRemove summary{font-size:13px;color:var(--danger)}
+.projectRemove p{margin:8px 0}
+.projectChoices article{min-width:0;border-radius:9px;border:1px solid #354451;background:var(--nav);padding:16px;display:flex;flex-direction:column;gap:9px}
+.projectChoices article:only-child{grid-column:1/-1}
+.projectChoices h3{font-size:14px;font-weight:600;line-height:1.5;text-transform:none;letter-spacing:0;color:var(--text)}
+.projectChoices h3 b{font:600 14px var(--mono);background:var(--tint);color:var(--accent);padding:3px 7px;border-radius:5px;margin-right:7px}
+.projectEta{font-size:clamp(18px,3vw,24px);letter-spacing:-.6px}
+.projectChoices article>button{margin-top:auto}
+.projectBlock time{margin-bottom:3px}
+@media(max-width:670px){
+  .projectBasics,.projectChoices{grid-template-columns:minmax(0,1fr)}
+  .projectHours{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .projectHours button{grid-column:1/-1}
+  .projectActions:has(#projectPick){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #projectPick{grid-column:1/-1}
+  #modal .projectPanel button,.projectRows label,.projectRemove summary{min-height:42px}
+  .projectChoices article{padding:12px}
+  #modal:has(.projectPanel) form{padding:15px}
+}

@@ -41,7 +41,7 @@ struct TaskDeckArchive: Codable {
         focusGoalSeconds: Int? = nil,
         focusBlock: FocusBlockTransfer? = nil
     ) {
-        self.schemaVersion = schemaVersion ?? (tasks.contains { $0.seriesTiming != nil } ? 9 : focusBlock != nil ? 8 : tasks.contains { $0.availableAt != nil } ? 7 :
+        self.schemaVersion = schemaVersion ?? (tasks.contains { $0.project != nil } ? 10 : tasks.contains { $0.seriesTiming != nil } ? 9 : focusBlock != nil ? 8 : tasks.contains { $0.availableAt != nil } ? 7 :
             tasks.contains { $0.recurrenceOriginAt != nil } ? 6 : 5)
         self.exportedAt = exportedAt
         self.tasks = tasks
@@ -203,9 +203,9 @@ extension ActiveFocus {
 }
 
 enum TaskDeckArchiveCodec {
-    static let supportedSchemas = 1...9
+    static let supportedSchemas = 1...10
     static func encode(_ archive: TaskDeckArchive) throws -> Data {
-        guard archive.tasks.allSatisfy(\.hasValidSchedule) else {
+        guard DeliveryProject.valid(archive.tasks), archive.tasks.allSatisfy(\.hasValidSchedule) else {
             throw TaskDatabaseError(operation: "Export JSON", message: "Invalid plan, reminder, deadline or repetition")
         }
         return try encoder.encode(archive)
@@ -274,7 +274,7 @@ enum TaskDeckArchiveCodec {
         guard tasks.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw TaskDatabaseError(operation: "Import JSON", message: "Every task must have a name")
         }
-        guard tasks.allSatisfy(\.hasValidSchedule) else {
+        guard DeliveryProject.valid(tasks), tasks.allSatisfy(\.hasValidSchedule) else {
             throw TaskDatabaseError(operation: "Import JSON", message: "Invalid plan, reminder, deadline or repetition")
         }
         guard Set(sessions.map(\.id)).count == sessions.count else {
@@ -345,7 +345,7 @@ struct TaskDeckFileMerge {
             case "subtasks": return .subtasks
             case "estimatedMinutes", "originalEstimatedMinutes", "dueAt", "plannedBlocks", "scheduleLocked",
                  "deadlineDay", "reminderEnabled", "reminderAt", "recurrence", "recurrenceInterval",
-                 "recurrenceFromCompletion", "recurrenceAnchorDay", "seriesTiming", "recurrenceOriginAt", "availableAt", "completedAt", "generatedNextTaskID":
+                 "recurrenceFromCompletion", "recurrenceAnchorDay", "seriesTiming", "project", "recurrenceOriginAt", "availableAt", "completedAt", "generatedNextTaskID":
                 return .plan
             default: return .record
             }

@@ -16,6 +16,7 @@ struct LocalWidgetSnapshot: Codable, Equatable, Sendable {
         let totalCount: Int
         let rows: [Row]
         let isTop: Bool?
+        var blockedCount: Int? = nil
     }
 
     let languageCode: String
@@ -34,12 +35,13 @@ struct LocalWidgetSnapshot: Codable, Equatable, Sendable {
                               defaults: $0, calendar: calendar).orderedTasks(in: tasks)
             } ?? []
             let pending = top.isEmpty ? plan.pending : top.filter { !$0.isCompleted }
-            let rows = pending.prefix(6).map {
+            let ready = pending.filter { !$0.isBlocked(in: tasks) }
+            let rows = ready.prefix(6).map {
                 Row(id: $0.id, title: $0.title, direction: $0.direction, estimatedMinutes: $0.displayMinutes(on: start, calendar: calendar))
             }
             let count = top.isEmpty ? plan.tasks.count : top.count
             return Day(start: start, completedCount: count - pending.count, totalCount: count, rows: rows,
-                       isTop: !top.isEmpty)
+                       isTop: !top.isEmpty, blockedCount: pending.count - ready.count)
         }
     }
 
@@ -74,7 +76,8 @@ struct LocalWidgetSnapshot: Codable, Equatable, Sendable {
         guard snapshot.days.count <= 2, snapshot.days.allSatisfy({ day in
             (day.isTop != true || day.totalCount <= DailyTopPicks.limit) &&
             day.totalCount >= day.completedCount && day.completedCount >= 0 &&
-            day.rows.count == min(6, day.totalCount - day.completedCount) &&
+            (day.blockedCount ?? 0) >= 0 && (day.blockedCount ?? 0) <= day.totalCount - day.completedCount &&
+            day.rows.count == min(6, day.totalCount - day.completedCount - (day.blockedCount ?? 0)) &&
             Set(day.rows.map(\.id)).count == day.rows.count
         }) else { throw CocoaError(.fileReadCorruptFile) }
         return snapshot

@@ -1367,3 +1367,261 @@ struct WeeklyComparison: Sendable {
         }.sorted { $0.current != $1.current ? $0.current < $1.current : $0.id.uuidString < $1.id.uuidString }
     }
 }
+
+struct DeliveryOption: Equatable {
+    let parts: [UUID: [ScheduledPart]]
+    let finish: Date?
+    let latestStart: Date?
+    let shortage: Int
+    let moved: UUID?
+    let reason: String?
+
+    fileprivate static func failure(_ reason: String) -> Self {
+        Self(parts: [:], finish: nil, latestStart: nil, shortage: 0, moved: nil, reason: reason)
+    }
+}
+
+// One person's work, in whole minutes. Every preview is pure and uses a single
+// snapshot. The caller includes any running timer hold with the calendar spans.
+enum DeliveryPlanner {
+    private struct Step {
+        let id: UUID
+        let requires: [UUID]
+        let minutes: Int
+        let earliest: Date
+        let fixed: [ScheduledPart]
+        let limit: Date
+    }
+
+    private struct Hold {
+        let owner: UUID?
+        let span: DateInterval
+    }
+
+    private struct Trial {
+        var parts: [UUID: [ScheduledPart]]
+        var free: [DateInterval]
+        let finish: Date
+    }
+
+    private static func nextMinute(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: ceil(date.timeIntervalSince1970 / 60) * 60)
+    }
+
+    // Remove all holds from sorted work windows. Touching endpoints do not overlap.
+    private static func gaps(_ windows: [DateInterval], excluding holds: [DateInterval]) -> [DateInterval] {
+        let ordered = holds.sorted { $0.start < $1.start }
+        var result = [DateInterval]()
+        var index = 0
+        for window in windows {
+            var cursor = window.start
+            while index < ordered.count && ordered[index].end <= cursor { index += 1 }
+            var i = index
+            while i < ordered.count && ordered[i].start < window.end {
+                let hold = ordered[i]
+                if hold.start > cursor { result.append(DateInterval(start: cursor, end: hold.start)) }
+                cursor = max(cursor, hold.end)
+                if cursor >= window.end { break }
+                i += 1
+            }
+            if cursor < window.end { result.append(DateInterval(start: cursor, end: window.end)) }
+        }
+        return result
+    }
+
+    private static func allocate(_ minutes: Int, after: Date, before: Date, free: [DateInterval],
+                                 split: Bool) -> [ScheduledPart] {
+        var left = minutes, parts = [ScheduledPart]()
+        for gap in free {
+            let start = nextMinute(max(gap.start, after))
+            let end = min(gap.end, before)
+            guard start < end else { continue }
+            let duration = min(left, Int(end.timeIntervalSince(start) / 60))
+            guard duration > 0, split || duration == left else { continue }
+            parts.append(ScheduledPart(startAt: start, minutes: duration))
+            left -= duration
+            if left == 0 { return parts }
+        }
+        return []
+    }
+
+    private static func spans(_ parts: [ScheduledPart]) -> [DateInterval] {
+        parts.map { DateInterval(start: $0.startAt, end: $0.end) }
+    }
+
+    private static func place(_ steps: [Step], fixed: [UUID: [ScheduledPart]], free: [DateInterval],
+                              after: Date) -> Trial? {
+        var result = fixed, gapsLeft = free
+        for step in steps {
+            var start = max(step.earliest, after)
+            for id in step.requires {
+                guard let end = result[id]?.last?.end else { return nil }
+                start = max(start, end)
+            }
+            let parts = allocate(step.minutes, after: start, before: step.limit, free: gapsLeft, split: true)
+            guard !parts.isEmpty else { return nil }
+            result[step.id] = parts
+            gapsLeft = gaps(gapsLeft, excluding: spans(parts))
+        }
+        guard let finish = result.values.compactMap({ $0.last?.end }).max() else { return nil }
+        return Trial(parts: result, free: gapsLeft, finish: finish)
+    }
+
+    static func forecast(tasks: [TaskItem], sessions: [FocusSession], active: ActiveFocus?, id: UUID,
+                         now: Date, startMinute: Int, endMinute: Int, busy: [DateInterval],
+                         calendar: Calendar = .current) -> [DeliveryOption] {
+        let local = DayStamp.gregorian(calendar.timeZone)
+        let members = tasks.filter { !$0.isDeleted && $0.project?.id == id }
+        let pending = members.filter { !$0.isCompleted }
+        guard let project = pending.first?.project, members.allSatisfy({ $0.project?.deadlineAt == project.deadlineAt }),
+              pending.allSatisfy({ $0.recurrence == .none && $0.hasValidSchedule }) else { return [.failure("blocked")] }
+        // Follow real calendar days across skipped dates and daylight saving changes.
+        var days = [DateInterval]()
+        var horizon = local.startOfDay(for: now)
+        for _ in 0..<14 {
+            guard let day = local.dateInterval(of: .day, for: horizon), day.end > horizon else { return [.failure("bounds")] }
+            days.append(day)
+            horizon = day.end
+        }
+        guard startMinute >= 0, startMinute < endMinute, endMinute <= 1440, pending.count <= 128,
+              project.deadlineAt <= horizon else { return [.failure("bounds")] }
+        if pending.contains(where: { $0.id == active?.taskID }) { return [.failure("active")] }
+        let deadline = project.deadlineAt
+        var windows = [DateInterval]()
+        for bounds in days {
+            let day = bounds.start
+            guard let start = startMinute == 0 ? bounds.start : Planner.slot(on: day, minute: startMinute, calendar: local),
+                  let end = endMinute == 1440 ? bounds.end : Planner.slot(on: day, minute: endMinute, calendar: local),
+                  end > max(now, start) else { continue }
+            windows.append(DateInterval(start: max(now, start), end: end))
+        }
+        var seconds = [UUID: Int]()
+        for record in sessions { seconds[record.taskID, default: 0] += record.durationSeconds }
+        var unsorted = pending.sorted { $0.id.uuidString < $1.id.uuidString }
+        var ready = Set(members.filter(\.isCompleted).map(\.id))
+        let ids = Set(pending.map(\.id))
+        var ordered = [Step]()
+        while !unsorted.isEmpty {
+            guard let index = unsorted.firstIndex(where: { ready.isSuperset(of: $0.project!.requires) }) else {
+                return [.failure("blocked")]
+            }
+            let task = unsorted.remove(at: index)
+            let work = task.estimatedMinutes - (seconds[task.id] ?? 0) / 60
+            guard work > 0 else { return [.failure("estimate")] }
+            let bookings = task.scheduleParts
+            if !task.scheduleLocked && bookings.contains(where: { $0.startAt < now && ($0.end > now || bookings.count > 1) }) {
+                return [.failure("locked")]
+            }
+            var limit = horizon
+            if let stamp = task.deadlineDay {
+                guard let day = DayStamp.date(stamp, calendar: local),
+                      let end = local.dateInterval(of: .day, for: day)?.end else { return [.failure("bounds")] }
+                limit = min(end, horizon)
+            }
+            ordered.append(Step(id: task.id, requires: task.project!.requires.filter(ids.contains), minutes: work,
+                                earliest: max(now, task.availableAt ?? now), fixed: task.scheduleLocked ? bookings : [],
+                                limit: limit))
+            ready.insert(task.id)
+        }
+
+        // Propagate the latest permitted endpoints backward, including locked
+        // successors. Break equal deadlines in topological order.
+        var limits = [UUID: Date](), pinned = [UUID: [ScheduledPart]]()
+        var flexible = [Step]()
+        for step in ordered.reversed() {
+            let bound = min(step.limit, limits[step.id] ?? horizon)
+            if let first = step.fixed.first {
+                guard first.startAt >= step.earliest, step.fixed.last!.end <= bound,
+                      step.fixed.reduce(0, { $0 + $1.minutes }) >= step.minutes else { return [.failure("locked")] }
+                pinned[step.id] = step.fixed
+            } else {
+                flexible.append(Step(id: step.id, requires: step.requires, minutes: step.minutes,
+                                     earliest: step.earliest, fixed: [], limit: bound))
+            }
+            for prior in step.requires {
+                limits[prior] = min(limits[prior] ?? horizon, step.fixed.first?.startAt ?? bound)
+            }
+        }
+        flexible = flexible.reversed().sorted { $0.limit < $1.limit }
+        let outside = tasks.filter { !$0.isCompleted && !$0.isDeleted && $0.project?.id != id }
+        var holds = busy.filter { $0.duration > 0 }.map { Hold(owner: nil, span: $0) }
+        let bounds = DateInterval(start: now, end: horizon)
+        for hold in Planner.repeats(outside, in: bounds, now: now, calendar: local) where !hold.task.recurrenceFromCompletion {
+            holds.append(Hold(owner: nil, span: DateInterval(start: hold.start, end: hold.end)))
+        }
+        for item in outside {
+            for span in spans(item.scheduleParts) where span.end > now && span.start < horizon {
+                holds.append(Hold(owner: item.id, span: span))
+            }
+        }
+        let locks = pinned.values.flatMap(spans)
+
+        func evaluate(moving item: TaskItem?, computeLatest: Bool) -> DeliveryOption {
+            let omitted = item?.id
+            let blocked = holds.compactMap { omitted != nil && $0.owner == omitted ? nil : $0.span }
+            var free = gaps(windows, excluding: blocked)
+            for lock in locks {
+                guard free.contains(where: { $0.start <= lock.start && lock.end <= $0.end }) else { return .failure("locked") }
+                free = gaps(free, excluding: [lock])
+            }
+            guard var trial = place(flexible, fixed: pinned, free: free, after: now) else { return .failure("capacity") }
+            if let item, let old = item.dueAt {
+                guard let day = local.dateInterval(of: .day, for: old),
+                      item.deadlineDay.map({ $0 >= DayStamp.string(old, calendar: local) }) ?? true else {
+                    return .failure("capacity")
+                }
+                let after = max(old.addingTimeInterval(1), item.availableAt ?? old)
+                let replacement = allocate(item.estimatedMinutes, after: after, before: day.end, free: trial.free, split: false)
+                guard !replacement.isEmpty else { return .failure("capacity") }
+                trial.parts[item.id] = replacement
+                free = gaps(free, excluding: spans(replacement))
+            }
+            var shortage = 0
+            for step in ordered {
+                let covered = trial.parts[step.id, default: []].reduce(0) { total, part in
+                    total + max(0, Int(min(part.end, deadline).timeIntervalSince(part.startAt) / 60))
+                }
+                shortage += max(0, step.minutes - covered)
+            }
+            var latest: Date?
+            if computeLatest, trial.finish <= deadline {
+                // Find the last feasible first minute without moving the chosen
+                // alternative again. Locked work bounds the search.
+                var low = Int(floor(now.timeIntervalSince1970 / 60))
+                var high = Int(floor((locks.map(\.start).min() ?? deadline).timeIntervalSince1970 / 60))
+                while low < high {
+                    let mid = low + (high - low + 1) / 2
+                    let start = Date(timeIntervalSince1970: Double(mid) * 60)
+                    if let test = place(flexible, fixed: pinned, free: free, after: start), test.finish <= deadline {
+                        low = mid
+                    } else { high = mid - 1 }
+                }
+                latest = Date(timeIntervalSince1970: Double(low) * 60)
+            }
+            return DeliveryOption(parts: trial.parts, finish: trial.finish, latestStart: latest, shortage: shortage,
+                                  moved: omitted, reason: nil)
+        }
+
+        let base = evaluate(moving: nil, computeLatest: true)
+        if let end = base.finish, end <= deadline { return [base] }
+        // Try a bounded set of same-day deferrals, never another project, a
+        // repeat, a running task, a custom reminder, a split or a lock.
+        let candidates = outside.filter { task in
+            guard let start = task.dueAt, start >= now, start < deadline else { return false }
+            return task.project == nil && task.id != active?.taskID && task.recurrence == .none
+                && !task.scheduleLocked && task.plannedBlocks.isEmpty && task.reminderAt == nil
+        }.sorted { a, b in
+            if a.dueAt != b.dueAt { return a.dueAt! < b.dueAt! }
+            return a.id.uuidString < b.id.uuidString
+        }
+        var best = base.finish ?? .distantFuture, winner: TaskItem?
+        for candidate in candidates.prefix(32) {
+            if let end = evaluate(moving: candidate, computeLatest: false).finish, end < best {
+                best = end
+                winner = candidate
+            }
+        }
+        guard let winner else { return [base] }
+        return [base, evaluate(moving: winner, computeLatest: true)]
+    }
+}

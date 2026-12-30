@@ -153,6 +153,22 @@ private struct DailyActions: View {
                         .foregroundStyle(DeckTheme.muted)
                     }
                 }
+                if showPicks, focus.active == nil,
+                   let task = TaskItem.nextProjectStep(in: store.tasks), let project = task.project,
+                   !picks.contains(where: { $0.id == task.id }) {
+                    HStack(spacing: 8) {
+                        Label(language.text("项目下一步", "Project next step"), systemImage: "arrow.right")
+                            .foregroundStyle(DeckTheme.cyan)
+                        Text(task.title).lineLimit(1).help(task.title)
+                        Spacer(minLength: 0)
+                        Text(project.name).foregroundStyle(DeckTheme.muted).lineLimit(1)
+                        Button { start(task.id) } label: {
+                            Label(language.text("开始", "Start"), systemImage: "play.fill").frame(minHeight: 26)
+                        }
+                        .accessibilityLabel(language.text("开始 ", "Start ") + task.title)
+                        .foregroundStyle(DeckTheme.cyan)
+                    }
+                }
                 ForEach(picks) { task in
                     HStack(spacing: 8) {
                         Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "circle")
@@ -162,14 +178,16 @@ private struct DailyActions: View {
                         if !task.isCompleted {
                             let active = focus.active?.taskID == task.id
                             let running = active && focus.active?.isPaused == false
-                            let title = active ? (running ? language.text("专注中", "Running") : language.text("继续", "Resume"))
+                            let blocked = !active && !task.readyForFocus(in: store.tasks)
+                            let reason = task.isWaiting(at: Date()) ? language.text("等待开始", "Waiting") : language.text("等待前置", "Blocked")
+                            let title = blocked ? reason : active ? (running ? language.text("专注中", "Running") : language.text("继续", "Resume"))
                                 : (focus.active == nil ? language.text("开始", "Start") : language.text("切换", "Switch"))
                             Button { start(task.id) } label: {
-                                Label(title, systemImage: running ? "waveform" : "play.fill")
+                                Label(title, systemImage: blocked ? "lock" : running ? "waveform" : "play.fill")
                                     .frame(minWidth: 68, minHeight: 26)
                             }
                             .foregroundStyle(DeckTheme.cyan)
-                            .disabled(running)
+                            .disabled(running || blocked)
                             .accessibilityLabel(title + " " + task.title)
                         }
                     }
@@ -193,7 +211,9 @@ private struct DailyActions: View {
         focus.refreshFromDatabase()
         guard experience.pendingIdleReview == nil, experience.pomodoroBreak == nil, focus.active == previous,
               store.persistenceError == nil, focus.persistenceError == nil,
-              let task = store.dailyTop.first(where: { $0.id == id && !$0.isCompleted }),
+              let task = store.pendingTasks.first(where: { $0.id == id }),
+              previous?.taskID == id || task.readyForFocus(in: store.tasks),
+              store.dailyTop.contains(where: { $0.id == id }) || TaskItem.nextProjectStep(in: store.tasks)?.id == id,
               (previous?.taskID == id ? previous?.isPaused == true && focus.beginOrToggle(task) : focus.switchTo(task))
         else { failed = true; return }
         experience.recordRecentTask(id)
@@ -413,7 +433,7 @@ private struct TimeSlotSuggestions: View {
         let candidates = store.tasks(for: .allTasks, direction: direction, priorityFilter: priorityFilter,
                                      dateFilter: dateFilter, reference: now)
         return SlotSuggestion.matches(tasks: candidates, sessions: focus.sessions, activeID: focus.active?.taskID,
-                                      minutes: minutes, now: now)
+                                      minutes: minutes, now: now, workspace: store.tasks)
     }
 
     var body: some View {
@@ -984,6 +1004,16 @@ private struct TaskRow: View {
                 .font(.system(size: 11, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(DeckTheme.muted)
+                if let project = task.project, !task.isCompleted, !task.isDeleted {
+                    let blocked = task.isBlocked(in: store.tasks)
+                    let waiting = task.isWaiting(at: Date())
+                    let status = blocked ? language.text("等待前置任务", "Waiting on prerequisites")
+                        : waiting ? language.text("等待开始", "Waiting to start") : language.text("可开始", "Ready")
+                    Label(project.name + " · " + status, systemImage: blocked ? "lock" : waiting ? "hourglass" : "arrow.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(blocked || waiting ? DeckTheme.muted : DeckTheme.cyan)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 TaskReminderLabel(task: task)
                 TaskDeadlineLabel(task: task)
             }

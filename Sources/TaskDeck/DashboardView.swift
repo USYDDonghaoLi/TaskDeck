@@ -24,6 +24,7 @@ struct DashboardView: View {
     @State private var showingComposer = false
     @State private var showingDaily = false
     @State private var showingSmart = false
+    @State private var showingProjects = false
     @State private var showingPlanner = false
     @State private var showingCommands = false
     @State private var commandDestination: CommandDestination?
@@ -45,7 +46,8 @@ struct DashboardView: View {
                 SidebarView(
                     filter: filter,
                     selectedDirection: selectedDirection,
-                    onSelect: selectFilter
+                    onSelect: selectFilter,
+                    showProjects: { showingProjects = true }
                 )
                 .frame(width: 204)
 
@@ -168,6 +170,7 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showingDaily) { DailyReviewView() }
         .sheet(isPresented: $showingSmart) { SmartScheduleView(didApply: { _ in }) }
+        .sheet(isPresented: $showingProjects) { DeliveryProjectsView() }
         .sheet(isPresented: $showingPlanner) { PlannerView() }
         .sheet(isPresented: $showingCommands, onDismiss: openCommandDestination) {
             CommandPalette { commandDestination = $0 }
@@ -208,6 +211,7 @@ struct DashboardView: View {
         case .clear: selectFilter(filter)
         case .list(let item): selectFilter(item)
         case .planner: showingPlanner = true
+        case .projects: showingProjects = true
         case .daily: showingDaily = true
         case .smart: showingSmart = true
         case .desktop: openWindow(id: "desktop")
@@ -642,6 +646,7 @@ private struct SidebarView: View {
     let filter: TaskFilter
     let selectedDirection: String?
     let onSelect: (TaskFilter, String?) -> Void
+    let showProjects: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -670,6 +675,11 @@ private struct SidebarView: View {
                         onSelect(item, nil)
                     }
                 }
+                SidebarRow(
+                    title: language.text("项目试排", "Projects"), symbol: "rectangle.3.group",
+                    count: Set(store.tasks.compactMap { $0.isDeleted ? nil : $0.project?.id }).count,
+                    isSelected: false, action: showProjects
+                )
             }
             .padding(.horizontal, 10)
 
@@ -864,7 +874,7 @@ private struct CommandHeader: View {
 }
 
 private enum CommandDestination: Hashable {
-    case add, search, clear, planner, smart, daily, desktop, settings
+    case add, search, clear, planner, smart, daily, desktop, settings, projects
     case list(TaskFilter)
 }
 
@@ -900,6 +910,7 @@ private struct PaletteEntry: Identifiable {
             append(.chooseTask, "play", "选择任务开始专注", "Start focus on a task", "", "计时 timer")
             append(.open(.daily), "list.bullet.clipboard", "每日回顾", "Daily review", "", "早间规划 晚间复盘 重点 morning evening top 3")
             append(.open(.smart), "calendar.badge.clock", "智能排期", "Smart schedule", "", "排程 planning")
+            append(.open(.projects), "rectangle.3.group", "项目试排", "Projects", "", "依赖 交付 预测 排期 dependencies delivery forecast")
             append(.open(.planner), "calendar", "日程", "Planner", "⇧⌘L", "日历 计划 schedule calendar")
             for item in TaskFilter.allCases {
                 let shortcut: String
@@ -943,7 +954,7 @@ private struct CommandPalette: View {
     let open: (CommandDestination) -> Void
 
     var body: some View {
-        let entries = PaletteEntry.matches(query: query, tasksOnly: tasksOnly, tasks: store.pendingTasks, language: language.current)
+        let entries = PaletteEntry.matches(query: query, tasksOnly: tasksOnly, tasks: store.focusCandidates, language: language.current)
         let current = entries.first { $0.id == selection } ?? entries.first
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -1012,7 +1023,7 @@ private struct CommandPalette: View {
     private func results(_ entries: [PaletteEntry], selected: PaletteEntry.Action?) -> some View {
         if entries.isEmpty {
             VStack(spacing: 9) {
-                Text(tasksOnly && store.pendingTasks.isEmpty
+                Text(tasksOnly && store.focusCandidates.isEmpty
                      ? language.text("没有待办任务", "No open tasks")
                      : language.text("无匹配项", "No results"))
                     .font(.system(size: 15, weight: .semibold))
@@ -1085,7 +1096,7 @@ private struct CommandPalette: View {
 
     // A key repeat can change the selection before SwiftUI redraws the highlighted row.
     private func runSelection() {
-        let entries = PaletteEntry.matches(query: query, tasksOnly: tasksOnly, tasks: store.pendingTasks, language: language.current)
+        let entries = PaletteEntry.matches(query: query, tasksOnly: tasksOnly, tasks: store.focusCandidates, language: language.current)
         guard let id = selection ?? entries.first?.id else { return }
         guard entries.contains(where: { $0.id == id }) else {
             selection = nil
@@ -1127,7 +1138,7 @@ private struct CommandPalette: View {
             focus.refreshFromDatabase()
             if let focusBlocker { error = focusBlocker; return }
             guard store.persistenceError == nil, focus.persistenceError == nil,
-                  let task = store.pendingTasks.first(where: { $0.id == id }),
+                  let task = store.focusCandidates.first(where: { $0.id == id }),
                   focus.beginOrToggle(task) else {
                 error = language.text("未能开始专注，请重新选择任务。", "Could not start focus. Select a task again.")
                 return

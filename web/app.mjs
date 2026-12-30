@@ -8,12 +8,13 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   weeklyPreferences, toggleWeeklyGoal, weeklyReview, previewWeekPlan, confirmWeekPlan, compareWeekPlan, removeSampleHistory,
   focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
   deleteFocusRecord, undoFocusRecord,
-  effectiveReminderAt, reminderQueue, inputInstant,
+  effectiveReminderAt, reminderQueue, inputInstant, readyForFocus, nextProjectStep,
   visibleStart, displayMinutes, deadlineReference, lastOccupiedDay,
   calendarBusy, calendarFileLimit, exportCalendar, parseCalendar,
   defaultWorkHours, parseWorkHours, workWindows,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
+  projectBlocked, saveProject, previewDelivery, applyDelivery, undoDelivery,
   parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, reviseRemaining, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
@@ -41,6 +42,7 @@ function dateAt(offset, hours = 9, min = 0) {
 }
 
 const paths = {
+  projects:'M3 5h6v6H3zM15 13h6v6h-6zM6 11v5h9M9 8h9v5',
   pin:'M8 3h8M9 3v6l-4 4v2h14v-2l-4-4V3M12 15v6',
   plus:'M12 4v16M4 12h16', close:'M5 5l14 14M5 19 19 5', menu:'M3 5h18M3 12h18M3 19h18',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
@@ -154,9 +156,11 @@ const viewsKey = 'taskdeck.savedViews.v1';
 let priorityFilter = 'all', dateFilter = 'all', limitToList = false;
 let captureReceipt = null;
 let slotMinutes = null;
+let deliveryUndo = null;
 let scheduleUndo = null;
 let recordUndo = null;
 function clearRecordUndo() {
+  deliveryUndo = null;
   scheduleUndo = null;
   recordUndo = null;
   $('#undoRecord')?.remove();
@@ -197,6 +201,7 @@ async function change(mutate, replacing = false) {
       }
     } else state = copy;
     if (replacing) {
+      deliveryUndo = null;
       reminderCheckpoint = [];
       captureReceipt = null;
     }
@@ -269,6 +274,8 @@ function renderNav() {
   });
   $('#trash').innerHTML = nav.pop();
   $('#views').innerHTML = `<h3>${ui('Lists')}</h3>` + nav.join('');
+  const projects = new Set(state.deck.tasks.filter(t=>t.project && !t.deletedAt && !t.completedAt).map(t=>t.project.id));
+  $('#projectNav').innerHTML = icon('projects') + tr('Projects','项目') + `<small>${projects.size || ''}</small>`;
   const groups = directions();
   $('#directions').innerHTML = !groups.length?'':`<h3>${ui('Directions')}</h3>`+groups.map(name=>
     `<button class="navitem ${direction===name&&!query()?'active':''}" aria-current="${direction===name&&!query()}" data-action="direction" data-name="${esc(name)}">${icon('hash')}<span>${esc(name)}</span></button>`).join('');
@@ -309,6 +316,9 @@ function deadlineWarning(deadline, plan, availableAt) {
 function row(t) {
   const done = !!t.completedAt, active = t.id===state.deck.activeFocus?.taskID;
   const group = t.direction || ui('Uncategorized');
+  const status = !t.project || done || t.deletedAt ? '' : readyForFocus(t,state.deck.tasks)
+    ? tr('Ready','可开始') : isWaiting(t) ? tr('Waiting to start','等待开始') : tr('Waiting on prerequisites','等待前置任务');
+  const projectInfo = status ? `<span class="deadline">${esc(t.project.name)} · ${status}</span>` : '';
   const shown = visibleStart(t,view === 'tomorrow' ? dayKey(dateAt(1)) : today);
   const planDay = shown && dayKey(shown);
   const overdue = !done && !t.deletedAt && planDay && planDay < today;
@@ -333,7 +343,7 @@ function row(t) {
       <strong>${priority}<span>${esc(t.title)}</span></strong>
       <span class="meta"><span class="group">${esc(group)}</span>
       <span class="${overdue?'late':''}">${overdue ? ui('Past plan') + ' · ' : ''}${plan}</span>${active?`<span>${minutes(t.estimatedMinutes)} ${ui('est.')}</span>`:''}${steps}${t.recurrence!=='none'?icon('repeat'):''}${t.reminderEnabled&&!t.reminderAt?icon('bell'):''}</span>
-      ${availability}${deadline}${reminder}
+      ${projectInfo}${availability}${deadline}${reminder}
     </button>
     ${t.deletedAt?`<button data-action="restore" class="small">${ui('Restore')}</button>`:`
     ${!done&&!t.dueAt?`<button data-action="schedule" class="small">${ui('Today')}</button>`:skip}
@@ -392,7 +402,9 @@ function renderList() {
   batchCandidates = shown.filter(task => !task.completedAt && !task.deletedAt && task.id !== state.deck.activeFocus?.taskID);
   $('#batchButton').hidden = !batchCandidates.length;
   const pins = (dailyPreferences(state.deck, state.daily)?.ids ?? []).map(taskByID);
-  $('#dailyPins').hidden = !pins.length || !!applied.length;
+  const step = view === 'today' && !q && !direction && !state.deck.activeFocus && nextProjectStep(state.deck,now);
+  const suggest = step && !pins.some(task => task.id === step.id);
+  $('#dailyPins').hidden = (!pins.length && !suggest) || !!applied.length;
   $('#dailyPins').innerHTML = pins.length ? `
     <div class="dailyHeading">
       <h3>${tr("Today's top 3", '今日重点')}</h3>
@@ -400,15 +412,22 @@ function renderList() {
     </div>` + pins.map((task,index) => {
       const active = state.deck.activeFocus?.taskID === task.id;
       const running = active && !!state.deck.activeFocus.runningSince;
+      const waiting = !active && !task.completedAt && !readyForFocus(task,state.deck.tasks,now);
       const action = active ? tr('Resume focus','继续专注') : state.deck.activeFocus ? tr('Switch focus','切换专注') : ui('Start focus');
       return `<div class="dailyChoice${task.completedAt ? ' isDone' : ''}" data-id="${task.id}">
         <span>${task.completedAt ? icon('check') : '0' + (index + 1)}</span>
         <strong title="${esc(task.title)}">${esc(task.title)}</strong>
-        <time>${minutes(task.estimatedMinutes)}</time>
-        ${task.completedAt ? '' : running ? button('pause','pause',ui('Pause focus')) :
+        <time>${waiting ? (isWaiting(task,now) ? tr('Waiting','等待开始') : tr('Blocked','等待前置')) : minutes(task.estimatedMinutes)}</time>
+        ${task.completedAt || waiting ? '' : running ? button('pause','pause',ui('Pause focus')) :
           button('play','play',esc(action + ' · ' + task.title))}
       </div>`;
     }).join('') : '';
+  if (suggest) $('#dailyPins').insertAdjacentHTML('afterbegin',`<div class="dailyChoice projectStep" data-id="${step.id}">
+    <span>↳</span>
+    <strong title="${esc(step.project.name)} · ${esc(step.title)}">${tr('Project next step','项目下一步')} · ${esc(step.title)}</strong>
+    <time>${minutes(step.estimatedMinutes)}</time>
+    ${button('play','play',esc(ui('Start focus')+' · '+step.title))}
+  </div>`);
   $('#list').innerHTML = shown.map(row).join('')+(finished.length?`<details open><summary>${icon('down')} ${ui('Completed')} <span class="badge">${finished.length}</span></summary>${finished.map(row).join('')}</details>`:'') +
     (tasks.length?'':emptyList(q || applied.length));
   // Partial renders from search and sorting also replace the paused timer.
@@ -564,8 +583,10 @@ const focusDock = installFocusDock();
 function renderFocus() {
   dismissExtension();
   const active=state.deck.activeFocus;
-  const choices=openTasks();
-  selected=active?.taskID || choices.find(t=>t.id===selected)?.id || tasksFor(state.deck,'today').find(t=>!t.completedAt)?.id || choices[0]?.id || '';
+  const now = new Date();
+  const choices = openTasks().filter(task => task.id === active?.taskID || readyForFocus(task,state.deck.tasks,now));
+  const first = tasksFor(state.deck,'today',now).find(task => readyForFocus(task,state.deck.tasks,now));
+  selected = active?.taskID || choices.find(t=>t.id===selected)?.id || first?.id || choices[0]?.id || '';
   const task=taskByID(selected);
   const block = matchingSlotGoal(state.deck,state.slotGoal)?.block;
   const marks = Array.from({length:60},(_,i)=>`<path transform="rotate(${i*6} 100 100)" d="M100 12v${i%5===0?8:4}"/>`).join('');
@@ -581,7 +602,7 @@ function renderFocus() {
     </div>
     ${task?`<label class="picker"><span>${esc(task.title)}</span>${icon('down')}
       <select id="choose" aria-label="${ui('Choose focus task')}">${taskOptions(choices,selected)}</select></label>`:''}
-    <div class="actions">${!task?`<p>${ui('Add a task to start a focus session.')}</p>`:
+    <div class="actions">${!task?`<p>${openTasks().length ? tr('Waiting on prerequisites or start times.','等待前置任务或最早可开始时间。') : ui('Add a task to start a focus session.')}</p>`:
     `<button class="secondary focusAction" data-action="${active?.runningSince?'pause':'play'}">${icon(active?.runningSince?'pause':'play')}${!active?ui('Start focus'):active.runningSince?ui('Pause'):ui('Resume')}</button>
     ${active?button('stop','stop',ui('Finish focus'),'secondary'):''}`}</div>
     ${block ? `<div class="blockTools"><span id="blockStatus"></span><button type="button" data-action="extendBlock" class="small">${ui('+5m')}</button></div>` : ''}
@@ -770,7 +791,7 @@ function bindWorkLeft(form) {
 function finish(next='', slot=null) {
   const active=state.deck.activeFocus;
   if(!active) return;
-  const others=openTasks().filter(t=>t.id!==active.taskID);
+  const others=openTasks().filter(t=>t.id!==active.taskID && (t.id===next || readyForFocus(t,state.deck.tasks)));
   const block = matchingSlotGoal(state.deck, state.slotGoal)?.block;
   const form = dialog(block ? tr('Block focus','本段专注') : ui('Finish focus'),`<p>${esc(active.taskTitle)} · ${duration(elapsed(state.deck))}</p>
     <label>${ui('Outcome')}<textarea name="note" placeholder="${ui('What did you get done?')}" rows="3"></textarea></label>
@@ -1141,6 +1162,7 @@ document.addEventListener('click',async e=>{
     case 'menu': drawer($('#shade').hidden);break;
     case 'filters': filterEditor();break;
     case 'planner': planner();break;
+    case 'projects': openProjects();break;
     case 'daily': openDailyReview();break;
     case 'batch': openBatchEditor();break;
     case 'smart': openSmartPlan();break;
@@ -1372,7 +1394,10 @@ function refresh() {
     tick();
     if(Math.floor(lastCheck/15000)!==Math.floor(now/15000)) renderActivity();
   }
-  if (now >= nextAvailabilityAt || now < lastCheck) renderList();
+  if (now >= nextAvailabilityAt || now < lastCheck) {
+    renderList();
+    if (!state.deck.activeFocus) renderFocus();
+  }
   // Update the affected label in place without disturbing a focused row or draft.
   for (const {label, at} of reminderLabels) {
     const past = at <= now;
@@ -1987,6 +2012,7 @@ function planner(context = {day: view === 'tomorrow' ? dayKey(dateAt(1)) : dayKe
       </div>
       <input id="plannerDate" type="date" aria-label="${ui('Planner date')}" min="1583-01-01" max="9999-12-31" required>
       <button type="button" class="secondary" data-action="smart">${tr('Smart schedule','智能排期')}</button>
+      <button type="button" class="secondary" data-action="projects">${icon('projects')}${tr('Projects','项目')}</button>
       <button type="button" class="secondary" id="availability">${tr('Calendar','日历')}${calendarIntervals.length ? ' · '+calendarIntervals.length : ''}</button>
       <p id="plannerCount" role="status"></p>
     </div>
@@ -2986,7 +3012,7 @@ function startCommandTask(deck, id) {
   // Regular focusStart can switch tasks. This entry point may only start from idle.
   if (deck.activeFocus) throw new Error(commandTimerWarning());
   const task = deck.tasks.find(item => item.id === id && !item.deletedAt && !item.completedAt);
-  if (!task) throw new Error(tr('This task changed. Reopen commands.', '任务已变更，请重新打开命令面板。'));
+  if (!task || !readyForFocus(task,deck.tasks)) throw new Error(tr('This task changed. Reopen commands.', '任务已变更，请重新打开命令面板。'));
   focusStart(deck, task.id);
 }
 
@@ -3029,7 +3055,7 @@ function showCommands() {
   form.classList.add('commandsForm');
   const input = $('#commandQuery'), list = $('#commandResults'), empty = $('#commandEmpty');
   const back = $('#commandBack'), status = $('#commandStatus');
-  const tasks = openTasks();
+  const tasks = openTasks().filter(task=>readyForFocus(task,state.deck.tasks));
   let entries = [], cursor = 0, tasksOnly = false, composingQuery = false;
   let ignoreCommit = false;
 
@@ -3822,6 +3848,7 @@ function fileMergeDialog(preview, file, handle) {
     recurrence: tr('Repeat rule', '重复规则'),
     recurrenceInterval: tr('Repeat interval', '重复间隔'),
     recurrenceFromCompletion: tr('Repeat after completion', '按完成日重复'),
+    project: tr('Project and prerequisites','项目与前置任务'),
     seriesTiming: tr('Series timing','系列时间'),
     recurrenceAnchorDay: tr('Monthly anchor day', '每月基准日'),
     recurrenceOriginAt: tr('Original repeat time', '原重复时间'),
@@ -4128,3 +4155,288 @@ $('#undoCapture').onclick = () => {
       return ok;
     });
 };
+
+function projectClock(stamp) {
+  const local = recordLocal(stamp);
+  return local.slice(0,16).replace('T',' ') + (local.endsWith(':00') ? '' : local.slice(16));
+}
+
+function projectError(message) {
+  error(message);
+  $('#formError')?.scrollIntoView({block:'nearest'});
+}
+
+function projectTasks(id) {
+  const samples = new Set(state.samples);
+  return state.deck.tasks.filter(t => !t.deletedAt && !samples.has(t.id) && t.recurrence === 'none'
+    && (!t.project || t.project.id === id));
+}
+
+function openProjects(id = null, hours = [540,1020], status = '') {
+  if (pendingRefresh) return projectError(draftWarning);
+  const groups = new Map();
+  for (const task of state.deck.tasks) {
+    if (!task.project || task.deletedAt || state.samples.includes(task.id)) continue;
+    const key = task.project.id;
+    if (!groups.has(key)) groups.set(key,{...task.project,tasks:[]});
+    groups.get(key).tasks.push(task);
+  }
+  const list = [...groups.values()].sort((a,b) => a.deadlineAt.localeCompare(b.deadlineAt));
+  const group = groups.get(id) || list[0];
+  const heading = tr('Projects','项目');
+  const create = `<button type="button" class="secondary" id="newProject">${icon('plus')}${tr('New project','新建项目')}</button>`;
+  if (!group) {
+    const eligible = projectTasks(null).length;
+    dialog(heading,`<section class="projectBlank projectPanel">
+      ${icon('projects')}<h2>${tr('Will it fit before the deadline?','交付前还排得下吗？')}</h2>
+      <p>${tr('Group your own one-time tasks, set their order and compare schedules before making changes.',
+        '把自己的单次任务加入项目，设置先后顺序，再比较不同的交付方案。')}</p>
+      ${eligible ? create : `<p>${tr('Add a personal task to begin. Sample tasks stay outside projects.','先添加一项个人任务。示例任务不参与项目。')}</p>
+        <button type="button" class="primary" data-action="new">${icon('plus')}${ui('Add task')}</button>`}
+      </section>`);
+    if (eligible) $('#newProject').onclick = () => editProject(null,hours);
+    return;
+  }
+
+  const remaining = group.tasks.filter(t => !t.completedAt);
+  const done = group.tasks.length - remaining.length;
+  const byID = new Map(group.tasks.map(t=>[t.id,t]));
+  const rows = group.tasks.map(task => {
+    const blocked = projectBlocked(task, state.deck.tasks);
+    const needs = task.project.requires.filter(key => !byID.get(key)?.completedAt);
+    const stateText = task.completedAt ? tr('Done','已完成') : blocked
+      ? tr('Waiting for ','等待 ') + needs.map(key => byID.get(key)?.title || tr('Missing task','缺少前置任务')).join(' · ')
+      : isWaiting(task) ? tr('From ','最早 ') + projectClock(task.availableAt) : tr('Ready','可开始');
+    const order = task.completedAt ? 3 : blocked ? 2 : isWaiting(task) ? 1 : 0;
+    return {order,html:`<li class="projectStep" data-state="${order}">
+      ${icon(['arrow','clock','steps','completed'][order])}<div><strong>${esc(task.title)}</strong>
+      <small>${esc(stateText)}${task.scheduleLocked ? tr(' · Locked',' · 已固定') : ''}</small></div>
+      <time>${task.dueAt ? projectClock(task.dueAt) : minutes(task.estimatedMinutes)}</time></li>`};
+  }).sort((a,b)=>a.order-b.order);
+  const hoursField = (label,key,value) => `<label>${label}<input type="time" name="${key}" required
+    value="${pad(Math.floor(value/60))}:${pad(value%60)}"></label>`;
+  const form = dialog(heading,`<section class="projectPanel">
+      <div class="projectActions"><select id="projectPick" aria-label="${tr('Select project','选择项目')}">
+        ${list.map(p=>option(p.id,p.name,group.id)).join('')}</select>${create}
+        <button type="button" class="small" id="editProject">${icon('edit')}${tr('Edit','编辑')}</button>
+      </div>
+      ${status ? `<p class="projectStatus" role="status">${esc(status)}</p>` : ''}
+      <div class="projectMeta"><span>${tr('Due','交付')} <time>${projectClock(group.deadlineAt)}</time></span>
+        <span>${done} / ${group.tasks.length} ${tr('done','完成')}</span></div>
+      <progress max="${group.tasks.length}" value="${done}" aria-label="${tr('Progress','进度')}"></progress>
+      <ul class="projectRows">${rows.map(r=>r.html).join('')}</ul>
+      ${remaining.length ? `<div class="projectHours">
+        ${hoursField(tr('Daily start','每天开始'),'projectFrom',hours[0])}
+        ${hoursField(tr('Daily end','每天结束'),'projectTo',hours[1])}
+        <button type="submit" class="primary">${tr('Preview plans','试排项目')} ${icon('arrow')}</button>
+      </div><p>${tr('Next 14 days, every day. Uses these hours only. Tasks may split across gaps. ',
+        '试排未来 14 天，每天只使用此处的时段，任务可分段安排。') }${reviewScope()}</p>` : `<p>${tr('All steps complete.','所有步骤已完成。')}</p>`}
+      ${deliveryUndo?.id === group.id ? `<button type="button" class="small" id="undoDelivery">${tr('Undo last project plan','撤销上次项目排期')}</button>` : ''}
+    </section>`,null,data => {
+      if (!remaining.length) return;
+      if (pendingRefresh) return projectError(draftWarning);
+      const read = key => {
+        const [h,m] = data.get(key).split(':').map(Number);
+        return h*60 + m;
+      };
+      const start = read('projectFrom'), end = read('projectTo');
+      if (start >= end) return projectError(tr('Choose an end later on the same day.','结束时间须晚于当天的开始时间。'));
+      try {
+        const preview = previewDelivery(state.deck,group.id,start,end,calendarIntervals,currentFocusEnd());
+        showDelivery(group,[start,end],preview);
+      } catch (err) { projectError(err.message); }
+    });
+  $('#projectPick').onchange = e => openProjects(e.target.value,hours);
+  $('#newProject').onclick = () => editProject(null,hours);
+  $('#editProject').onclick = () => editProject(group,hours);
+  const undoButton = $('#undoDelivery');
+  if (undoButton) undoButton.onclick = async () => {
+    if (pendingRefresh || deliveryUndo?.id !== group.id) return projectError(draftWarning);
+    form.inert = true;
+    try {
+      const receipt = deliveryUndo.value;
+      if (await change(deck => undoDelivery(deck,receipt,calendarIntervals,currentFocusEnd()))) {
+        deliveryUndo = null;
+        if (modal.open && form.isConnected) openProjects(group.id,hours,tr('Restored the previous plan.','已恢复原计划。'));
+      }
+    } finally { form.inert = false; }
+  };
+}
+
+function editProject(group,hours) {
+  if (pendingRefresh) return projectError(draftWarning);
+  const id = group?.id ?? null;
+  const expected = structuredClone(state.deck.tasks);
+  const tasks = projectTasks(id).sort((a,b) => Number(!!b.project)-Number(!!a.project) || Number(!!a.completedAt)-Number(!!b.completedAt));
+  const selected = new Set(group?.tasks.map(task=>task.id) || []);
+  const requirements = new Map(tasks.map(t=>[t.id,new Set(t.project?.requires ?? [])]));
+  const title = group ? tr('Edit project','编辑项目') : tr('New project','新建项目');
+  const date = recordLocal(group?.deadlineAt ?? dateAt(2,17));
+  const form = dialog(title,`<section class="projectPanel">
+      <div class="projectBasics">
+        <label>${tr('Project name','项目名称')}<input name="projectName" maxlength="120" required autofocus autocomplete="off"
+          value="${esc(group?.name)}" placeholder="${tr('Example · Release notes','例如 · 发布说明')}"></label>
+        <label>${tr('Delivery deadline','交付时间')}<input name="projectDeadline" type="datetime-local" step="1" required
+          value="${date}" min="1583-01-01T00:00" max="9999-12-31T23:59:59"></label>
+      </div>
+      <p>${tr('Select personal one-time tasks. Each step waits for all its prerequisites. Removing a task here keeps it in your lists.',
+        '选择自己的单次任务。每一步需等所有前置任务完成后才解锁。从项目中移除任务会保留原任务。')}</p>
+      <div class="projectActions"><input type="search" id="projectSearch" aria-label="${tr('Filter tasks','筛选任务')}" placeholder="${tr('Filter tasks','筛选任务')}">
+        <output id="memberCount"></output></div>
+      <div class="projectRows" id="projectMembers"></div>
+      ${group ? `<details class="projectRemove"><summary>${tr('Dissolve project','解散项目')}</summary>
+        <p>${tr('Remove the project and its dependencies? Tasks, schedules and records stay intact.',
+          '移除项目和前置关系？任务、计划和记录将保留。')}</p>
+        <button type="button" id="removeProject" class="danger small">${tr('Confirm dissolution','确认解散')}</button></details>` : ''}
+    </section>`,tr('Save project','保存项目'),async data=>{
+      if (pendingRefresh) return projectError(draftWarning);
+      if (!selected.size) return projectError(tr('Select at least one personal task.','请至少选择一项个人任务。'));
+      const members = {};
+      for (const key of selected) {
+        members[key] = [...requirements.get(key)];
+        if (members[key].some(prior => !selected.has(prior))) {
+          return projectError(tr('A prerequisite is missing. Add it back or remove the link explicitly.',
+            '缺少前置任务。请重新加入该任务，或在前置设置中明确移除这条关联。'));
+        }
+      }
+      let deadlineAt;
+      try {
+        const stamp = data.get('projectDeadline');
+        deadlineAt = group && (stamp.length === 16 ? stamp+':00' : stamp) === date ? group.deadlineAt : inputInstant(stamp);
+      } catch (err) { return projectError(err.message); }
+      let savedID;
+      const ok = await change(deck => {
+        savedID = saveProject(deck,{id,name:data.get('projectName').trim(),deadlineAt,members},expected);
+      });
+      if (ok) {
+        deliveryUndo = null;
+        if (form.isConnected && modal.open) openProjects(savedID,hours,tr('Project saved.','已保存项目。'));
+      }
+    },`<button type="button" id="backProjects" class="small">${tr('Back','返回')}</button>`);
+  $('#backProjects').onclick = () => openProjects(id,hours);
+  if (group) $('#removeProject').onclick = async () => {
+    if (pendingRefresh) return projectError(draftWarning);
+    form.inert = true;
+    try {
+      if (await change(deck => { saveProject(deck,{id,name:group.name,deadlineAt:group.deadlineAt,members:{}},expected); })) {
+        deliveryUndo = null;
+        if (modal.open && form.isConnected) openProjects(null,hours,tr('Project dissolved.','已解散项目。'));
+      }
+    } finally { form.inert = false; }
+  };
+
+  const host = $('#projectMembers'), search = $('#projectSearch');
+  let editing = '';
+  function paint(focusSelector) {
+    const q = search.value.trim().toLocaleLowerCase();
+    const visible = tasks.filter(t=>t.title.toLocaleLowerCase().includes(q));
+    $('#memberCount').textContent = tr(`${selected.size} selected`,`已选 ${selected.size} 项`);
+    const oldScroll = host.scrollTop;
+    host.innerHTML = visible.map(task=>{
+      const included = selected.has(task.id);
+      const requires = requirements.get(task.id);
+      const missing = [...requires].filter(key=>!selected.has(key));
+      const open = editing === task.id && included;
+      const choices = open ? tasks.filter(t=>t.id !== task.id && selected.has(t.id)) : [];
+      return `<div class="projectMember">
+        <div class="projectActions"><label class="inline"><input type="checkbox" data-member="${task.id}" ${included?'checked':''}>
+          <span>${esc(task.title)}<small>${esc(task.direction || ui('Uncategorized'))} · ${task.completedAt ? tr('Done','已完成') : minutes(task.estimatedMinutes)}</small></span></label>
+          ${included ? `<button type="button" class="small ${missing.length?'danger':''}" aria-expanded="${open}" data-priors="${task.id}" aria-controls="priors-${task.id}">
+            ${missing.length ? tr('Missing link','缺少前置') : tr('Requires','前置任务')} · ${requires.size}${icon('down')}</button>` : ''}</div>
+        <div class="projectPrerequisites" id="priors-${task.id}" ${open?'':'hidden'}>
+          ${open ? choices.map(t=>`<label class="inline"><input type="checkbox" data-requires="${t.id}" ${requires.has(t.id)?'checked':''}>${esc(t.title)}</label>`).join('') +
+            missing.map(key=>`<label class="inline danger"><input type="checkbox" data-requires="${esc(key)}" checked>${tr('Missing · uncheck to unlink','前置缺失，取消勾选可解除关联')} · ${esc(tasks.find(t=>t.id===key)?.title ?? key.slice(0,8))}</label>`).join('') +
+            (!choices.length && !missing.length ? `<p>${tr('Select another task first.','请先选择另一项任务。')}</p>` : '') : ''}
+        </div>
+      </div>`;
+    }).join('') || `<p>${tr('No matching personal tasks.','没有匹配的个人任务。')}</p>`;
+    host.scrollTop = oldScroll;
+    if (focusSelector) host.querySelector(focusSelector)?.focus({preventScroll:true});
+  }
+  search.oninput = () => paint();
+  host.onchange = event => {
+    const {member,requires} = event.target.dataset;
+    const groupSet = member ? selected : requirements.get(editing);
+    if (!groupSet || !(member || requires)) return;
+    if (event.target.checked) groupSet.add(member || requires);
+    else groupSet.delete(member || requires);
+    paint(member ? `[data-member="${member}"]` : `[data-requires="${requires}"]`);
+  };
+  host.onclick = event => {
+    const key = event.target.closest('[data-priors]')?.dataset.priors;
+    if (!key) return;
+    editing = key === editing ? '' : key;
+    paint(`[data-priors="${key}"]`);
+  };
+  paint();
+}
+
+function showDelivery(group,hours,preview,selectedIndex=null) {
+  if (pendingRefresh) return projectError(draftWarning);
+  const reviewing = selectedIndex !== null;
+  const descriptions = {
+    blocked:tr('Repair missing or circular prerequisites in Edit project.', '请在编辑项目中修复缺失或循环的前置关系。'),
+    estimate:tr('An open task has used its estimate. Update its work left first.','有未完成任务已用完估时，请先更新剩余工时。'),
+    active:tr('Finish the active project timer before planning.','请先结束此项目正在进行的计时。'),
+    locked:tr('A locked or ongoing block cannot fit. Review the bookings and daily hours.','已固定或进行中的任务段无法安排，请检查原计划和每天的可用时段。'),
+    bounds:tr('Use a deadline within 14 days and up to 128 unfinished steps.','交付时间应在未来 14 天内，未完成任务最多 128 项。'),
+    capacity:tr('No full plan found. Check busy times, earliest starts, locks and individual deadlines.','未找到完整方案。请检查忙时、最早开始时间、固定安排和各任务截止日。')
+  };
+  const cards = preview.options.map((choice,i)=>{
+    if (reviewing && selectedIndex !== i) return '';
+    const code = i ? 'B' : 'A';
+    const moved = choice.moved && taskByID(choice.moved);
+    const title = `<h3><b>${code}</b>${moved ? tr('Move one task','调整一项任务') : tr('Keep other tasks','保留其他安排')}</h3>`;
+    if (choice.reason || !choice.finish) return `<article>${title}<p class="projectLate">${descriptions[choice.reason] || descriptions.capacity}</p></article>`;
+    const delta = Date.parse(choice.finish) - Date.parse(group.deadlineAt);
+    const label = delta > 0 ? tr('Late by ','晚交 ') + minutes(Math.ceil(delta / 60000)) :
+      delta < 0 ? tr('Time to spare ','提前 ') + minutes(Math.floor(-delta / 60000)) : tr('On time · no buffer','准时交付 · 无缓冲');
+    const parts = Object.entries(choice.parts).flatMap(([key,parts])=>parts.map(part=>({key,...part})))
+      .sort((a,b)=>Date.parse(a.startAt)-Date.parse(b.startAt));
+    const seen = new Set();
+    const lines = parts.map(part=>{
+      const t = taskByID(part.key);
+      const previous = scheduleParts(t);
+      const changed = !seen.has(t.id) && previous.length && JSON.stringify(previous) !== JSON.stringify(choice.parts[t.id]);
+      seen.add(t.id);
+      return `<li class="projectBlock ${part.key===choice.moved?'projectShift':''}">
+        <time>${projectClock(part.startAt)} · ${minutes(part.minutes)}</time><strong>${esc(t.title)}${t.scheduleLocked ? tr(' · Locked',' · 已固定') : ''}</strong>
+        ${changed ? `<small>${tr('Previously ','原计划 ')}${previous.map(p=>projectClock(p.startAt)+' · '+minutes(p.minutes)).join(' / ')}</small>` : ''}
+      </li>`;
+    }).join('');
+    return `<article>${title}
+      <div class="projectEta">${projectClock(choice.finish)}</div>
+      <strong class="${delta > 0 ? 'projectLate':'projectStatus'}">${label}</strong>
+      ${choice.shortage ? `<p>${tr('Work left at deadline ','交付时还差 ')}${minutes(choice.shortage)}</p>` : ''}
+      ${choice.latestStart ? `<p>${tr('Latest start ','最晚开工 ')}${projectClock(choice.latestStart)}</p>` : ''}
+      ${moved ? `<p class="projectShift">${esc(moved.title)}<br>${projectClock(moved.dueAt)} → ${projectClock(choice.parts[moved.id][0].startAt)}</p>` : ''}
+      <ol class="projectRows">${lines}</ol>
+      ${reviewing ? '' : `<button type="button" class="secondary" data-plan-index="${i}">${tr('Review plan ','核对方案 ')}${code} ${icon('arrow')}</button>`}
+    </article>`;
+  }).join('');
+  const form = dialog(reviewing ? tr('Confirm project plan','确认项目排期') : tr('Compare plans','比较方案'),
+    `<section class="projectPanel">
+      <div class="projectMeta"><strong>${esc(group.name)}</strong><span>${tr('Due ','交付 ')}${projectClock(group.deadlineAt)}</span></div>
+      <div class="projectChoices">${cards}</div>
+      <p>${reviewing ? tr('Apply every listed time to TaskDeck? Reminders tied to a start will follow it. The external calendar stays unchanged.',
+        '将以上全部时段写入 TaskDeck？随计划提醒的时间将同步移动，外部日历保持不变。')
+        : tr('Preview only. Times are local. A second plan appears only if delaying one eligible task within its day improves the finish.',
+          '仅预览，本地时间。仅当把一项可调整任务移到当天稍后能提前交付时，才显示第二个方案。')}</p>
+      ${reviewing ? '' : `<button type="button" class="small" id="reviewHours">${tr('Adjust hours','调整时段')}</button>`}
+    </section>`,reviewing ? tr('Apply plan ','应用方案 ') + (selectedIndex ? 'B':'A') : null,async()=>{
+      if (!reviewing) return;
+      if (pendingRefresh) return projectError(draftWarning);
+      let undo;
+      if (await change(deck=>{ undo = applyDelivery(deck,preview,selectedIndex,calendarIntervals,currentFocusEnd()); })) {
+        scheduleUndo = null;
+        deliveryUndo = {id:group.id,value:undo};
+        if (form.isConnected && modal.open) openProjects(group.id,hours,tr('Project plan applied.','已应用项目排期。'));
+      }
+    },`<button type="button" class="small" id="backOptions">${tr('Back','返回')}</button>`);
+  if (reviewing) $('#backOptions').onclick = () => showDelivery(group,hours,preview);
+  else {
+    $('#reviewHours').onclick = () => openProjects(group.id,hours);
+    for (const button of form.querySelectorAll('[data-plan-index]')) button.onclick = () =>
+      showDelivery(group,hours,preview,Number(button.dataset.planIndex));
+  }
+}

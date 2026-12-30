@@ -1043,6 +1043,7 @@ private struct SharedFileReview: View {
         case "recurrenceInterval": return language.text("重复间隔", "Repeat interval")
         case "recurrenceFromCompletion": return language.text("按完成日重复", "Repeat after completion")
         case "availableAt": return language.text("最早可开始", "Earliest start")
+        case "project": return language.text("项目与前置任务", "Project and prerequisites")
         case "seriesTiming": return language.text("系列时间", "Series timing")
         case "recurrenceOriginAt": return language.text("原重复时间", "Original repeat time")
         case "recurrenceAnchorDay": return language.text("每月基准日", "Monthly anchor day")
