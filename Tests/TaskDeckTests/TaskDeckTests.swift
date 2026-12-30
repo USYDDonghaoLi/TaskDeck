@@ -3,6 +3,42 @@ import XCTest
 
 final class TaskDeckTests: XCTestCase {
     @MainActor
+    func testFocusHistoryUndoCannotCrossAnImportOrDatabaseRestore() throws {
+        try withTemporaryDatabase { url in
+            let store = TaskStore(databaseURL: url)
+            let focus = FocusStore(databaseURL: url)
+            let task = try XCTUnwrap(store.add(direction: "Planning", title: "Review",
+                estimatedMinutes: 25, dueAt: nil, reminderEnabled: false))
+            let start = Date(timeIntervalSince1970: 1_700_000_000)
+            let end = start.addingTimeInterval(120)
+            let now = end.addingTimeInterval(60)
+            try focus.addRecord(taskID: task.id, start: start, end: end, note: "First", now: now)
+            XCTAssertTrue(focus.canUndoRecordChange)
+            let backup = try store.exportArchive(focusStore: focus)
+            let original = try XCTUnwrap(focus.sessions.first)
+            try focus.editRecord(expected: original, note: "Updated", now: now)
+            XCTAssertEqual(focus.sessions.first?.durationSeconds, 120)
+            XCTAssertEqual(focus.sessions.first?.note, "Updated")
+            try store.importArchive(backup, focusStore: focus)
+            XCTAssertFalse(focus.canUndoRecordChange)
+            XCTAssertEqual(focus.sessions, [original])
+            _ = try XCTUnwrap(store.add(direction: "Planning", title: "Later",
+                estimatedMinutes: 10, dueAt: nil, reminderEnabled: false))
+            let sqlBackup = try XCTUnwrap(store.listBackups().first {
+                $0.isValid && $0.taskCount == 1 && $0.focusSessionCount == 1
+            })
+            try focus.deleteRecord(expected: original)
+            XCTAssertTrue(focus.sessions.isEmpty)
+            XCTAssertTrue(focus.canUndoRecordChange)
+            try store.restoreBackup(sqlBackup, focusStore: focus)
+            XCTAssertFalse(focus.canUndoRecordChange)
+            XCTAssertEqual(focus.sessions.count, 1)
+            XCTAssertEqual(focus.sessions.first?.id, original.id)
+            XCTAssertEqual(FocusStore(databaseURL: url).seconds(for: task.id), 120)
+        }
+    }
+
+    @MainActor
     func testSavedViewsRememberCriteriaAndReevaluateLocalDays() throws {
         try withTemporaryDatabase { databaseURL in
             let store = TaskStore(databaseURL: databaseURL)

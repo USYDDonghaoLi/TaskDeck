@@ -5,11 +5,54 @@ final class FocusStore: ObservableObject {
     @Published private(set) var sessions: [FocusSession] = []
     @Published private(set) var active: ActiveFocus?
     @Published private(set) var persistenceError: String?
+    @Published private var recordUndo: FocusRecordChange?
 
     let databaseURL: URL
     private let calendar: Calendar
     private var database: TaskDatabase?
     private var sharedChangeObserver: NSObjectProtocol?
+
+    var canUndoRecordChange: Bool { recordUndo != nil }
+
+    func clearRecordUndo() {
+        recordUndo = nil
+    }
+
+    func addRecord(taskID: UUID, start: Date, end: Date, note: String, now: Date = Date()) throws {
+        try applyRecord(.add(taskID: taskID, start: start, end: end, note: note), now: now)
+    }
+
+    func editRecord(
+        expected: FocusSession, start: Date? = nil, end: Date? = nil, note: String, now: Date = Date()
+    ) throws {
+        try applyRecord(.edit(expected: expected, start: start, end: end, note: note), now: now)
+    }
+
+    func deleteRecord(expected: FocusSession) throws {
+        try applyRecord(.delete(expected: expected), now: Date())
+    }
+
+    func undoLastRecordChange() throws {
+        guard let recordUndo else { throw FocusRecordError.undoUnavailable }
+        try applyRecord(.undo(recordUndo), now: Date())
+    }
+
+    private func applyRecord(_ request: FocusRecordRequest, now: Date) throws {
+        guard let database else { throw FocusRecordError.unavailable }
+        do {
+            let result = try database.applyRecord(request, now: now, calendar: calendar)
+            sessions = result.sessions
+            active = result.active
+            persistenceError = nil
+            if let change = result.change {
+                if case .undo = request { clearRecordUndo() } else { recordUndo = change }
+                TaskDeckShared.notifyDataChanged()
+            }
+        } catch {
+            refreshFromDatabase()
+            throw error
+        }
+    }
 
     init(
         databaseURL: URL? = nil,
@@ -255,8 +298,12 @@ final class FocusStore: ObservableObject {
     }
 
     private func load(from database: TaskDatabase) throws {
-        sessions = try database.loadFocusSessions().sorted { $0.endedAt > $1.endedAt }
-        active = try database.loadActiveFocus()
+        let state = try database.loadFocusState()
+        sessions = state.sessions
+        active = state.active
+        if let recordUndo, state.workspace != recordUndo.workspace {
+            clearRecordUndo()
+        }
     }
 
     private func persistActive(

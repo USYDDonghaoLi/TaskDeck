@@ -6,6 +6,8 @@ Last updated / 最后更新：2026-12-30
 
 ### 网页试用版
 
+补记和修正的专注记录与计时产生的记录保存在同一份本地数据中。最近一次手动变更的撤销信息只保留在内存中。删除不会修改先前已导出的文件或数据库备份。
+
 保存的视图可能包含搜索词、方向、视图名称和筛选条件。Mac 版保存在本机偏好设置中，网页版保存在本浏览器的站点存储中。视图不会写入任务备份。可在书签或 Filters 面板逐个删除。截止日和重复规则随任务一起备份。
 
 网页版将任务、专注历史和设置保存在当前浏览器的站点存储中。同一站点来源下运行的脚本能够访问这份存储。清除站点数据或结束隐私浏览可能丢失记录。请在切换设备前导出备份，避免在共享浏览器中录入个人任务。网页端提醒仅在页面打开时显示。
@@ -45,6 +47,8 @@ TaskDeck 的主应用和 Widget 通过 Apple App Group 在本机共享同一数�
 ## English
 
 ### Browser trial
+
+Manual and corrected focus records share local storage with timer history. Undo information for the latest manual change stays in memory. Deletion leaves earlier exports and database backups unchanged.
 
 Saved views can contain names, search terms, directions and filters. They stay in local Mac preferences or browser site storage. Remove them individually from the bookmark or Filters panel. Task backups include deadlines and repeat rules and exclude saved views.
 

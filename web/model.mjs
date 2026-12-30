@@ -485,6 +485,162 @@ export function restoreTask(deck, id) {
   return task;
 }
 
+// Native backups can contain the localized default. Preserve it in the snapshot.
+export function focusRecordDirection(record) {
+  return !record.direction || record.direction === '未分类' ? 'Uncategorized' : record.direction;
+}
+
+// History shows entire records touching the selected period, unlike report totals
+// which allocate each second to its local day. A week starts on Monday.
+export function focusRecords(deck, period = 'all', query = '', now = new Date()) {
+  check(['all', 'today', 'week', 'month'].includes(period), 'Choose a history period.');
+  const day = date(now);
+  const first = period === 'month' ? 1 : day.getDate() - (period === 'week' ? (day.getDay() + 6) % 7 : 0);
+  const from = new Date(day.getFullYear(), day.getMonth(), first);
+  const to = period === 'month' ? new Date(day.getFullYear(), day.getMonth() + 1, 1)
+    : new Date(day.getFullYear(), day.getMonth(), first + (period === 'week' ? 7 : 1));
+  const needle = text(query).toLowerCase();
+  return deck.focusSessions.filter(record => {
+    if (period !== 'all') {
+      const start = Date.parse(record.startedAt);
+      if (start >= to || (start < from && Date.parse(record.endedAt) <= from)) return false;
+    }
+    return !needle || [record.taskTitle, record.direction, focusRecordDirection(record), record.note]
+      .some(s => s?.toLowerCase().includes(needle));
+  }).sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.endedAt.localeCompare(a.endedAt)
+    || a.id.localeCompare(b.id));
+}
+
+export function focusRecordLocked(deck, record) {
+  const active = deck.activeFocus;
+  return !!active && (record.startedAt >= active.initiatedAt || record.endedAt > active.initiatedAt);
+}
+
+function requireUnlocked(deck, record) {
+  check(!focusRecordLocked(deck, record), 'Finish the current timer before changing records from that time.');
+}
+
+function recordIndex(deck, snapshot) {
+  const index = deck.focusSessions.findIndex(s => s.id === snapshot.id);
+  const current = deck.focusSessions[index];
+  check(current && ['taskID', 'taskTitle', 'direction', 'startedAt', 'endedAt', 'durationSeconds', 'note']
+    .every(key => current[key] === snapshot[key]), 'This record changed. Reopen focus history.');
+  return index;
+}
+
+function overlaps(deck, record) {
+  if (record.startedAt === record.endedAt) return [];
+  return deck.focusSessions.filter(other => record.id !== other.id && other.startedAt < other.endedAt
+    && record.startedAt < other.endedAt && other.startedAt < record.endedAt);
+}
+
+function recordInstant(value) {
+  if (value instanceof Date) return date(value);
+  const stamp = typeof value === 'string'
+    && /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)?$/.exec(value);
+  check(stamp, 'Enter a valid date and time.');
+  const result = date(value);
+  // A local time inside a daylight-saving gap is normalized by JavaScript.
+  if (!stamp[5]) check(dayKey(result) === stamp[1] && result.getHours() === Number(stamp[2])
+    && result.getMinutes() === Number(stamp[3]) && result.getSeconds() === Number(stamp[4] || 0),
+    'Choose a time that exists in your local time zone.');
+  return result;
+}
+
+function recordTiming(deck, record, fields, now) {
+  const start = recordInstant(fields.startedAt === undefined ? record.startedAt : fields.startedAt);
+  const end = recordInstant(fields.endedAt === undefined ? record.endedAt : fields.endedAt);
+  if (+start === Date.parse(record.startedAt) && +end === Date.parse(record.endedAt)) return record;
+  check([start, end].every(d => d.getFullYear() >= 1583 && d.getFullYear() <= 9999
+    && d.getUTCFullYear() >= 1583 && d.getUTCFullYear() <= 9999), 'Choose dates between 1583 and 9999.');
+  check(end <= date(now), 'End time cannot be in the future.');
+  const startedAt = iso(start), endedAt = iso(end);
+  const durationSeconds = (Date.parse(endedAt) - Date.parse(startedAt)) / 1000;
+  check(durationSeconds > 0 && durationSeconds <= maxFocusSeconds, 'Enter a positive duration within the supported range.');
+  const next = {...record, startedAt, endedAt, durationSeconds};
+  requireUnlocked(deck, next);
+  check(!overlaps(deck, next).length, 'This time overlaps another focus record.');
+  return next;
+}
+
+function recordNote(value) {
+  const note = text(value ?? '');
+  check(!note.includes('\u0000'), 'Remove the null character from the note.');
+  return note || null;
+}
+
+function prepareRecord(deck, original, fields, now) {
+  if (original) requireUnlocked(deck, original);
+  const note = recordNote(fields.note === undefined ? original?.note : fields.note);
+  const next = recordTiming(deck, original ?? {}, fields, now);
+  const changed = !original || next.startedAt !== original.startedAt || next.endedAt !== original.endedAt
+    || next.durationSeconds !== original.durationSeconds || note !== original.note;
+  return {record: {...next, note}, changed};
+}
+
+export function previewFocusRecord(deck, original, fields, now = new Date()) {
+  const {record, changed} = prepareRecord(deck, original, fields, now);
+  return {durationSeconds: record.durationSeconds, changed};
+}
+
+// Keep a single in-memory change in the UI. Snapshots cannot be mutated by
+// later edits, and neither they nor the undo information enter the archive.
+const focusUndo = new WeakMap();
+function commitRecord(deck, index, next) {
+  const prior = deck.focusSessions[index] ?? null;
+  const change = Object.freeze({
+    before: prior && Object.freeze({...prior}),
+    after: next && Object.freeze({...next})
+  });
+  focusUndo.set(change, {index, conflicts: prior ? overlaps(deck, prior).map(s => ({...s})) : []});
+  if (next) deck.focusSessions[index] = next;
+  else deck.focusSessions.splice(index, 1);
+  return change;
+}
+
+export function addFocusRecord(deck, fields, now = new Date()) {
+  const task = findTask(deck, fields.taskID);
+  check(!task.deletedAt, 'Choose a task outside Trash.');
+  const {taskID, taskTitle, direction} = focusDetails(task);
+  const {record} = prepareRecord(deck, null, fields, now);
+  return commitRecord(deck, deck.focusSessions.length, {...record, id: newID(), taskID, taskTitle, direction});
+}
+
+export function editFocusRecord(deck, original, fields, now = new Date()) {
+  const index = recordIndex(deck, original);
+  const {record, changed} = prepareRecord(deck, deck.focusSessions[index], fields, now);
+  return changed ? commitRecord(deck, index, record) : null;
+}
+
+export function deleteFocusRecord(deck, original) {
+  const index = recordIndex(deck, original);
+  requireUnlocked(deck, deck.focusSessions[index]);
+  return commitRecord(deck, index, null);
+}
+
+export function undoFocusRecord(deck, change) {
+  const undo = focusUndo.get(change);
+  check(undo, 'This change is no longer available.');
+  const {before, after} = change;
+  let index = undo.index;
+  if (after) {
+    index = recordIndex(deck, after);
+    requireUnlocked(deck, after);
+  } else {
+    check(!deck.focusSessions.some(s => s.id === before.id), 'This record already exists.');
+  }
+  if (before) {
+    requireUnlocked(deck, before);
+    recordNote(before.note);
+    // A legacy overlap can be restored, but never on top of a new time entry.
+    const allowed = new Map(undo.conflicts.map(s => [s.id, s]));
+    check(overlaps(deck, before).every(s => allowed.get(s.id)?.startedAt === s.startedAt
+      && allowed.get(s.id)?.endedAt === s.endedAt), 'Undo would overlap a newer focus record.');
+  }
+  deck.focusSessions.splice(index, after ? 1 : 0, ...(before ? [{...before}] : []));
+  return {before: after, after: before};
+}
+
 export function focusStart(deck, id, now = new Date()) {
   const task = findTask(deck, id);
   check(!task.completedAt && !task.deletedAt, 'Select an open task to start focus.');
@@ -529,6 +685,7 @@ export function focusPause(deck, now = new Date()) {
 export function focusStop(deck, now = new Date(), note = '') {
   const active = deck.activeFocus;
   if (!active) return null;
+  const outcome = recordNote(note);
   const running = runningSession(active, now);
   const {taskID, taskTitle, direction, initiatedAt: startedAt} = active;
   let last = null;
@@ -548,7 +705,7 @@ export function focusStop(deck, now = new Date(), note = '') {
     deck.focusSessions.push(running);
     last = running;
   }
-  if (last && note.trim()) last.note = note.trim();
+  if (last && outcome) last.note = outcome;
   deck.activeFocus = null;
   return last;
 }

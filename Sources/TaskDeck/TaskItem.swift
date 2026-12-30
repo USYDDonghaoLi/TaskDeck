@@ -311,8 +311,10 @@ struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     }
     var completedSubtaskCount: Int { subtasks.filter(\.isCompleted).count }
 
+    static let uncategorizedDirection = "未分类"
+
     var normalizedDirection: String {
-        direction.isEmpty ? "未分类" : direction
+        direction.isEmpty ? Self.uncategorizedDirection : direction
     }
 
     func displayDirection(in language: AppLanguage) -> String {

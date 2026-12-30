@@ -25,10 +25,13 @@ struct LogicCheck {
         try checkSubtasksSearchAndFilters()
         try checkSharedWriteCoordination()
         try checkFocusLifecycle()
+        try checkFocusRecordEditing()
+        try checkFocusRecordCoordination()
+        try checkFocusRecordBackup()
         try checkArchiveRoundTrip()
         try checkCompletionStreak()
         checkLanguagePreference()
-        print("TaskDeck storage, migration, backup, editing, planning, deadlines, repeats, quick entry, slots, focus, widget and JSON checks passed")
+        print("TaskDeck storage, migration, backup, editing, planning, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
 
     private static func checkRepeatSchedules() throws {
@@ -1203,6 +1206,263 @@ struct LogicCheck {
         precondition(reloaded.sessions.count == 2)
         precondition(reloaded.active == nil)
         precondition(reloaded.totalSeconds(in: interval) == 1_200)
+    }
+
+    @MainActor
+    private static func expectRecordError(_ expected: FocusRecordError, _ action: () throws -> Void) throws {
+        do {
+            try action()
+            preconditionFailure("Expected focus history error: \(expected.rawValue)")
+        } catch let error as FocusRecordError {
+            precondition(error == expected, "Unexpected focus history error: \(error.rawValue)")
+        }
+    }
+
+    @MainActor
+    private static func checkFocusRecordEditing() throws {
+        let root = temporaryRoot("TaskDeckRecords")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let db = try TaskDatabase(url: url)
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/Los_Angeles")!)
+        let base = calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 1, minute: 59, second: 59))!
+        func at(_ offset: Double) -> Date { base.addingTimeInterval(offset) }
+        let task = TaskItem(direction: "Client", title: "Current", estimatedMinutes: 20, completedAt: at(50))
+        let open = TaskItem(direction: "", title: "Inbox", estimatedMinutes: 10)
+        let trash = TaskItem(direction: "", title: "Removed", estimatedMinutes: 10, deletedAt: at(2))
+        try db.replaceTasks([task, open, trash])
+        let focus = FocusStore(databaseURL: url, calendar: calendar)
+        func add(_ item: TaskItem, _ start: Double, _ end: Double, note: String = "") throws {
+            try focus.addRecord(taskID: item.id, start: at(start), end: at(end), note: note, now: at(100))
+        }
+
+        let backupCount = try db.listBackups().count
+        try expectRecordError(.missingTask) { try add(trash, 1, 2) }
+        try expectRecordError(.duration) { try add(open, 1, 1.999) }
+        try expectRecordError(.duration) { try add(open, 3, 2) }
+        try expectRecordError(.tooLong) { try add(open, -Double(Int32.max), 1) }
+        try expectRecordError(.future) { try add(open, 90, 100.25) }
+        try expectRecordError(.invalidDates) { try add(open, .nan, 1) }
+        try expectRecordError(.invalidDates) { try add(open, -20_000_000_000, 1) }
+        let utcBoundary = DayStamp.gregorian(.gmt).date(from: DateComponents(year: 1583, month: 1, day: 1))!
+        try expectRecordError(.invalidDates) {
+            try focus.addRecord(taskID: open.id, start: utcBoundary, end: utcBoundary.addingTimeInterval(1),
+                                note: "", now: base)
+        }
+        try expectRecordError(.invalidNote) { try add(open, 1, 2, note: "invalid\0suffix") }
+        precondition(!focus.canUndoRecordChange && focus.sessions.isEmpty)
+        let afterInvalid = try db.listBackups().count
+        precondition(afterInvalid == backupCount)
+        try add(open, -Double(Int32.max), 0)
+        precondition(focus.sessions.first?.durationSeconds == Int(Int32.max))
+        try focus.undoLastRecordChange()
+        try expectRecordError(.undoUnavailable) { try focus.undoLastRecordChange() }
+
+        // The local clock jumps from 01:59:59 to 03:00:00 in one elapsed second.
+        try add(task, 0.25, 1.75, note: "  Processed  ")
+        let original = focus.sessions[0]
+        precondition(original.startedAt == base && original.endedAt == at(1) && original.durationSeconds == 1)
+        precondition(original.taskTitle == task.title && original.direction == task.direction && original.note == "Processed")
+        try expectRecordError(.overlap) { try add(open, -1, 1) }
+        try add(open, 1, 5)
+        try expectRecordError(.overlap) {
+            try focus.editRecord(expected: original, end: at(2), note: "Rejected", now: at(100))
+        }
+        try focus.undoLastRecordChange()
+        precondition(focus.sessions == [original])
+        try focus.editRecord(expected: original, start: at(-10.5), end: at(2.75), note: " ", now: at(100))
+        let edited = focus.sessions[0]
+        precondition(edited.id == original.id && edited.taskID == task.id && edited.note == nil)
+        precondition(edited.startedAt == at(-11) && edited.durationSeconds == 13)
+        try focus.editRecord(expected: edited, note: "")
+        try focus.undoLastRecordChange()
+        precondition(focus.sessions == [original])
+
+        // Preserve measured time, the task snapshot and prior overlaps from older timers.
+        let legacy = FocusSession(taskID: task.id, taskTitle: "Earlier", direction: "Original",
+                                  startedAt: at(-2.25), endedAt: at(0.75), durationSeconds: 0)
+        let point = FocusSession(taskID: UUID(), taskTitle: "Gone", direction: "Old",
+                                 startedAt: at(3), endedAt: at(3), durationSeconds: 0)
+        try db.replaceFocus(sessions: [legacy, original, point], active: nil)
+        focus.refreshFromDatabase()
+        let clipped = legacy.clipped(to: DateInterval(start: at(-1), end: base))!
+        try expectRecordError(.stale) { try focus.editRecord(expected: clipped, note: "Partial") }
+        try focus.editRecord(expected: legacy, start: legacy.startedAt, end: legacy.endedAt, note: "Keep", now: at(-5))
+        let annotated = legacy.withNote("Keep")
+        let reopened = FocusStore(databaseURL: url)
+        precondition(reopened.sessions.contains(annotated) && reopened.seconds(for: task.id) == 1)
+        try focus.undoLastRecordChange()
+        precondition(focus.sessions.contains(legacy))
+        try focus.deleteRecord(expected: legacy)
+        try reopened.editRecord(expected: original, start: at(-1), note: "Longer", now: at(10))
+        try expectRecordError(.overlap) { try focus.undoLastRecordChange() }
+        try reopened.undoLastRecordChange()
+        try focus.undoLastRecordChange()
+        precondition(focus.sessions.contains(legacy))
+        try focus.editRecord(expected: legacy, start: at(-10), end: at(-4), note: "Move", now: at(10))
+        let moved = focus.sessions.first { $0.id == legacy.id }!
+        precondition(moved.taskTitle == legacy.taskTitle && moved.direction == legacy.direction)
+        try focus.undoLastRecordChange()
+        precondition(focus.sessions.contains(legacy))
+        try focus.editRecord(expected: point, note: "Still here", now: at(0))
+        precondition(focus.sessions.contains(point.withNote("Still here")))
+        try add(open, 2, 4)
+        precondition(focus.sessions.count == 4)
+        focus.clearRecordUndo()
+        precondition(!focus.canUndoRecordChange)
+    }
+
+    @MainActor
+    private static func checkFocusRecordCoordination() throws {
+        let root = temporaryRoot("TaskDeckRecordCoordination")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let db = try TaskDatabase(url: url)
+        let task = TaskItem(direction: "Writing", title: "Draft", estimatedMinutes: 30)
+        let other = TaskItem(direction: "Review", title: "Read", estimatedMinutes: 20)
+        try db.replaceTasks([task, other])
+        let first = FocusStore(databaseURL: url)
+        let second = FocusStore(databaseURL: url)
+        func at(_ offset: Double) -> Date { Date(timeIntervalSince1970: 1_788_200_000 + offset) }
+        func add(_ store: FocusStore, _ start: Double, _ end: Double) throws {
+            try store.addRecord(taskID: other.id, start: at(start), end: at(end), note: "", now: at(300))
+        }
+
+        try add(first, 0, 10)
+        let original = first.sessions[0]
+        try second.editRecord(expected: original, note: "Changed")
+        try expectRecordError(.stale) { try first.deleteRecord(expected: original) }
+        try expectRecordError(.stale) { try first.editRecord(expected: original, note: "Stale") }
+        try expectRecordError(.stale) { try first.undoLastRecordChange() }
+        precondition(first.sessions == [original.withNote("Changed")])
+        try second.undoLastRecordChange()
+        try first.deleteRecord(expected: original)
+        try add(second, 5, 15)
+        try expectRecordError(.overlap) { try first.undoLastRecordChange() }
+        try second.undoLastRecordChange()
+        try first.undoLastRecordChange()
+
+        // The editor was opened before another window started this timer.
+        precondition(second.beginOrToggle(task, now: at(20)))
+        try expectRecordError(.protected) { try add(first, 20, 25) }
+        try expectRecordError(.protected) {
+            try first.editRecord(expected: original, end: at(21), note: "Unsafe", now: at(40))
+        }
+        try add(first, 10, 20)
+        let review = second.pauseForIdleReview(idleStartedAt: at(30), now: at(50))!
+        let paused = second.sessions.first { $0.taskID == task.id }!
+        try expectRecordError(.protected) { try first.deleteRecord(expected: paused) }
+        try expectRecordError(.protected) { try first.editRecord(expected: paused, note: "Unsafe") }
+        try expectRecordError(.protected) { try add(first, 40, 50) }
+        precondition(second.includeIdleReview(review))
+        second.discardActive()
+        first.refreshFromDatabase()
+        precondition(first.active == nil && first.sessions.count == 2 && first.seconds(for: other.id) == 20)
+        try first.undoLastRecordChange()
+        precondition(first.sessions == [original])
+
+        try add(first, 25, 30)
+        precondition(second.beginOrToggle(task, now: at(20)))
+        try expectRecordError(.protected) { try first.undoLastRecordChange() }
+        second.discardActive()
+        try first.undoLastRecordChange()
+        precondition(first.sessions == [original])
+
+        try first.editRecord(expected: original, note: "Rollback")
+        try executeRawSQLite(at: url, sql: """
+        CREATE TRIGGER block_record AFTER UPDATE ON focus_sessions
+        BEGIN SELECT RAISE(ABORT, 'synthetic error'); END;
+        """)
+        do {
+            try first.undoLastRecordChange()
+            preconditionFailure("Expected a rolled back undo")
+        } catch is TaskDatabaseError {}
+        precondition(first.sessions == [original.withNote("Rollback")] && first.canUndoRecordChange)
+        try executeRawSQLite(at: url, sql: "DROP TRIGGER block_record")
+        try first.undoLastRecordChange()
+        precondition(first.sessions == [original])
+
+        // A replaced workspace can also have no matching ID. Do not resurrect a stale deletion.
+        let hasMarker = try db.hasMigrationMarker("focus_workspace")
+        precondition(!hasMarker)
+        try first.deleteRecord(expected: original)
+        try db.replaceTasks([task, other], reason: "legacy-json-import", replacingWorkspace: true)
+        try expectRecordError(.stale) { try first.undoLastRecordChange() }
+        precondition(!first.canUndoRecordChange && first.sessions.isEmpty)
+        try add(first, 0, 10)
+        try first.deleteRecord(expected: first.sessions[0])
+        try db.replaceAll(tasks: [task, other], sessions: [], active: nil)
+        try expectRecordError(.stale) { try first.undoLastRecordChange() }
+        precondition(!first.canUndoRecordChange && first.sessions.isEmpty)
+        try add(first, 0, 10)
+        try first.deleteRecord(expected: first.sessions[0])
+        let backup = db.backupDirectory.appendingPathComponent("empty.sqlite3")
+        try FileManager.default.copyItem(at: url, to: backup)
+        try db.restoreBackup(at: backup)
+        try expectRecordError(.stale) { try first.undoLastRecordChange() }
+        precondition(!first.canUndoRecordChange && first.sessions.isEmpty)
+
+        let atStart = FocusSession(taskID: other.id, taskTitle: other.title, direction: other.direction,
+                                   startedAt: at(20), endedAt: at(20), durationSeconds: 0)
+        try db.replaceFocus(sessions: [atStart], active: nil)
+        precondition(second.beginOrToggle(task, now: at(20)))
+        try expectRecordError(.protected) { try first.deleteRecord(expected: atStart) }
+        second.discardActive()
+        try first.deleteRecord(expected: atStart)
+        precondition(first.sessions.isEmpty)
+    }
+
+    // Exercise the instant between acquiring the write lock and opening the
+    // read-only backup source without timing sleeps or another process.
+    private final class BackupProbe: FileManager, @unchecked Sendable {
+        var onDirectory: ((URL) throws -> Void)?
+
+        override func createDirectory(
+            at url: URL, withIntermediateDirectories createIntermediates: Bool,
+            attributes: [FileAttributeKey: Any]? = nil
+        ) throws {
+            try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            try onDirectory?(url)
+        }
+    }
+
+    @MainActor
+    private static func checkFocusRecordBackup() throws {
+        let root = temporaryRoot("TaskDeckRecordBackup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("taskdeck.sqlite3")
+        let parked = root.appendingPathComponent("parked.sqlite3")
+        let manager = BackupProbe()
+        let db = try TaskDatabase(url: url, fileManager: manager)
+        let backupDirectory = db.backupDirectory
+        let task = TaskItem(direction: "Writing", title: "Draft", estimatedMinutes: 30)
+        try db.replaceTasks([task])
+        let end = Date(timeIntervalSince1970: 1_788_200_000)
+        let request = FocusRecordRequest.add(taskID: task.id, start: end.addingTimeInterval(-10), end: end, note: "")
+        manager.onDirectory = { directory in
+            guard directory == backupDirectory else { return }
+            var connection: OpaquePointer?
+            precondition(sqlite3_open(url.path, &connection) == SQLITE_OK)
+            defer { sqlite3_close(connection) }
+            precondition(sqlite3_exec(connection, "SELECT COUNT(*) FROM focus_sessions", nil, nil, nil) == SQLITE_OK)
+            precondition(sqlite3_exec(connection, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_BUSY)
+            try FileManager.default.moveItem(at: url, to: parked)
+        }
+        do {
+            _ = try db.applyRecord(request, now: end, calendar: .current)
+            preconditionFailure("A missing backup source must abort the edit")
+        } catch let error as TaskDatabaseError {
+            precondition(error.operation == "Open SQLite")
+        }
+        manager.onDirectory = nil
+        precondition(!FileManager.default.fileExists(atPath: url.path))
+        try FileManager.default.moveItem(at: parked, to: url)
+        let unchanged = try db.loadFocusSessions()
+        precondition(unchanged.isEmpty)
+        let saved = try db.applyRecord(request, now: end, calendar: .current)
+        precondition(saved.sessions.count == 1 && saved.sessions.first?.durationSeconds == 10)
+        let backup = try db.listBackups().first { $0.url.lastPathComponent.contains("focus-record") }
+        precondition(backup?.taskCount == 1 && backup?.focusSessionCount == 0)
     }
 
     @MainActor

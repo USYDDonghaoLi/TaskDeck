@@ -121,6 +121,10 @@ final class TaskDatabase {
             backupDirectory: backupDirectory,
             fileManager: fileManager
         )
+        try staged.withConnection { database in
+            try staged.configure(database)
+            try staged.resetFocusWorkspace(database)
+        }
         try validateDatabase(at: temporaryURL)
         _ = try staged.loadTasks()
         _ = try staged.loadFocusSessions()
@@ -166,10 +170,11 @@ final class TaskDatabase {
         }
     }
 
-    func replaceTasks(_ tasks: [TaskItem], reason: String = "tasks") throws {
+    func replaceTasks(_ tasks: [TaskItem], reason: String = "tasks", replacingWorkspace: Bool = false) throws {
         try requireWritable()
         try modify(reason: reason) { database in
             try syncTasks(tasks, in: database, replacingAll: false)
+            if replacingWorkspace { try resetFocusWorkspace(database) }
         }
     }
 
@@ -264,13 +269,53 @@ final class TaskDatabase {
         }
     }
 
+    /// Recheck the original row, the timer and all conflicting intervals together
+    /// under the write lock. Publish a transaction snapshot only after commit.
+    func applyRecord(
+        _ request: FocusRecordRequest, now: Date, calendar: Calendar
+    ) throws -> (sessions: [FocusSession], active: ActiveFocus?, change: FocusRecordChange?) {
+        try modify(reason: nil) { database in
+            let sessions = try readFocusSessions(database)
+            let active = try readActiveFocus(database)
+            let change = try request.resolve(
+                sessions: sessions, active: active, workspace: readFocusWorkspace(database),
+                now: now, calendar: calendar
+            ) { id in
+                try readTasks(database).first { $0.id == id }
+            }
+            guard let change else { return (sessions, active, nil) }
+            // Rejected submissions must not displace useful backups. Under
+            // BEGIN IMMEDIATE a separate reader can copy the committed state
+            // while another writer cannot slip in between validation and save.
+            try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+            try withConnection(readOnly: true) { source in
+                try copyBackup(from: source, reason: "focus-record")
+            }
+            try writeRecord(change, in: database)
+            let saved = try readFocusSessions(database)
+            let id = change.after?.id ?? change.before?.id
+            guard saved.first(where: { $0.id == id }) == change.after else { throw FocusRecordError.stale }
+            return (saved, active, change)
+        }
+    }
+
+    /// Read the timer, session rows and undo marker from the same SQLite snapshot.
+    func loadFocusState() throws -> (sessions: [FocusSession], active: ActiveFocus?, workspace: String?) {
+        try withConnection { database in
+            try configure(database)
+            try execute(database, sql: "BEGIN DEFERRED TRANSACTION")
+            defer { try? execute(database, sql: "ROLLBACK") }
+            return try (readFocusSessions(database), readActiveFocus(database), readFocusWorkspace(database))
+        }
+    }
+
     @discardableResult
     func saveActiveFocus(
         _ active: ActiveFocus,
         matching expected: ActiveFocus?,
         reason: String
     ) throws -> Bool {
-        try mutateFocus(reason: reason) { database in
+        try modify(reason: reason) { database in
             let persisted = try readActiveFocus(database)
             guard focusIdentityMatches(persisted, expected) else { return false }
             try writeActiveFocus(active, in: database)
@@ -285,7 +330,7 @@ final class TaskDatabase {
         matching expected: ActiveFocus,
         reason: String = "focus-pause"
     ) throws -> Bool {
-        try mutateFocus(reason: reason) { database in
+        try modify(reason: reason) { database in
             guard focusIdentityMatches(try readActiveFocus(database), expected) else { return false }
             if let session { try insertFocusSession(session, in: database) }
             try writeActiveFocus(updated, in: database)
@@ -309,7 +354,7 @@ final class TaskDatabase {
         note: String? = nil,
         reason: String = "focus-finish"
     ) throws -> Bool {
-        try mutateFocus(reason: reason) { database in
+        try modify(reason: reason) { database in
             guard focusIdentityMatches(try readActiveFocus(database), expected) else { return false }
             let normalizedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
             let savedNote = normalizedNote.flatMap { $0.isEmpty ? nil : $0 }
@@ -339,7 +384,7 @@ final class TaskDatabase {
         to newActive: ActiveFocus,
         reason: String = "focus-switch"
     ) throws -> Bool {
-        try mutateFocus(reason: reason) { database in
+        try modify(reason: reason) { database in
             guard focusIdentityMatches(try readActiveFocus(database), expected) else { return false }
             for session in finalSessions { try insertFocusSession(session, in: database) }
             try writeActiveFocus(newActive, in: database)
@@ -352,7 +397,7 @@ final class TaskDatabase {
         matching expected: ActiveFocus,
         reason: String = "focus-discard"
     ) throws -> Bool {
-        try mutateFocus(reason: reason) { database in
+        try modify(reason: reason) { database in
             guard focusIdentityMatches(try readActiveFocus(database), expected) else { return false }
             let deleteSessions = try prepare(database, sql: """
             DELETE FROM focus_sessions
@@ -380,35 +425,16 @@ final class TaskDatabase {
         }
     }
 
-    private func modify(reason: String, changes: (OpaquePointer) throws -> Void) throws {
-        try requireWritable()
-        try withConnection { database in
-            try configure(database)
-            try createBackup(from: database, reason: reason)
-            try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
-            do {
-                try changes(database)
-                try execute(database, sql: "COMMIT")
-            } catch {
-                try? execute(database, sql: "ROLLBACK")
-                throw error
-            }
-        }
-    }
-
-    private func mutateFocus(
-        reason: String,
-        changes: (OpaquePointer) throws -> Bool
-    ) throws -> Bool {
+    private func modify<T>(reason: String?, changes: (OpaquePointer) throws -> T) throws -> T {
         try requireWritable()
         return try withConnection { database in
             try configure(database)
-            try createBackup(from: database, reason: reason)
+            if let reason { try createBackup(from: database, reason: reason) }
             try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
             do {
-                let changed = try changes(database)
+                let result = try changes(database)
                 try execute(database, sql: "COMMIT")
-                return changed
+                return result
             } catch {
                 try? execute(database, sql: "ROLLBACK")
                 throw error
@@ -416,9 +442,9 @@ final class TaskDatabase {
         }
     }
 
-    private func withConnection<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    private func withConnection<T>(readOnly: Bool = false, _ body: (OpaquePointer) throws -> T) throws -> T {
         var database: OpaquePointer?
-        let flags = isReadOnly
+        let flags = isReadOnly || readOnly
             ? SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
             : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(url.path, &database, flags, nil) == SQLITE_OK, let database else {
@@ -861,6 +887,7 @@ final class TaskDatabase {
         active: ActiveFocus?,
         in database: OpaquePointer
     ) throws {
+        try resetFocusWorkspace(database)
         try execute(database, sql: "DELETE FROM focus_sessions; DELETE FROM focus_runtime;")
         for session in sessions {
             try insertFocusSession(session, in: database)
@@ -868,6 +895,54 @@ final class TaskDatabase {
         if let active {
             try writeActiveFocus(active, in: database)
         }
+    }
+
+    // A deleted record has no row to compare when undoing its deletion. Rotate
+    // this marker on replacement so another window cannot restore it into an import.
+    private func resetFocusWorkspace(_ database: OpaquePointer) throws {
+        try execute(database, sql: """
+        INSERT OR REPLACE INTO metadata (key, value) VALUES ('focus_workspace', hex(randomblob(16)))
+        """)
+    }
+
+    private func readFocusWorkspace(_ database: OpaquePointer) throws -> String? {
+        let statement = try prepare(database, sql: "SELECT value FROM metadata WHERE key = 'focus_workspace'")
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return text(statement, 0)
+        case SQLITE_DONE: return nil
+        default: throw TaskDatabaseError(operation: "Read workspace", message: String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
+    private func writeRecord(_ change: FocusRecordChange, in database: OpaquePointer) throws {
+        guard let before = change.before else {
+            guard let after = change.after else { throw FocusRecordError.stale }
+            try insertFocusSession(after, in: database)
+            return
+        }
+        let statement: OpaquePointer
+        if let after = change.after {
+            if before.hasSameInterval(as: after), before.durationSeconds == after.durationSeconds {
+                // Leave the exact stored REAL values and measured seconds untouched.
+                statement = try prepare(database, sql: "UPDATE focus_sessions SET note = ?2 WHERE id = ?1 COLLATE NOCASE")
+            } else {
+                statement = try prepare(database, sql: """
+                UPDATE focus_sessions SET note = ?2, started_at = ?3, ended_at = ?4, duration_seconds = ?5
+                WHERE id = ?1 COLLATE NOCASE
+                """)
+                bind(after.startedAt, to: statement, at: 3)
+                bind(after.endedAt, to: statement, at: 4)
+                sqlite3_bind_int64(statement, 5, Int64(after.durationSeconds))
+            }
+        } else {
+            statement = try prepare(database, sql: "DELETE FROM focus_sessions WHERE id = ?1 COLLATE NOCASE")
+        }
+        defer { sqlite3_finalize(statement) }
+        try bind(before.id.uuidString, to: statement, at: 1, database: database)
+        if let after = change.after { try bind(after.note, to: statement, at: 2, database: database) }
+        try stepDone(database, statement: statement)
+        guard sqlite3_changes(database) == 1 else { throw FocusRecordError.stale }
     }
 
     private func insertFocusSession(_ session: FocusSession, in database: OpaquePointer) throws {
@@ -965,7 +1040,10 @@ final class TaskDatabase {
     private func createBackup(from source: OpaquePointer, reason: String) throws {
         guard fileManager.fileExists(atPath: url.path) else { return }
         try fileManager.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+        try copyBackup(from: source, reason: reason)
+    }
 
+    private func copyBackup(from source: OpaquePointer, reason: String) throws {
         let timestamp = Self.backupDateFormatter.string(from: Date())
         let safeReason = reason.replacingOccurrences(
             of: "[^A-Za-z0-9_-]",

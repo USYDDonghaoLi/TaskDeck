@@ -104,7 +104,14 @@
       </section>
       <aside class="insights" aria-label="Focus and activity">
         <section id="focus" class="panel"></section>
-        <section id="activity" class="panel"></section>
+        <section id="activity" class="panel">
+          <div class="sectionTitle">
+            <h2><span data-icon="bars"></span> Activity</h2>
+            <button class="small" data-action="history" aria-label="Focus history">History</button>
+            <button class="icon" data-action="report" aria-label="Open reports" title="Open reports" data-icon="arrow"></button>
+          </div>
+          <div id="activityChart"></div>
+        </section>
       </aside>
     </main>
     <button id="jump" hidden data-action="jump"></button>

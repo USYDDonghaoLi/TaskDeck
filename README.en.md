@@ -12,6 +12,12 @@ Web data stays in the current browser. Transfer JSON backups manually through **
 
 See [web features, cross-platform checks and site integration](docs/WEB.md).
 
+## Correct your focus history
+
+Open focus history in the report area. Filter by period or search a task, direction or note. Add missed time to an existing task, correct a range or edit a note. A note edit preserves the recorded seconds. Changing the timestamps recomputes the duration. Edits apply to the whole record even when reports split it across midnight.
+
+Sessions may touch but cannot overlap. Manual time must be in the past and clear of an active or paused timer. Deletion requires confirmation. Undo the latest manual change in the current workspace before importing or restoring a backup.
+
 ## Plan around a deadline
 
 The plan controls daily capacity and reminders. An independent deadline stays put when you reschedule a task or move it into the Inbox. Cards flag late plans and past deadlines.
@@ -197,6 +203,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-Current version: TaskDeck 2.8.0 (Build 23).
+Current version: TaskDeck 2.9.0 (Build 24).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

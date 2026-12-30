@@ -2,6 +2,7 @@ import Foundation
 
 @main
 struct WebArchiveCheck {
+    @MainActor
     static func main() throws {
         let arguments = CommandLine.arguments
         precondition(arguments.count == 3)
@@ -11,6 +12,8 @@ struct WebArchiveCheck {
             FileHandle.standardOutput.write(try TaskDeckArchiveCodec.encode(archive))
         case "planning":
             try verifyPlanning(zone: arguments[2])
+        case "records":
+            try verifyRecords(URL(fileURLWithPath: arguments[2]))
         case "verify":
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let original = try load(directory.appendingPathComponent("native.json"))
@@ -29,8 +32,40 @@ struct WebArchiveCheck {
             precondition(copy.focusSessions == original.focusSessions, "Focus history changed during web import/export")
             verifyEdits(edited, original: original)
         default:
-            preconditionFailure("Expected export, verify or planning")
+            preconditionFailure("Expected export, verify, records or planning")
         }
+    }
+
+    @MainActor
+    private static func verifyRecords(_ databaseURL: URL) throws {
+        let store = TaskStore(databaseURL: databaseURL)
+        let focus = FocusStore(databaseURL: databaseURL)
+        try store.importArchive(FileHandle.standardInput.readDataToEndOfFile(), focusStore: focus)
+        let task = store.tasks.first { $0.title == "Manual" }!
+        let record = focus.sessions.first { $0.taskID == task.id }!
+        let zero = focus.sessions.first { $0.note == "Point" }!
+        precondition(record.note == "From web" && record.durationSeconds == 1_801)
+        let now = record.endedAt.addingTimeInterval(9_000)
+        try focus.editRecord(expected: zero, note: "Preserve zero", now: now)
+        let newEnd = record.endedAt.addingTimeInterval(59)
+        try focus.editRecord(expected: record, start: record.startedAt, end: newEnd, note: "From Mac", now: now)
+        let revised = focus.sessions.first { $0.id == record.id }!
+        precondition(revised.durationSeconds == 1_860 && revised.note == "From Mac")
+        let overlap = newEnd.addingTimeInterval(-1)
+        do {
+            try focus.addRecord(taskID: task.id, start: overlap, end: now, note: "Duplicate", now: now)
+            preconditionFailure("Overlapping history was accepted")
+        } catch {
+            precondition(focus.sessions.count == 2)
+        }
+        try focus.addRecord(taskID: task.id, start: newEnd, end: now, note: "Adjacent", now: now)
+        try focus.deleteRecord(expected: revised)
+        precondition(focus.sessions.count == 2)
+        try focus.undoLastRecordChange()
+        let reopened = FocusStore(databaseURL: databaseURL)
+        precondition(reopened.sessions.count == 3 && reopened.sessions.contains(revised))
+        precondition(reopened.sessions.contains { $0.id == zero.id && $0.durationSeconds == 0 && $0.note == "Preserve zero" })
+        FileHandle.standardOutput.write(try store.exportArchive(focusStore: reopened))
     }
 
     private struct PlanningFixture: Decodable {

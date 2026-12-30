@@ -10,6 +10,7 @@ struct ReportPanel: View {
     @State private var copied = false
     @State private var pdfExported = false
     @State private var exportError: String?
+    @State private var showingHistory = false
 
     private var snapshot: (ReportSnapshot, [FocusSession], ReportActivity, Date) {
         let reference = Date()
@@ -93,6 +94,11 @@ struct ReportPanel: View {
             .scrollIndicators(.never)
         }
         .background(DeckTheme.panel.opacity(0.42))
+        .sheet(isPresented: $showingHistory) {
+            FocusHistoryView()
+                .environmentObject(store)
+                .environmentObject(focus)
+        }
         .alert(language.text("PDF 导出失败", "PDF Export Failed"), isPresented: Binding(
             get: { exportError != nil },
             set: { if !$0 { exportError = nil } }
@@ -153,9 +159,24 @@ struct ReportPanel: View {
                 }
             }
 
-            Text(intervalText(for: report))
-                .font(.system(size: 8, weight: .medium))
-                .foregroundStyle(DeckTheme.muted)
+            HStack {
+                Text(intervalText(for: report))
+                    .font(.system(size: 8, weight: .medium))
+                    .foregroundStyle(DeckTheme.muted)
+                Spacer()
+                Button {
+                    showingHistory = true
+                } label: {
+                    Label("Focus history", systemImage: "clock.arrow.circlepath")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DeckTheme.cyan)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8)
+                        .background(DeckTheme.panelRaised, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("View or correct focus records")
+            }
         }
         .padding(20)
     }
@@ -485,5 +506,416 @@ private struct CompletedLogRow: View {
         .padding(10)
         .background(DeckTheme.panel.opacity(0.72))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private enum HistoryScope: String, CaseIterable {
+    case all = "All", today = "Today", week = "Week", month = "Month"
+
+    func records(
+        _ sessions: [FocusSession], matching query: String, now: Date = Date(), timeZone: TimeZone = .current
+    ) -> [FocusSession] {
+        var calendar = DayStamp.gregorian(timeZone)
+        calendar.firstWeekday = 2
+        let interval: DateInterval?
+        switch self {
+        case .all: interval = nil
+        case .today: interval = calendar.dateInterval(of: .day, for: now)
+        case .week: interval = calendar.dateInterval(of: .weekOfYear, for: now)
+        case .month: interval = calendar.dateInterval(of: .month, for: now)
+        }
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Periods select whole originals. Report slices can have different times and durations.
+        return sessions.filter { record in
+            if let interval {
+                let point = record.startedAt == record.endedAt
+                guard record.startedAt < interval.end,
+                      point ? record.startedAt >= interval.start : record.endedAt > interval.start else { return false }
+            }
+            return search.isEmpty || record.taskTitle.localizedCaseInsensitiveContains(search)
+                || record.direction.localizedCaseInsensitiveContains(search)
+                || record.historyDirection.localizedCaseInsensitiveContains(search)
+                || record.note?.localizedCaseInsensitiveContains(search) == true
+        }.sorted {
+            if $0.startedAt != $1.startedAt { return $0.startedAt > $1.startedAt }
+            if $0.endedAt != $1.endedAt { return $0.endedAt > $1.endedAt }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+    }
+}
+
+private extension FocusSession {
+    var historyDirection: String {
+        direction.isEmpty || direction == TaskItem.uncategorizedDirection ? "Uncategorized" : direction
+    }
+    var historyDuration: String {
+        durationSeconds == 0 ? "0s" : ReportActivity.duration(durationSeconds, precise: true).lowercased()
+    }
+
+    var historyInterval: String {
+        let calendar = DayStamp.gregorian(.current)
+        func stamp(_ date: Date) -> String {
+            "\(DayStamp.string(date, calendar: calendar)) \(LocalRecordTime.clock(date, in: calendar))"
+        }
+        return "Start \(stamp(startedAt))    End \(stamp(endedAt))"
+    }
+}
+
+private struct FocusHistoryView: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var scope = HistoryScope.all
+    @State private var query = ""
+    @State private var editor: FocusRecordDraft?
+    @State private var deletion: FocusSession?
+    @State private var status = ""
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let editor {
+                FocusRecordEditor(draft: editor) { message in
+                    self.editor = nil
+                    failed = false
+                    status = message
+                }
+            } else {
+                history
+            }
+        }
+        .padding(22)
+        .frame(width: 640, height: min(600, max(420, (NSScreen.main?.visibleFrame.height ?? 700) - 100)))
+        .foregroundStyle(DeckTheme.text)
+        .background(DeckTheme.void)
+        .environment(\.colorScheme, .dark)
+        .interactiveDismissDisabled(editor != nil)
+        .alert("Delete focus record?", isPresented: Binding(
+            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+        ), presenting: deletion) { record in
+            Button("Delete record", role: .destructive) {
+                perform("Record deleted.") { try focus.deleteRecord(expected: record) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { record in
+            Text("\(record.taskTitle.prefix(160))\n\(record.historyInterval)\nRecorded \(record.historyDuration)")
+        }
+    }
+
+    private var history: some View {
+        let taskIDs = Set(store.activeTasks.map(\.id))
+        let records = scope.records(focus.sessions, matching: query)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Focus history").font(.title2.bold())
+                Spacer()
+                Button {
+                    editor = FocusRecordDraft(active: focus.active)
+                } label: {
+                    Label("Add record", systemImage: "plus")
+                }
+                .disabled(taskIDs.isEmpty)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            HStack {
+                Picker("Period", selection: $scope) {
+                    ForEach(HistoryScope.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 248)
+                TextField("Search task, direction, or note", text: $query)
+                    .textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Text("\(records.count) of \(focus.sessions.count) records").bold()
+                Spacer()
+                Text("Full records in local time · Week starts Monday")
+                    .foregroundStyle(DeckTheme.muted)
+            }
+            .font(.caption)
+            if taskIDs.isEmpty {
+                Text("Create a task before adding a record.").foregroundStyle(DeckTheme.warning)
+            }
+            if records.isEmpty {
+                Text(focus.sessions.isEmpty ? "No focus records yet." : "No matching records.")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .foregroundStyle(DeckTheme.muted)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(records) { record in
+                            row(record, removed: !taskIDs.contains(record.taskID))
+                        }
+                    }
+                    .padding(.trailing, 10)
+                }
+            }
+            Divider()
+            HStack {
+                Text(status).font(.callout)
+                    .foregroundStyle(failed ? DeckTheme.warning : DeckTheme.lime)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button {
+                    perform("Last change undone.") { try focus.undoLastRecordChange() }
+                } label: {
+                    Label("Undo last change", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!focus.canUndoRecordChange)
+            }
+        }
+    }
+
+    private func row(_ record: FocusSession, removed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(record.taskTitle).bold().lineLimit(1).help(record.taskTitle)
+                if removed { Text("Task removed").foregroundStyle(DeckTheme.warning).font(.caption) }
+                Spacer()
+                if record.isProtected(by: focus.active) {
+                    Label("Timer locked", systemImage: "lock")
+                        .foregroundStyle(DeckTheme.warning)
+                        .help(FocusRecordError.protected.localizedDescription)
+                } else {
+                    Button("Edit") { editor = FocusRecordDraft(existing: record) }
+                    Button { deletion = record } label: {
+                        Image(systemName: "trash")
+                    }
+                    .accessibilityLabel("Delete record")
+                    .help("Delete record")
+                }
+            }
+            HStack {
+                Text(record.historyDirection).lineLimit(1).help(record.historyDirection)
+                Spacer()
+                Text("Recorded \(record.historyDuration)").bold().foregroundStyle(DeckTheme.cyan)
+            }
+            Text(record.historyInterval).foregroundStyle(DeckTheme.muted).monospacedDigit()
+            if let note = record.note { Text(note).lineLimit(2).help(note) }
+        }
+        .font(.callout)
+        .deckPanel(radius: 10, padding: 12)
+    }
+
+    private func perform(_ success: String, operation: () throws -> Void) {
+        do {
+            try operation()
+            failed = false
+            status = success
+        } catch {
+            failed = true
+            status = error.localizedDescription
+        }
+    }
+}
+
+private struct LocalRecordTime {
+    private let original: Date
+    var day: Date
+    var time: String
+
+    init(_ date: Date, calendar: Calendar) {
+        original = date
+        day = DayStamp.date(DayStamp.string(date, calendar: calendar), calendar: calendar) ?? date
+        time = Self.clock(date, in: calendar)
+    }
+
+    static func clock(_ date: Date, in calendar: Calendar) -> String {
+        let fields = calendar.dateComponents([.hour, .minute, .second], from: date)
+        return String(format: "%02d:%02d:%02d", fields.hour ?? 0, fields.minute ?? 0, fields.second ?? 0)
+    }
+
+    func resolved(in calendar: Calendar) -> Date? {
+        // An unchanged field can represent the second occurrence of a repeated local hour.
+        if calendar.isDate(day, inSameDayAs: original), time == Self.clock(original, in: calendar) {
+            return original
+        }
+        let fields = time.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.map(\.utf8.count) == [2, 2, 2],
+              let hour = Int(fields[0]), let minute = Int(fields[1]), let second = Int(fields[2]) else { return nil }
+        var components = calendar.dateComponents([.year, .month, .day], from: day)
+        components.hour = hour
+        components.minute = minute
+        components.second = second
+        guard let date = calendar.date(from: components), calendar.isDate(day, inSameDayAs: date),
+              Self.clock(date, in: calendar) == time else { return nil }
+        return date
+    }
+}
+
+private struct FocusRecordDraft {
+    let existing: FocusSession?
+    let calendar: Calendar
+    var taskID: UUID?
+    var start: LocalRecordTime
+    var end: LocalRecordTime
+    var changeTime = false
+    var note: String
+
+    init(existing: FocusSession? = nil, active: ActiveFocus? = nil, now: Date = Date(), timeZone: TimeZone = .current) {
+        self.existing = existing
+        calendar = DayStamp.gregorian(timeZone)
+        let latest = min(active?.initiatedAt ?? now, now)
+        let suggestedEnd = Date(timeIntervalSince1970: floor(latest.timeIntervalSince1970))
+        start = LocalRecordTime(existing?.startedAt ?? suggestedEnd.addingTimeInterval(-1_500), calendar: calendar)
+        end = LocalRecordTime(existing?.endedAt ?? suggestedEnd, calendar: calendar)
+        note = existing?.note ?? ""
+    }
+
+    private var keepsTimes: Bool {
+        guard let existing else { return false }
+        return !changeTime || (start.resolved(in: calendar) == existing.startedAt
+            && end.resolved(in: calendar) == existing.endedAt)
+    }
+
+    var hasChanges: Bool {
+        guard let existing else { return taskID != nil }
+        return existing.withNote(note) != existing || !keepsTimes
+    }
+
+    var durationPreview: String? {
+        if let existing, keepsTimes { return existing.historyDuration }
+        guard let from = start.resolved(in: calendar), let to = end.resolved(in: calendar) else { return nil }
+        let seconds = floor(to.timeIntervalSince1970) - floor(from.timeIntervalSince1970)
+        guard (1...Double(Int32.max)).contains(seconds) else { return nil }
+        return ReportActivity.duration(Int(seconds), precise: true).lowercased()
+    }
+
+    @MainActor
+    func save(to focus: FocusStore) throws {
+        if let existing, keepsTimes {
+            try focus.editRecord(expected: existing, note: note)
+            return
+        }
+        guard let from = start.resolved(in: calendar), let to = end.resolved(in: calendar) else {
+            throw InvalidClockTime()
+        }
+        if let existing {
+            try focus.editRecord(expected: existing, start: from, end: to, note: note)
+        } else {
+            guard let taskID else { throw FocusRecordError.missingTask }
+            try focus.addRecord(taskID: taskID, start: from, end: to, note: note)
+        }
+    }
+
+    private struct InvalidClockTime: LocalizedError {
+        var errorDescription: String? { "Enter a valid local time in 24-hour HH:mm:ss format." }
+    }
+}
+
+private struct FocusRecordEditor: View {
+    @EnvironmentObject private var store: TaskStore
+    @EnvironmentObject private var focus: FocusStore
+    @State var draft: FocusRecordDraft
+    let close: (String) -> Void
+    @State private var issue: String?
+
+    var body: some View {
+        let locked = draft.existing?.isProtected(by: focus.active) == true
+        VStack(alignment: .leading, spacing: 16) {
+            Text(draft.existing == nil ? "Add focus record" : "Edit focus record").font(.title2.bold())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let record = draft.existing {
+                        Text(record.taskTitle).bold().lineLimit(2).help(record.taskTitle)
+                        Text(record.historyInterval).monospacedDigit()
+                        Text("Recorded \(record.historyDuration) · \(record.historyDirection)")
+                            .foregroundStyle(DeckTheme.cyan)
+                            .lineLimit(2)
+                            .help(record.historyDirection)
+                        Toggle("Change start or end", isOn: $draft.changeTime)
+                    } else {
+                        HistoryTaskPicker(tasks: store.activeTasks, selection: $draft.taskID)
+                    }
+                    if draft.existing == nil || draft.changeTime {
+                        Text("Local time · \(draft.calendar.timeZone.identifier) · 24-hour HH:mm:ss")
+                            .foregroundStyle(DeckTheme.muted)
+                        timeRow("Start", value: $draft.start)
+                        timeRow("End", value: $draft.end)
+                        if let duration = draft.durationPreview {
+                            Text("Duration on save · \(duration)").bold().foregroundStyle(DeckTheme.cyan)
+                        }
+                        Text("New times recalculate duration. Avoid overlaps and future times.")
+                            .font(.callout).foregroundStyle(DeckTheme.muted)
+                    } else {
+                        Text("Editing only the note keeps the original times and recorded duration.")
+                            .font(.callout).foregroundStyle(DeckTheme.muted)
+                    }
+                    Text("Note").bold()
+                    TextEditor(text: $draft.note)
+                        .accessibilityLabel("Note")
+                        .frame(height: 90)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(DeckTheme.border))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(5)
+            }
+            if locked || issue != nil {
+                Text(locked ? FocusRecordError.protected.localizedDescription : issue ?? "")
+                    .foregroundStyle(DeckTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { close("") }.keyboardShortcut(.cancelAction)
+                Button("Save record", action: save)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(locked || !draft.hasChanges)
+            }
+        }
+    }
+
+    private func save() {
+        do {
+            try draft.save(to: focus)
+            close(draft.existing == nil ? "Record added." : "Record saved.")
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    private func timeRow(_ label: String, value: Binding<LocalRecordTime>) -> some View {
+        HStack(spacing: 12) {
+            Text(label).frame(width: 42, alignment: .leading)
+            DatePicker("\(label) date", selection: value.day, displayedComponents: .date)
+                .datePickerStyle(.field)
+                .labelsHidden()
+                .environment(\.calendar, draft.calendar)
+                .environment(\.timeZone, draft.calendar.timeZone)
+            TextField("HH:mm:ss", text: value.time)
+                .accessibilityLabel("\(label) time")
+                .textFieldStyle(.roundedBorder)
+                .monospacedDigit()
+                .frame(width: 105)
+            Text(DayStamp.string(value.wrappedValue.day, calendar: draft.calendar))
+                .foregroundStyle(DeckTheme.muted)
+                .monospacedDigit()
+        }
+    }
+}
+
+private struct HistoryTaskPicker: View {
+    let tasks: [TaskItem]
+    @Binding var selection: UUID?
+
+    var body: some View {
+        let labels = tasks.map(Self.label)
+        let counts = Dictionary(grouping: labels, by: { $0 }).mapValues(\.count)
+        return Picker("Task", selection: $selection) {
+            Text("Choose a task").tag(UUID?.none)
+            ForEach(Array(zip(tasks, labels)), id: \.0.id) { task, label in
+                let suffix = counts[label] == 1 ? "" : " · \(task.id.uuidString.suffix(8))"
+                Text(label + suffix).tag(Optional(task.id))
+            }
+        }
+    }
+
+    private static func label(_ task: TaskItem) -> String {
+        let date = task.dueAt ?? task.completedAt ?? task.createdAt
+        let kind = task.dueAt != nil ? "Plan" : task.isCompleted ? "Done" : "Created"
+        let completed = task.isCompleted && task.dueAt != nil ? " · Done" : ""
+        let clock = LocalRecordTime.clock(date, in: DayStamp.gregorian(.current)).prefix(5)
+        return "\(task.title) · \(kind) \(DayStamp.string(date)) \(clock)\(completed) · \(task.displayDirection(in: .english))"
     }
 }

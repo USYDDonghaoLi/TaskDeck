@@ -83,6 +83,134 @@ struct FocusSession: Identifiable, Codable, Equatable, Sendable {
             note: note
         )
     }
+
+    /// Paused segments can still be amended by finish, discard and idle review.
+    func isProtected(by active: ActiveFocus?) -> Bool {
+        guard let active else { return false }
+        return startedAt >= active.initiatedAt || endedAt > active.initiatedAt
+    }
+
+    func overlaps(_ other: FocusSession) -> Bool {
+        startedAt < endedAt && other.startedAt < other.endedAt
+            && startedAt < other.endedAt && other.startedAt < endedAt
+    }
+
+    func hasSameInterval(as other: FocusSession) -> Bool {
+        startedAt == other.startedAt && endedAt == other.endedAt
+    }
+
+    fileprivate static func manual(
+        id: UUID = UUID(), taskID: UUID, taskTitle: String, direction: String,
+        start: Date, end: Date, note: String, now: Date, calendar: Calendar
+    ) throws -> FocusSession {
+        let calendars = [DayStamp.gregorian(calendar.timeZone), DayStamp.gregorian(.gmt)]
+        guard now.timeIntervalSince1970.isFinite, [start, end].allSatisfy({ instant in
+            instant.timeIntervalSince1970.isFinite && calendars.allSatisfy { calendar in
+                calendar.component(.era, from: instant) == 1
+                    && (1583...9999).contains(calendar.component(.year, from: instant))
+            }
+        }) else { throw FocusRecordError.invalidDates }
+        guard end <= now else { throw FocusRecordError.future }
+        let startSeconds = start.timeIntervalSince1970.rounded(.down)
+        let endSeconds = end.timeIntervalSince1970.rounded(.down)
+        let elapsed = endSeconds - startSeconds
+        guard elapsed >= 1 else { throw FocusRecordError.duration }
+        guard elapsed <= Double(Int32.max) else { throw FocusRecordError.tooLong }
+        return FocusSession(
+            id: id, taskID: taskID, taskTitle: taskTitle, direction: direction,
+            startedAt: Date(timeIntervalSince1970: startSeconds),
+            endedAt: Date(timeIntervalSince1970: endSeconds),
+            durationSeconds: Int(elapsed), note: note
+        )
+    }
+}
+
+struct FocusRecordChange {
+    let before: FocusSession?
+    let after: FocusSession?
+    let priorOverlaps: [UUID: FocusSession]
+    let workspace: String?
+}
+
+enum FocusRecordRequest {
+    case add(taskID: UUID, start: Date, end: Date, note: String)
+    case edit(expected: FocusSession, start: Date?, end: Date?, note: String)
+    case delete(expected: FocusSession)
+    case undo(FocusRecordChange)
+
+    func resolve(
+        sessions: [FocusSession], active: ActiveFocus?, workspace: String?,
+        now: Date, calendar: Calendar, lookupTask: (UUID) throws -> TaskItem?
+    ) throws -> FocusRecordChange? {
+        let before: FocusSession?
+        let after: FocusSession?
+        var allowedOverlaps: [UUID: FocusSession] = [:]
+        var checkOverlaps = true
+        switch self {
+        case let .add(taskID, start, end, note):
+            guard let task = try lookupTask(taskID), !task.isDeleted else { throw FocusRecordError.missingTask }
+            before = nil
+            after = try FocusSession.manual(
+                taskID: taskID, taskTitle: task.title, direction: task.normalizedDirection,
+                start: start, end: end, note: note, now: now, calendar: calendar
+            )
+        case let .edit(expected, start, end, note):
+            before = expected
+            let start = start ?? expected.startedAt
+            let end = end ?? expected.endedAt
+            if start == expected.startedAt && end == expected.endedAt {
+                // A measured duration need not match wall time, even for a zero-second record.
+                checkOverlaps = false
+                after = expected.withNote(note)
+            } else {
+                after = try FocusSession.manual(
+                    id: expected.id, taskID: expected.taskID, taskTitle: expected.taskTitle,
+                    direction: expected.direction, start: start, end: end, note: note, now: now, calendar: calendar
+                )
+            }
+        case let .delete(expected):
+            before = expected
+            after = nil
+        case let .undo(change):
+            guard change.workspace == workspace else { throw FocusRecordError.stale }
+            before = change.after
+            after = change.before
+            allowedOverlaps = change.priorOverlaps
+        }
+
+        guard let id = before?.id ?? after?.id,
+              sessions.first(where: { $0.id == id }) == before else { throw FocusRecordError.stale }
+        guard before?.isProtected(by: active) != true, after?.isProtected(by: active) != true else {
+            throw FocusRecordError.protected
+        }
+        guard after?.note?.utf8.contains(0) != true else { throw FocusRecordError.invalidNote }
+        guard before != after else { return nil }
+        var priorOverlaps: [UUID: FocusSession] = [:]
+        for other in sessions where other.id != id {
+            if before?.overlaps(other) == true { priorOverlaps[other.id] = other }
+            if checkOverlaps, after?.overlaps(other) == true,
+               allowedOverlaps[other.id]?.hasSameInterval(as: other) != true {
+                throw FocusRecordError.overlap
+            }
+        }
+        return FocusRecordChange(before: before, after: after, priorOverlaps: priorOverlaps, workspace: workspace)
+    }
+}
+
+enum FocusRecordError: String, LocalizedError {
+    case unavailable = "Focus history is unavailable. Reopen TaskDeck and try again."
+    case missingTask = "Choose a task that is still available."
+    case stale = "This record changed. Refresh the list and try again."
+    case protected = "Finish the current timer before changing records in its time range."
+    case invalidDates = "Choose valid dates between 1583 and 9999."
+    case future = "The end time must not be in the future."
+    case duration = "Choose an end time at least one second after the start."
+    case tooLong = "Choose a shorter time range. The limit is about 68 years."
+    case overlap = "This time overlaps another focus record."
+    case invalidNote = "Remove null characters from the note."
+    case undoUnavailable = "There is no focus history change to undo."
+
+    var errorDescription: String? { rawValue }
 }
 
 struct ActiveFocus: Codable, Equatable, Sendable {

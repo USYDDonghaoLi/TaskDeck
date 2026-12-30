@@ -2,6 +2,13 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 2.9.0 (Build 24) - Focus History
+
+- Search records by task, direction or note and filter by period. Open a whole record even if the report shows only part of it.
+- Add missing time, correct a range, edit a note or confirm a deletion. Undo the last manual change in the same workspace.
+- Protect active and paused timers, reject overlaps and future ranges, and retain exact recorded durations for note-only edits.
+- Exercise both directions of a Mac and Web history transfer, including cross-midnight work, adjacent records and a measured zero.
+
 ## 2.8.0 (Build 23) - Deadlines and Saved Views
 
 - Separate the day you plan to work from the final deadline, including in the Inbox. Cards warn about past deadlines and late plans.

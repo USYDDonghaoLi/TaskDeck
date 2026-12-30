@@ -19,6 +19,15 @@ The first visit includes sample tasks and sample activity. Select **Remove sampl
 - Start a timer on any open task. Use the timer settings to choose a fixed goal, a task estimate or a stopwatch. Goals allow overtime. You can check steps, pause, resume, or finish with a note and optionally switch tasks.
 - Reports group actual focus by task and list completions and notes for a day, Monday-based week or month. Download Markdown or print to PDF through the browser.
 
+### Focus history
+
+Open **History** in Activity or **Focus history** in Reports to see full records. On Mac use the history control in the report panel. Search by task, direction or note. Filters include records that touch the selected period. The history week starts on Monday. Mac weekly reports follow the system calendar. Report totals use only the portion of a record inside the report period.
+
+- **Add record** attaches past work to a task outside Trash, including completed work. Select a task and enter the actual local start and end. The web editor suggests the most recent free 25-minute gap. Sample history is excluded from exports.
+- **Edit** opens the original record. A note-only edit preserves the exact duration, including a measured zero. Turn on the time control to change a range. Changing timestamps recalculates elapsed seconds, including across midnight and daylight saving changes.
+- New intervals may meet at an endpoint. They cannot overlap an existing positive-length interval, even for a different task. Finish a running or paused timer before correcting records from its time span.
+- Confirm **Delete** to remove a record. The task stays intact. Undo is available for the latest manual change while that workspace remains open and the change is still safe. It is cleared on reload or import, on Mac backup restore and on external browser workspace changes.
+
 ### Deadlines, repeats and saved views
 
 Set **Deadline** with or without a plan. This is a local calendar day, so it survives a change of time zone. Plan dates and times still control the daily budget, the Overdue list and reminders. Moving a task to the Inbox removes its schedule and repeat rule and keeps its deadline. To find late tasks across lists, open **All tasks → Filters → Past deadline**.

@@ -603,6 +603,7 @@ final class TaskStore: ObservableObject {
             throw TaskDatabaseError(operation: "Restore backup", message: "The backup is unavailable or invalid")
         }
         try database.restoreBackup(at: backup.url)
+        focusStore.clearRecordUndo()
         lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
@@ -621,8 +622,10 @@ final class TaskStore: ObservableObject {
                 active: archive.activeFocus
             )
         case let .legacyTasks(importedTasks):
-            try database.replaceTasks(importedTasks, reason: "legacy-json-import")
+            try database.replaceTasks(importedTasks, reason: "legacy-json-import", replacingWorkspace: true)
         }
+        focusStore.clearRecordUndo()
+        lastDeletedTask = nil
         refreshFromDisk()
         focusStore.refreshFromDatabase()
         WidgetCenter.shared.reloadTimelines(ofKind: TaskDeckShared.widgetKind)

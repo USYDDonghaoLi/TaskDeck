@@ -1,5 +1,7 @@
 import {newDeck, parseDeck, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
+  focusRecords, focusRecordDirection, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord,
+  deleteFocusRecord, undoFocusRecord,
   parseQuickEntry, slotSuggestions, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -117,6 +119,11 @@ let view = 'today', direction = '', sort = 'default', selected = '', today = day
 const viewsKey = 'taskdeck.savedViews.v1';
 let priorityFilter = 'all', dateFilter = 'all';
 let slotMinutes = null;
+let recordUndo = null;
+function clearRecordUndo() {
+  recordUndo = null;
+  $('#undoRecord')?.remove();
+}
 let toastTimeout;
 function toast(message) {
   clearTimeout(toastTimeout);
@@ -132,10 +139,13 @@ function change(mutate) {
   try {
     if (locked) throw new Error('Workspace unavailable. Check Settings.');
     const copy = structuredClone(state);
-    mutate(copy.deck,copy);
+    if (mutate(copy.deck,copy) === false) return true;
     if (saved !== null) {
       const raw = encode(copy);
-      if (localStorage.getItem(storageKey)!==saved) throw new Error('This workspace changed in another tab. Reload before editing.');
+      if (localStorage.getItem(storageKey)!==saved) {
+        clearRecordUndo();
+        throw new Error('This workspace changed in another tab. Reload before editing.');
+      }
       try { localStorage.setItem(storageKey,raw); }
       catch { throw new Error('Could not save. Check browser storage and export a backup.'); }
       saved = raw;
@@ -146,8 +156,13 @@ function change(mutate) {
   } catch (e) { error(e.message); return false; }
 }
 window.addEventListener('storage', e => {
-  if (e.key!==storageKey || e.newValue===saved) return;
-  if (modal.open || !e.newValue) return warn('The workspace changed in another tab. Reload before saving.');
+  if ((e.key!==storageKey && e.key!==null) || e.newValue===saved) return;
+  clearRecordUndo();
+  if (modal.open || !e.newValue) {
+    const message = 'The workspace changed in another tab. Reload before saving.';
+    if (modal.open) error(message);
+    return warn(message);
+  }
   try { state = decode(e.newValue); saved = e.newValue; render(); }
   catch { warn('Could not load changes from another tab.'); }
 });
@@ -340,8 +355,7 @@ function renderActivity() {
   const week=Array.from({length:7},(_,i)=>dateAt(i-6));
   const data=week.map(d=>focusedSeconds(state.deck,dayKey(d)));
   const max=Math.max(1,...data);
-  $('#activity').innerHTML=`<div class="sectionTitle"><h2>${icon('bars')} Activity</h2>${button('report','arrow','Open reports')}</div>
-    <div class="stats"><strong>${duration(data[6])}</strong><span>focused today</span></div>
+  $('#activityChart').innerHTML=`<div class="stats"><strong>${duration(data[6])}</strong><span>focused today</span></div>
     <div class="chart">${week.map((d,i)=>`<div class="bar" title="${fmt(d,{weekday:'short',day:'numeric',month:'short'})} · ${duration(data[i])}">
       <div><b style="height:${data[i]/max*100}%"></b></div>${fmt(d,{weekday:'short'})}</div>`).join('')}</div>`;
 }
@@ -430,7 +444,7 @@ function dataDialog() {
       dialog('Replace workspace?',`<p>Import ${incoming.tasks.length} tasks and ${incoming.focusSessions.length} focus records? This replaces all tasks, history and the running timer in this browser.</p>
         <button type="button" class="secondary" data-action="backup">Back up current data</button>`,'Replace workspace',()=>{
         const ok=change((deck,copy)=>{copy.deck=incoming;copy.samples=[];});
-        if(ok) {navigate('today');toast('Backup imported.');}
+        if(ok) {clearRecordUndo();navigate('today');toast('Backup imported.');}
         return ok;
       });
     } catch {
@@ -444,7 +458,7 @@ function dataDialog() {
 function confirmClear() {
   dialog('Remove sample data?',`<p>This removes the built-in tasks, any edits to them, and their focus history. Tasks you created will stay.</p>`,'Remove samples',()=>{
     const ok=change((deck,copy)=>{copy.deck=withoutSamples(copy);copy.samples=[];});
-    if(ok) navigate('today');
+    if(ok) {clearRecordUndo();navigate('today');}
     return ok;
   });
 }
@@ -557,6 +571,7 @@ document.addEventListener('click',e=>{
     case 'stop': finish();break;
     case 'jump': $('#focus').scrollIntoView({block:'center'});break;
     case 'timer': timerSettings();break;
+    case 'history': focusHistory();break;
     case 'report': report();break;
     case 'data': dataDialog();break;
     case 'backup': download(locked?'workspace-recovery.json':`TaskDeck-${today}.taskdeck.json`,locked?saved:serializeDeck(withoutSamples(state)),'application/json');break;
@@ -839,6 +854,232 @@ function reviewLine({originalMinutes, actualSeconds, deltaSeconds, deltaPercent}
   return `${original} · Lifetime focus ${exact(actualSeconds)} · ${delta} (${percent})`;
 }
 
+function recordDuration(seconds) {
+  if (seconds < 60) return seconds + 's';
+  return minutes(Math.floor(seconds / 60)) + (seconds % 60 ? ' ' + seconds % 60 + 's' : '');
+}
+
+function recordLocal(value) {
+  const date = new Date(value);
+  return dayKey(date) + 'T' + [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join(':');
+}
+
+function recordSummary(record, task, sample, index) {
+  const start = recordLocal(record.startedAt), end = recordLocal(record.endedAt);
+  const sameDay = start.slice(0, 10) === end.slice(0, 10);
+  const offsetChanged = new Date(record.startedAt).getTimezoneOffset() !== new Date(record.endedAt).getTimezoneOffset();
+  const clock = (stamp, local, showDay) => {
+    const label = showDay ? local.replace('T', ' ') : local.slice(11);
+    const zone = offsetChanged ? new Date(stamp).toTimeString().slice(9, 17) : '';
+    return `<time datetime="${esc(stamp)}">${esc(label)}${zone ? ' ' + esc(zone) : ''}</time>`;
+  };
+  return `<div class="recordSummary"${index == null ? '' : ` id="recordSummary${index}"`}>
+    <div><strong>${esc(record.taskTitle)}</strong><b>${recordDuration(record.durationSeconds)}</b></div>
+    <p>${esc(focusRecordDirection(record))}${sample ? ' · Sample' : ''}${!task || task.deletedAt ? ' · Deleted task' : ''}</p>
+    <p>${clock(record.startedAt, start, true)} – ${clock(record.endedAt, end, !sameDay)}</p>
+  </div>`;
+}
+
+function focusHistory(context = {period: 'all', query: '', limit: 25}, message = '') {
+  const tasks = new Map(state.deck.tasks.map(task => [task.id, task]));
+  const samples = new Set(state.samples);
+  const canAdd = state.deck.tasks.some(task => !task.deletedAt);
+  const periods = {all: 'All', today: 'Today', week: 'This week', month: 'This month'};
+  const form = dialog('Focus history', `
+    <div class="recordFilters">
+      <label>Period<select name="period">${Object.entries(periods).map(([value, label]) =>
+        option(value, label, context.period)).join('')}</select></label>
+      <label>Search records<input name="search" type="search" value="${esc(context.query)}" autocomplete="off"
+        placeholder="Task, direction or note" autofocus></label>
+    </div>
+    <div class="shortcuts recordActions">
+      <button id="addRecord" type="button" class="primary" ${canAdd ? '' : 'disabled'}>${icon('plus')} Add record</button>
+      ${recordUndo ? '<button id="undoRecord" class="secondary" type="button">Undo last change</button>' : ''}
+    </div>
+    ${canAdd ? '' : '<p>Create or restore a task to add a record.</p>'}
+    ${message ? `<p class="recordStatus" role="status">${esc(message)}</p>` : ''}
+    <p id="recordCount" role="status"></p>
+    <p id="recordSample" hidden>Sample records are excluded from backups and removed with the sample data.</p>
+    <ul id="recordList" aria-label="Focus records"></ul>
+    <button type="button" id="moreRecords" class="secondary" hidden>Show more records</button>`);
+  $('#recordCount').before($('#formError'));
+  const list = $('#recordList'), more = $('#moreRecords');
+  function update() {
+    const records = focusRecords(state.deck, context.period, context.query);
+    const seconds = records.reduce((total, record) => total + record.durationSeconds, 0);
+    const scope = context.period === 'week' ? ' · Week starts Monday' : '';
+    $('#recordCount').textContent = records.length
+      ? `${records.length} record${records.length === 1 ? '' : 's'} · ${recordDuration(seconds)} total · Full durations${scope}`
+      : state.deck.focusSessions.length ? 'No records match these filters.' : 'No focus records yet.';
+    $('#recordSample').hidden = !records.some(s => samples.has(s.taskID));
+    more.hidden = records.length <= context.limit;
+    const shown = records.slice(0, context.limit);
+    list.innerHTML = shown.map((record, index) => `<li>
+      ${recordSummary(record, tasks.get(record.taskID), samples.has(record.taskID), index)}
+      ${record.note ? `<p class="recordNote">${esc(record.note)}</p>` : ''}
+      ${focusRecordLocked(state.deck, record)
+        ? '<p>Finish the current timer to edit this record.</p>'
+        : `<div class="shortcuts">
+            <button type="button" class="small" aria-describedby="recordSummary${index}" data-edit-record="${index}">${icon('edit')} Edit</button>
+            <button type="button" class="small danger" aria-describedby="recordSummary${index}" data-delete-record="${index}">${icon('trash')} Delete</button>
+          </div>`}
+    </li>`).join('');
+    list.onclick = event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      if (button.hasAttribute('data-edit-record')) recordEditor(context, shown[button.dataset.editRecord]);
+      if (button.hasAttribute('data-delete-record')) confirmDeleteRecord(context, shown[button.dataset.deleteRecord]);
+    };
+  }
+  function filter() {
+    context.period = form.elements.period.value;
+    context.query = form.elements.search.value;
+    context.limit = 25;
+    update();
+  }
+  form.elements.period.onchange = form.elements.search.oninput = filter;
+  more.onclick = () => {
+    const firstNew = context.limit;
+    context.limit += 25;
+    update();
+    list.children[firstNew]?.querySelector('button')?.focus();
+  };
+  $('#addRecord').onclick = () => recordEditor(context);
+  if (recordUndo) $('#undoRecord').onclick = () => {
+    if (change(deck => undoFocusRecord(deck, recordUndo))) {
+      clearRecordUndo();
+      focusHistory(context, 'Last change undone.');
+    }
+  };
+  update();
+}
+
+// Commit undo information only after the workspace has actually been saved.
+function saveRecordChange(context, operation, message) {
+  let result;
+  if (!change(deck => {
+    result = operation(deck);
+    return result !== null;
+  })) return;
+  if (result) recordUndo = result;
+  focusHistory(context, result ? message : 'Record unchanged.');
+}
+
+function returnToHistory(form, context) {
+  const cancel = form.querySelector('footer [data-action="close"]');
+  delete cancel.dataset.action;
+  cancel.onclick = () => focusHistory(context);
+}
+
+function confirmDeleteRecord(context, record) {
+  const form = dialog('Delete focus record?', `
+    ${recordSummary(record, taskByID(record.taskID), state.samples.includes(record.taskID))}
+    ${record.note ? `<p class="recordNote">${esc(record.note)}</p>` : ''}
+    <p>This will remove the record from focus totals and reports. The task will stay unchanged.</p>`,
+    'Delete record', () => saveRecordChange(context, deck => deleteFocusRecord(deck, record), 'Record deleted.'));
+  returnToHistory(form, context);
+  form.querySelector('[type="submit"]').classList.add('confirmDelete');
+  form.querySelector('footer button').focus();
+}
+
+// Find the most recent free 25 minutes, including on a new profile with sample records.
+function suggestedRecord() {
+  const {activeFocus, focusSessions} = state.deck;
+  const length = 25 * 60000;
+  let end = Math.min(Date.now(), activeFocus ? Date.parse(activeFocus.initiatedAt) : Infinity);
+  const records = focusSessions.slice().sort((a, b) => b.endedAt.localeCompare(a.endedAt));
+  for (const record of records) {
+    if (Date.parse(record.endedAt) <= end - length) break;
+    if (record.startedAt < record.endedAt) end = Math.min(end, Date.parse(record.startedAt));
+  }
+  return {startedAt: new Date(end - length), endedAt: new Date(end)};
+}
+
+function recordTaskOptions(samples) {
+  const tasks = [...openTasks(), ...tasksFor(state.deck, 'completed')];
+  const names = tasks.map(task => [task.title, task.direction].filter(Boolean).join(' · '));
+  const duplicates = values => {
+    const seen = new Set(), repeated = new Set();
+    for (const value of values) {
+      if (seen.has(value)) repeated.add(value);
+      seen.add(value);
+    }
+    return repeated;
+  };
+  const repeatedNames = duplicates(names);
+  const labels = tasks.map((task, index) => {
+    const parts = [names[index]];
+    if (repeatedNames.has(names[index])) {
+      const stamp = recordLocal(task.dueAt || task.completedAt || task.createdAt).slice(0, 16).replace('T', ' ');
+      parts.push((task.dueAt ? 'Plan ' : task.completedAt ? 'Done ' : 'Created ') + stamp);
+    }
+    if (task.completedAt && (task.dueAt || !repeatedNames.has(names[index]))) parts.push('Completed');
+    if (samples.has(task.id)) parts.push('Sample');
+    return parts.join(' · ');
+  });
+  const ties = duplicates(labels);
+  return tasks.map(({id}, index) => option(id, labels[index] + (ties.has(labels[index]) ? ' · #' + id.slice(0, 8) : ''))).join('');
+}
+
+function recordEditor(context, record) {
+  const samples = new Set(state.samples);
+  const options = record ? '' : recordTaskOptions(samples);
+  const times = record || suggestedRecord();
+  function fieldsFor(data) {
+    const note = data.get('note');
+    // A textarea normalizes line endings even when the note was untouched.
+    const fields = {note: record?.note?.replace(/\r\n?/g, '\n') === note ? record.note : note};
+    if (!record) fields.taskID = data.get('taskID');
+    if (!record || data.has('changeTimes')) {
+      for (const key of ['startedAt', 'endedAt']) {
+        const value = data.get(key);
+        // Preserve the original instant in a repeated hour if the wall time did not change.
+        const local = value?.length === 16 ? value + ':00' : value;
+        fields[key] = local === recordLocal(times[key]) ? times[key] : local;
+      }
+    }
+    return fields;
+  }
+  const form = dialog(record ? 'Edit focus record' : 'Add focus record', `
+    ${record ? recordSummary(record, taskByID(record.taskID), samples.has(record.taskID)) :
+      `<label class="recordTask">Task<select name="taskID" required autofocus><option value="">Choose a task</option>${options}</select></label>`}
+    <p id="recordSample" hidden>This record belongs to a sample task. Backups exclude it and removing sample data will delete it.</p>
+    <label>Note<textarea name="note" rows="3" ${record ? 'autofocus' : ''} placeholder="What did you work on?">${esc(record?.note)}</textarea></label>
+    ${record ? '<label class="inline"><input name="changeTimes" type="checkbox">Change start and end times</label>' : ''}
+    <div id="recordTimes">
+      <p>${record ? 'Changing the times recalculates duration.' : 'The suggested time covers the latest 25 free minutes.'} Times are local.</p>
+      <label>Start<input type="datetime-local" name="startedAt" step="1" required value="${recordLocal(times.startedAt)}"></label>
+      <label>End<input type="datetime-local" name="endedAt" step="1" required value="${recordLocal(times.endedAt)}"></label>
+    </div>
+    <p id="recordPreview" role="status"></p>`, record ? 'Save changes' : 'Add record', data => {
+      const fields = fieldsFor(data);
+      saveRecordChange(context, deck => record ? editFocusRecord(deck, record, fields) : addFocusRecord(deck, fields),
+        record ? 'Record updated.' : 'Record added.');
+    });
+  returnToHistory(form, context);
+  const save = form.querySelector('[type="submit"]');
+  const preview = $('#recordPreview');
+  function update() {
+    const enabled = !record || form.elements.changeTimes.checked;
+    $('#recordTimes').hidden = form.elements.startedAt.disabled = form.elements.endedAt.disabled = !enabled;
+    $('#recordSample').hidden = !samples.has(record ? record.taskID : form.elements.taskID.value);
+    try {
+      const info = previewFocusRecord(state.deck, record, fieldsFor(new FormData(form)));
+      preview.hidden = !enabled;
+      preview.className = 'recordStatus';
+      preview.textContent = 'Duration · ' + recordDuration(info.durationSeconds);
+      save.disabled = !info.changed;
+    } catch (e) {
+      preview.hidden = false;
+      preview.className = 'danger';
+      preview.textContent = e.message;
+      save.disabled = true;
+    }
+  }
+  form.oninput = form.onchange = update;
+  update();
+}
+
 function report() {
   const form = dialog('Reports', `
     <div class="pair noPrint">
@@ -846,6 +1087,7 @@ function report() {
       <label>Date<input name="reference" type="date" required value="${dayKey()}" max="9999-12-31"></label>
     </div>
     <div class="shortcuts noPrint">
+      <button type="button" class="small" data-action="history">Focus history</button>
       <button type="button" class="small" id="reportDownload">Download Markdown</button>
       <button type="button" class="small" id="reportPrint">Print / Save PDF</button>
     </div>

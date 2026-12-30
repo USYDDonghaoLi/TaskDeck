@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   budget, dayKey, elapsed, estimateReview, focusedSeconds, focusPause, focusStart, focusStop, newDeck, parseDeck,
+  focusRecords, focusRecordLocked, previewFocusRecord, addFocusRecord, editFocusRecord, deleteFocusRecord, undoFocusRecord,
   parseQuickEntry, restoreTask, saveTask, serializeDeck, skipOccurrence, slotSuggestions, tasksFor, toggleTask, trashTask
 } from '../web/model.mjs';
 
@@ -491,6 +492,236 @@ test('pause, restore, resume and switch record each interval once, including not
   toggleTask(deck, a.id, at('11:03'));
   assert.equal(deck.activeFocus, null);
   assert.equal(focusedSeconds(deck, day, at('11:04')), 600);
+});
+
+test('manual focus on completed tasks updates reviews, archives and activity without reopening the task', () => {
+  const deck = newDeck();
+  const now = at('12:00');
+  const task = saveTask(deck, {title: 'Write tests', direction: 'Build', completedAt: now});
+  const before = structuredClone(deck);
+  const added = addFocusRecord(deck, {taskID: task.id, startedAt: at('09:59:58.994'),
+    endedAt: at('10:00:00.012'), note: '  Added tests  '}, now);
+  assert.equal(added.before, null);
+  assert.deepEqual(added.after, {id: deck.focusSessions[0].id, taskID: task.id, taskTitle: task.title,
+    direction: task.direction, startedAt: iso(at('09:59:58')), endedAt: iso(at('10:00')),
+    durationSeconds: 2, note: 'Added tests'});
+  assert.deepEqual(deck.tasks, before.tasks);
+  assert.equal(estimateReview([task], deck.focusSessions).totals.actualSeconds, 2);
+  assert.equal(focusedSeconds(deck, day, now), 2);
+  assert.deepEqual(parseDeck(serializeDeck(deck)), deck);
+  // A persistence failure discards the draft and leaves undo valid for retry.
+  const draft = structuredClone(deck);
+  undoFocusRecord(draft, added);
+  assert.deepEqual(draft, before);
+  undoFocusRecord(deck, added);
+  assert.deepEqual(deck, before);
+  assert.throws(() => undoFocusRecord(deck, added), /changed/);
+});
+
+test('history edits retain task snapshots, explicit zero and recorded duration until times actually change', () => {
+  const deck = newDeck();
+  const task = saveTask(deck, {title: 'Original', direction: 'Design'});
+  const now = at('15:00');
+  const fields = {taskID: task.id, startedAt: at('10:00'), endedAt: at('10:45')};
+  addFocusRecord(deck, fields, now);
+  saveTask(deck, {id: task.id, title: 'Updated', direction: 'Research'});
+  trashTask(deck, task.id, now);
+  assert.throws(() => addFocusRecord(deck, fields, now), /Trash/);
+  deck.tasks = [];
+  assert.throws(() => addFocusRecord(deck, fields, now), /no longer exists/);
+  for (const durationSeconds of [0, 106]) {
+    deck.focusSessions[0].durationSeconds = durationSeconds;
+    const original = structuredClone(deck.focusSessions[0]);
+    const edit = editFocusRecord(deck, original, {note: ' New note ', taskID: 'ignored'}, at('07:00'));
+    assert.deepEqual(edit.before, original);
+    assert.deepEqual(edit.after, {...original, note: 'New note'});
+    const same = editFocusRecord(deck, edit.after, {...fields, note: ''}, at('08:00'));
+    assert.deepEqual(same.after, original);
+    const timed = editFocusRecord(deck, same.after, {endedAt: at('10:20:05')}, now);
+    assert.deepEqual(timed.after, {...original, endedAt: iso(at('10:20:05')), durationSeconds: 1205});
+    undoFocusRecord(deck, timed);
+    assert.deepEqual(deck.focusSessions, [original]);
+    const deleted = deleteFocusRecord(deck, original);
+    assert.deepEqual(deck.focusSessions, []);
+    undoFocusRecord(deck, deleted);
+    assert.deepEqual(deck.focusSessions, [original]);
+  }
+});
+
+test('time previews are side-effect free and unchanged edits preserve the previous undo', () => {
+  const deck = newDeck();
+  const taskID = saveTask(deck, {title: 'Preview'}).id;
+  const now = at('12:00');
+  const fields = {taskID, startedAt: at('10:00:03'), endedAt: at('10:25:04'), note: 'Done'};
+  assert.deepEqual(previewFocusRecord(deck, null, fields, now), {changed: true, durationSeconds: 1501});
+  assert.deepEqual(deck.focusSessions, []);
+  const added = addFocusRecord(deck, fields, now);
+  const record = added.after;
+  const copy = structuredClone(deck);
+  assert.deepEqual(previewFocusRecord(deck, record, {note: ' Done '}, now), {changed: false, durationSeconds: 1501});
+  assert.deepEqual(previewFocusRecord(deck, record, {endedAt: at('10:25:05')}, now), {changed: true, durationSeconds: 1502});
+  assert.throws(() => previewFocusRecord(deck, null, fields, now), /overlap/);
+  assert.equal(editFocusRecord(deck, record, {...fields, note: ' Done '}, now), null);
+  assert.deepEqual(deck, copy);
+  undoFocusRecord(deck, added);
+  assert.deepEqual(deck.focusSessions, []);
+});
+
+test('manual time is positive, finite, whole-second, within calendar bounds and never in the future', () => {
+  const deck = newDeck();
+  const taskID = saveTask(deck, {title: 'Time'}).id;
+  const before = structuredClone(deck);
+  const now = at('10:00:00.500');
+  for (const [startedAt, endedAt, note] of [
+    [at('09:00'), at('09:00')], [at('09:00:01'), at('09:00')], [at('09:00:00.001'), at('09:00:00.999')],
+    [at('09:00'), at('10:00:00.501')], [new Date(NaN), now], [undefined, now], [null, now],
+    ['2026-02-29T12:04', now], ['2026-03-05T24:00', now], ['2026-03-05', now],
+    ['1582-08-03T12:00:00Z', '1582-08-04T12:00:00Z'], [at('09:00'), now, 'A\u0000B']
+  ]) {
+    assert.throws(() => addFocusRecord(deck, {taskID, startedAt, endedAt, note}, now));
+    assert.deepEqual(deck, before);
+  }
+  const endedAt = at('10:00');
+  const limit = new Date(+endedAt - 2147483647 * 1000);
+  assert.throws(() => addFocusRecord(deck, {taskID, startedAt: new Date(+limit - 1000), endedAt}, now), /duration/);
+  const added = addFocusRecord(deck, {taskID, startedAt: limit, endedAt}, now);
+  assert.equal(added.after.durationSeconds, 2147483647);
+  assert.equal(added.after.direction, 'Uncategorized');
+  assert.throws(() => editFocusRecord(deck, added.after, {note: '\u0000'}), /null/);
+  assert.deepEqual(deck.focusSessions, [added.after]);
+});
+
+test('manual records can touch but never overlap any positive-length interval, even on another task', () => {
+  const deck = newDeck();
+  const a = saveTask(deck, {title: 'A'}), b = saveTask(deck, {title: 'B'});
+  const add = (task, start, end) => addFocusRecord(deck, {
+    taskID: task.id, startedAt: at(start), endedAt: at(end)
+  }, at('12:00')).after;
+  const center = add(a, '09:00', '10:00');
+  deck.focusSessions[0].durationSeconds = 0;
+  const before = add(b, '08:00', '09:00');
+  add(b, '10:00', '11:00');
+  for (const [start, end] of [['09:00', '10:00'], ['09:01', '09:02'], ['07:00', '11:30']]) {
+    assert.throws(() => add(b, start, end), /overlap/);
+  }
+  assert.throws(() => editFocusRecord(deck, before, {endedAt: at('09:00:01')}, at('12:00')), /overlap/);
+  assert.equal(deck.focusSessions.length, 3);
+  deck.focusSessions[0] = {...center, startedAt: iso(at('09:30')), endedAt: iso(at('09:30')), durationSeconds: 0};
+  assert.equal(add(b, '09:00', '10:00').durationSeconds, 3600);
+});
+
+test('legacy overlaps permit note changes, deletion and exact undo, but undo cannot create a new overlap', () => {
+  const deck = newDeck();
+  const taskID = saveTask(deck, {title: 'Legacy'}).id;
+  const add = (start, end) => addFocusRecord(deck, {taskID, startedAt: at(start), endedAt: at(end)}, at('12:00'));
+  const first = add('08:00', '09:00').after;
+  add('09:00', '10:00');
+  deck.focusSessions[1].startedAt = iso(at('08:30'));
+  const second = structuredClone(deck.focusSessions[1]);
+  const edit = editFocusRecord(deck, first, {note: 'Clarified'});
+  undoFocusRecord(deck, edit);
+  const deletion = deleteFocusRecord(deck, first);
+  const updated = editFocusRecord(deck, second, {note: 'Another note'});
+  undoFocusRecord(deck, deletion);
+  assert.deepEqual(deck.focusSessions, [first, updated.after]);
+  const moved = editFocusRecord(deck, first, {startedAt: at('07:00'), endedAt: at('08:00')}, at('12:00'));
+  const newer = add('08:00', '08:30');
+  const copy = structuredClone(deck);
+  assert.throws(() => undoFocusRecord(deck, moved), /overlap/);
+  assert.deepEqual(deck, copy);
+  undoFocusRecord(deck, newer);
+  undoFocusRecord(deck, moved);
+  assert.deepEqual(deck.focusSessions, [first, updated.after]);
+});
+
+test('stale edits, deletion and undo never overwrite a newer record or reuse its ID', () => {
+  const deck = newDeck();
+  const taskID = saveTask(deck, {title: 'Review'}).id;
+  const added = addFocusRecord(deck, {taskID, startedAt: at('08:00'), endedAt: at('09:00')}, at('11:00'));
+  const edit = editFocusRecord(deck, added.after, {note: 'Latest'});
+  assert.throws(() => editFocusRecord(deck, added.after, {note: 'Stale'}), /changed/);
+  assert.throws(() => deleteFocusRecord(deck, added.after), /changed/);
+  assert.throws(() => undoFocusRecord(deck, added), /changed/);
+  assert.deepEqual(deck.focusSessions, [edit.after]);
+  const deletion = deleteFocusRecord(deck, edit.after);
+  deck.focusSessions.push({...edit.after, taskTitle: 'New data'});
+  assert.throws(() => undoFocusRecord(deck, deletion), /already exists/);
+  assert.throws(() => undoFocusRecord(deck, {before: null, after: edit.after}), /available/);
+  assert.deepEqual(deck.focusSessions, [{...edit.after, taskTitle: 'New data'}]);
+});
+
+test('running and paused timers lock their full timeline across tasks, including undo and instant records', () => {
+  const deck = newDeck();
+  const a = saveTask(deck, {title: 'A'}), b = saveTask(deck, {title: 'B'});
+  const now = at('12:00');
+  const add = (start, end) => addFocusRecord(deck, {taskID: a.id, startedAt: at(start), endedAt: at(end)}, now);
+  const prior = add('08:00', '09:00').after;
+  const crossing = add('09:00', '10:01').after;
+  const removed = deleteFocusRecord(deck, add('11:00', '11:10').after);
+  focusStart(deck, b.id, at('10:00'));
+  for (const pause of [false, true]) {
+    if (pause) focusPause(deck, at('10:05'));
+    const copy = structuredClone(deck);
+    assert.equal(focusRecordLocked(deck, {...prior, endedAt: iso(at('10:00'))}), false);
+    assert.equal(focusRecordLocked(deck, {...prior, startedAt: iso(at('10:00')), endedAt: iso(at('10:00'))}), true);
+    assert.throws(() => editFocusRecord(deck, crossing, {note: 'No'}), /timer/);
+    assert.throws(() => editFocusRecord(deck, prior, {endedAt: at('10:01')}, now), /timer/);
+    assert.throws(() => deleteFocusRecord(deck, crossing), /timer/);
+    assert.throws(() => undoFocusRecord(deck, removed), /timer/);
+    assert.throws(() => add('10:50', '11:30'), /timer/);
+    assert.deepEqual(deck, copy);
+  }
+  if (deck.activeFocus) focusStop(deck, now);
+  undoFocusRecord(deck, removed);
+  assert.equal(deck.focusSessions.find(s => s.id === removed.before.id)?.durationSeconds, 600);
+});
+
+test('history filters entire records touching local days, Monday weeks and months, plus text on snapshots', () => {
+  const deck = newDeck();
+  const taskID = saveTask(deck, {title: 'Checkpoint', direction: 'Research'}).id;
+  const add = (start, end, note) => addFocusRecord(deck, {taskID, startedAt: start, endedAt: end, note},
+    new Date('2026-04-10T00:00:00')).after;
+  const february = add('2026-02-28T23:00:00', '2026-03-01T00:00:00', 'Before');
+  const sunday = add('2026-03-01T20:00', '2026-03-01T21:00', 'Sunday');
+  const overnight = add('2026-03-01T23:50:00', '2026-03-02T00:10:00', 'Midnight');
+  const monday = add('2026-03-02T00:10', '2026-03-02T00:50', 'Start');
+  const instant = add('2026-03-04T00:00', '2026-03-04T00:01', 'Instant');
+  deck.focusSessions.at(-1).endedAt = instant.startedAt;
+  deck.focusSessions.at(-1).durationSeconds = 0;
+  const nextWeek = add('2026-03-09T00:00', '2026-03-09T00:01', 'Later');
+  const nextMonth = add('2026-04-01T00:00', '2026-04-01T00:01', 'April');
+  const read = (period, query = '') => focusRecords(deck, period, query, new Date('2026-03-02T08:00'));
+  assert.deepEqual(read('all').map(s => s.id), [nextMonth, nextWeek, instant, monday, overnight, sunday, february].map(s => s.id));
+  assert.deepEqual(read('today'), [monday, overnight]);
+  assert.equal(read('today')[1].durationSeconds, 1200);
+  assert.deepEqual(read('week').map(s => s.note), ['Instant', 'Start', 'Midnight']);
+  assert.deepEqual(read('month').map(s => s.note), ['Later', 'Instant', 'Start', 'Midnight', 'Sunday']);
+  assert.deepEqual(read('week', '  NIGHT  '), [overnight]);
+  assert.equal(read('week', 'POINT').length, 3);
+  assert.equal(read('week', 'research').length, 3);
+  assert.equal(focusRecords(deck, 'today', '', new Date('2026-03-04T22:00'))[0].durationSeconds, 0);
+  assert.deepEqual(read('all', 'No match'), []);
+  assert.equal(deck.focusSessions[0].id, february.id);
+  deck.focusSessions[0].direction = '未分类';
+  deck.focusSessions[1].direction = '';
+  assert.deepEqual(read('all', 'uncategorized').map(s => s.id), [sunday.id, february.id]);
+  assert.equal(read('all', '未分类')[0].direction, '未分类');
+});
+
+test('local record input rejects skipped hours, handles fall-back and uses real elapsed seconds', t => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = 'America/New_York';
+  const deck = newDeck();
+  const taskID = saveTask(deck, {title: 'Clock shift'}).id;
+  const add = (startedAt, endedAt) => addFocusRecord(deck, {taskID, startedAt, endedAt}, new Date('2026-12-01')).after;
+  assert.throws(() => add('2026-03-08T02:10:00', '2026-03-08T04:00:00'), /local time zone/);
+  assert.equal(add('2026-03-08T01:30:01', '2026-03-08T03:30:03').durationSeconds, 3602);
+  assert.equal(add('2026-11-01T01:00:00', '2026-11-01T02:00:00').durationSeconds, 7200);
+  assert.equal(focusRecords(deck, 'today', '', new Date('2026-11-01T23:30'))[0].durationSeconds, 7200);
 });
 
 test('cross-midnight time is split between local days before and after saving', () => {

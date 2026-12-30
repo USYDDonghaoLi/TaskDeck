@@ -184,6 +184,8 @@ details[open] summary .i{transform:none}
 .actions .primary{flex:1;min-height:44px}
 .actions .i{width:16px}
 #activity{margin-top:22px}
+#activity .sectionTitle{gap:6px}
+#activity .small{margin-left:auto}
 .stats{gap:9px;margin:10px 0 20px;align-items:baseline}
 .stats strong{font-size:26px;font-weight:600;letter-spacing:-.8px}
 .chart{display:flex;gap:5%;justify-content:space-around;background:repeating-linear-gradient(0deg,transparent 0 31px,#29333d 31px 32px);background-position:0 -24px}
@@ -219,6 +221,32 @@ input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
 #modal footer{justify-content:flex-end;padding-top:4px}
 #modal .danger,#modal #formError{color:var(--danger);margin-right:auto}
 #modal #formError:empty,[data-steps]:empty{display:none}
+#modal:has(#recordList){width:min(620px,94vw)}
+.recordFilters{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2fr);gap:10px}
+#modal .recordFilters label,#modal .recordTask,#modal #recordTimes label{grid-template-columns:minmax(0,1fr)}
+.recordActions{justify-content:space-between}
+#modal .recordStatus,.recordSummary b{color:var(--accent)}
+#recordList{list-style:none;padding:0;display:grid;gap:10px}
+#recordList:empty{display:none}
+#recordList li{border:1px solid #303b47;background:#111923;border-radius:11px;padding:14px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px 16px}
+#recordList .shortcuts{grid-column:2;grid-row:1;align-self:center}
+#recordList li>p{grid-column:1/-1}
+.recordSummary{display:grid;gap:3px;overflow-wrap:anywhere}
+.recordSummary>div{display:flex;align-items:baseline;gap:6px 14px;justify-content:space-between;flex-wrap:wrap}
+.recordSummary strong{font-size:15px;font-weight:600}
+.recordSummary b,.recordSummary time{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:13px}
+.recordSummary b{font-weight:550}
+#modal .recordNote{white-space:pre-wrap;color:#cedbe7}
+#modal .confirmDelete{background:var(--danger);color:#381315}
+#recordTimes{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+@media(max-width:610px){
+  #recordList li{grid-template-columns:minmax(0,1fr)}
+  #recordList .shortcuts{grid-column:auto;grid-row:auto}
+  #recordList .small{min-height:37px}
+}
+@media(max-width:460px){
+  .recordFilters{grid-template-columns:minmax(0,1fr)}
+}
 #reportBody,#modal p{overflow-wrap:anywhere}
 #reportBody h3{margin:16px 0 8px;color:var(--accent)}
 #reportBody .estimateReview{margin-top:16px;padding:12px 14px;border:1px solid #325354;background:var(--tint);border-radius:10px;break-inside:avoid}
