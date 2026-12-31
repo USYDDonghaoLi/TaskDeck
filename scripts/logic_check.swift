@@ -65,6 +65,7 @@ struct LogicCheck {
         checkLanguagePreference()
         checkDeliveryForecast()
         try checkProjectOrder()
+        checkDeliveryHours()
         try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
@@ -3915,6 +3916,38 @@ extension LogicCheck {
         let restored = store.restore(store.tasks[2])!
         precondition(restored.project?.name == "Release" && restored.project?.requires == [second.id])
         precondition(restored.project?.deadlineAt == exact && restored.isBlocked(in: store.tasks))
+    }
+
+    private static func checkDeliveryHours() {
+        let zone = DayStamp.gregorian(.gmt)
+        let day = zone.startOfDay(for: DayStamp.date("2027-03-05", calendar: zone)!)
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        let id = UUID()
+        var work = TaskItem(direction: "", title: "Work", estimatedMinutes: 120, createdAt: day)
+        var rules = ScheduleOptions(split: true, minimum: 30)
+        work.project = DeliveryProject(id: id, name: "Release", deadlineAt: at(1440 + 660), requires: [])
+        func plan(_ now: Int, _ busy: [DateInterval] = []) -> DeliveryOption {
+            DeliveryPlanner.forecast(tasks: [work], sessions: [], active: nil, id: id, now: at(now),
+                                     startMinute: 540, endMinute: 1020, busy: busy, calendar: zone, rules: rules)[0]
+        }
+        rules.weekdaysOnly = true
+        rules.workHours.days[0] = "10:00-11:00,14:00-17:00"
+        let friday = plan(960)
+        precondition(friday.finish == at(3 * 1440 + 660) && friday.shortage == 60)
+        rules.workHours.days[5] = "09:00-10:00"
+        precondition(plan(960).finish == at(1440 + 600))
+        work.estimatedMinutes = 60
+        rules.lunch = true
+        rules.workHours.buffer = 15
+        precondition(plan(690, [DateInterval(start: at(690), end: at(780))]).finish == at(855))
+        precondition(plan(690).parts[work.id]?.map(\.startAt) == [at(690),at(780)])
+        rules.workHours.buffer = 0
+        let busy = [DateInterval(start: at(541), end: at(571))]
+        precondition(plan(480, busy).parts[work.id] == [ScheduledPart(startAt: at(571), minutes: 60)])
+        let tail = [DateInterval(start: at(590), end: at(630))]
+        precondition(plan(480, tail).parts[work.id]?.map(\.minutes) == [30,30])
+        rules.split = false
+        precondition(plan(480, tail).parts[work.id] == [ScheduledPart(startAt: at(630), minutes: 60)])
     }
 
     private static func checkDeliveryForecast() {

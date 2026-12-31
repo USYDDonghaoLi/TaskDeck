@@ -4184,7 +4184,50 @@ function projectTasks(id) {
     && (!t.project || t.project.id === id));
 }
 
-function openProjects(id = null, hours = [540,1020], status = '') {
+function projectHours() {
+  const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+  const range = read('taskdeck.hours.v1');
+  const saved = read('taskdeck.smart.v2');
+  const valid = n => Number.isInteger(n) && n >= 0 && n <= 1440 && n%15 === 0;
+  const [start,end] = Array.isArray(range) && range.length === 2 && range.every(valid) && range[0] < range[1]
+    ? range : [540,1080];
+  let workHours = read('taskdeck.workHours.v1');
+  try { parseWorkHours(workHours); } catch { workHours = defaultWorkHours(); }
+  const lunch = saved?.lunch === true && valid(saved.lunchStart) && valid(saved.lunchEnd) && saved.lunchStart < saved.lunchEnd;
+  return [start,end,{workHours,weekdaysOnly:saved?.weekdaysOnly === true,lunch,
+    lunchStart:lunch ? saved.lunchStart : 720,lunchEnd:lunch ? saved.lunchEnd : 780,split:true,minimum:15}];
+}
+
+const projectClockMinute = n => pad(Math.floor(n/60))+':'+pad(n%60);
+
+function projectHoursSummary(rules) {
+  const details = rules.override
+    ? [tr('This preview uses daily hours, including weekends and lunch','仅本次使用每日时段，含周末，无午休')]
+    : [tr('Local defaults with weekday overrides','本机默认时段，按星期设置优先')];
+  if (rules.weekdaysOnly) details.push(tr('Weekends off by default','默认周末休息'));
+  if (rules.lunch) details.push(tr('Lunch ','午休 ') + projectClockMinute(rules.lunchStart)+'–'+projectClockMinute(rules.lunchEnd));
+  details.push(minutes(rules.workHours.buffer)+tr(' after events','会后缓冲'));
+  return details.join(' · ');
+}
+
+function readProjectHours(form,hours) {
+  const fields = form.elements;
+  if (!fields.projectFrom) return hours;
+  const base = projectHours();
+  const override = !fields.useWorkHours.checked;
+  const start = override ? Number(fields.projectFrom.value) : base[0];
+  const end = override ? Number(fields.projectTo.value) : base[1];
+  if (start >= end) throw new Error(tr('Choose an end later on the same day.','结束时间须晚于当天的开始时间。'));
+  const minimum = Number(fields.projectMinimum.value);
+  const rules = base[2];
+  if (override) {
+    rules.weekdaysOnly = rules.lunch = false;
+    rules.workHours.days = defaultWorkHours().days;
+  }
+  return [start,end,{...rules,override,split:minimum > 0,minimum:minimum || 15}];
+}
+
+function openProjects(id = null, hours = projectHours(), status = '') {
   if (pendingRefresh) return projectError(draftWarning);
   const groups = new Map();
   for (const task of state.deck.tasks) {
@@ -4225,8 +4268,11 @@ function openProjects(id = null, hours = [540,1020], status = '') {
       <small>${esc(stateText)}${task.scheduleLocked ? tr(' · Locked',' · 已固定') : ''}</small></div>
       <time>${task.dueAt ? projectClock(task.dueAt) : minutes(task.estimatedMinutes)}</time></li>`};
   }).sort((a,b)=>a.order-b.order);
-  const hoursField = (label,key,value) => `<label>${label}<input type="time" name="${key}" required
-    value="${pad(Math.floor(value/60))}:${pad(value%60)}"></label>`;
+  const hoursField = (label,key,value) => `<label>${label}<select name="${key}">
+    ${Array.from({length:96},(_,i)=>(i+(key==='projectTo' ? 1:0))*15)
+      .map(n=>option(n,projectClockMinute(n),value)).join('')}</select></label>`;
+  const rule = hours[2];
+  const minimum = rule.split ? rule.minimum : 0;
   const form = dialog(heading,`<section class="projectPanel">
       <div class="projectActions"><select id="projectPick" aria-label="${tr('Select project','选择项目')}">
         ${list.map(p=>option(p.id,p.name,group.id)).join('')}</select>${create}
@@ -4237,27 +4283,45 @@ function openProjects(id = null, hours = [540,1020], status = '') {
         <span>${done} / ${group.tasks.length} ${tr('done','完成')}</span></div>
       <progress max="${group.tasks.length}" value="${done}" aria-label="${tr('Progress','进度')}"></progress>
       <ul class="projectRows">${rows.map(r=>r.html).join('')}</ul>
-      ${remaining.length ? `<div class="projectHours">
-        ${hoursField(tr('Daily start','每天开始'),'projectFrom',hours[0])}
-        ${hoursField(tr('Daily end','每天结束'),'projectTo',hours[1])}
+      ${remaining.length ? `<div class="projectBasics">
+        <label class="inline"><input type="checkbox" name="useWorkHours" ${rule.override?'':'checked'}>
+          ${tr('Use work hours','沿用智能排期')}</label>
+        <label>${tr('Split','分段')}<select name="projectMinimum">
+          ${option(0,tr('Keep each task together','每项连续完成'),minimum)}
+          ${[15,30,45,60,90,120].map(n=>option(n,tr('At least ','每段至少 ')+minutes(n),minimum)).join('')}
+        </select></label>
+      </div><div class="projectHours">
+        ${hoursField(tr('Start','开始'),'projectFrom',hours[0])}
+        ${hoursField(tr('End','结束'),'projectTo',hours[1])}
         <button type="submit" class="primary">${tr('Preview plans','试排项目')} ${icon('arrow')}</button>
-      </div><p>${tr('Next 14 days, every day. Uses these hours only. Tasks may split across gaps. ',
-        '试排未来 14 天，每天只使用此处的时段，任务可分段安排。') }${reviewScope()}</p>` : `<p>${tr('All steps complete.','所有步骤已完成。')}</p>`}
+      </div><p>${tr('Next 14 days','未来 14 天')} · <span id="projectRule"></span> · ${reviewScope()}</p>` : `<p>${tr('All steps complete.','所有步骤已完成。')}</p>`}
       ${deliveryUndo?.id === group.id ? `<button type="button" class="small" id="undoDelivery">${tr('Undo last project plan','撤销上次项目排期')}</button>` : ''}
     </section>`,null,data => {
       if (!remaining.length) return;
       if (pendingRefresh) return projectError(draftWarning);
-      const read = key => {
-        const [h,m] = data.get(key).split(':').map(Number);
-        return h*60 + m;
-      };
-      const start = read('projectFrom'), end = read('projectTo');
-      if (start >= end) return projectError(tr('Choose an end later on the same day.','结束时间须晚于当天的开始时间。'));
       try {
-        const preview = previewDelivery(state.deck,group.id,start,end,calendarIntervals,currentFocusEnd());
-        showDelivery(group,[start,end],preview);
+        const selected = readProjectHours(form,hours);
+        const [start,end,rules] = selected;
+        const preview = previewDelivery(state.deck,group.id,start,end,calendarIntervals,currentFocusEnd(),new Date(),rules);
+        preview.hoursSnapshot = JSON.stringify(projectHours());
+        showDelivery(group,selected,preview);
       } catch (err) { projectError(err.message); }
     });
+  if (remaining.length) {
+    const {useWorkHours,projectFrom,projectTo} = form.elements;
+    const reflect = () => {
+      projectFrom.disabled = projectTo.disabled = useWorkHours.checked;
+      if (useWorkHours.checked) {
+        const [start,end] = projectHours();
+        projectFrom.value=start;
+        projectTo.value=end;
+      }
+      try { $('#projectRule').textContent = projectHoursSummary(readProjectHours(form,hours)[2]); }
+      catch (err) { $('#projectRule').textContent = err.message; }
+    };
+    useWorkHours.onchange = projectFrom.onchange = projectTo.onchange = reflect;
+    reflect();
+  }
   $('#projectPick').onchange = e => openProjects(e.target.value,hours);
   $('#newProject').onclick = () => editProject(null,hours);
   $('#editProject').onclick = () => editProject(group,hours);
@@ -4429,6 +4493,8 @@ function showDelivery(group,hours,preview,selectedIndex=null) {
   const form = dialog(reviewing ? tr('Confirm project plan','确认项目排期') : tr('Compare plans','比较方案'),
     `<section class="projectPanel">
       <div class="projectMeta"><strong>${esc(group.name)}</strong><span>${tr('Due ','交付 ')}${projectClock(group.deadlineAt)}</span></div>
+      <p>${esc(projectHoursSummary(preview.rules))} · ${preview.rules.split
+        ? tr('Minimum block ','每段至少 ')+minutes(preview.rules.minimum) : tr('Keep each task together','每项连续完成')}</p>
       <div class="projectChoices">${cards}</div>
       <p>${reviewing ? tr('Apply every listed time to TaskDeck? Reminders tied to a start will follow it. The external calendar stays unchanged.',
         '将以上全部时段写入 TaskDeck？随计划提醒的时间将同步移动，外部日历保持不变。')
@@ -4438,6 +4504,9 @@ function showDelivery(group,hours,preview,selectedIndex=null) {
     </section>`,reviewing ? tr('Apply plan ','应用方案 ') + (selectedIndex ? 'B':'A') : null,async()=>{
       if (!reviewing) return;
       if (pendingRefresh) return projectError(draftWarning);
+      if (preview.hoursSnapshot !== JSON.stringify(projectHours())) {
+        return projectError(tr('Work hours changed. Preview again.','工作时间已变更，请重新试排。'));
+      }
       let undo;
       if (await change(deck=>{ undo = applyDelivery(deck,preview,selectedIndex,calendarIntervals,currentFocusEnd()); })) {
         scheduleUndo = null;

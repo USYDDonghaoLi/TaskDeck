@@ -3223,9 +3223,39 @@ export function compareWeekPlan(workspace, week) {
   return result;
 }
 
-// One person's local, minute-resolution schedule. A caller with a running
-// timer adds the exact hold to busy, alongside authorized calendar intervals.
-export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = []) {
+// Working windows follow local calendar days. Closed days and lunch never
+// contribute to capacity. A preview-only override can replace the weekly rules.
+export function deliveryWindows(now,startMinute,endMinute,rules=null) {
+  const {workHours,weekdaysOnly,lunch,lunchStart,lunchEnd} = {...scheduleDefaults,...rules};
+  const hours = parseWorkHours(workHours);
+  if (!Number.isInteger(startMinute) || !Number.isInteger(endMinute) || startMinute < 0 ||
+      endMinute > 1440 || startMinute >= endMinute) return [];
+  if (lunch && !(Number.isInteger(lunchStart) && Number.isInteger(lunchEnd) &&
+      lunchStart % 15 === 0 && lunchEnd % 15 === 0 && lunchStart >= 0 && lunchStart < lunchEnd && lunchEnd <= 1440)) return [];
+  const windows = [], instant = +date(now);
+  let cursor = date(now);
+  for (let i=0; i<14; i++,cursor=plusDays(cursor,1)) {
+    const day = dayKey(cursor), bounds = plannerBounds(day);
+    if (!bounds) continue;
+    const ranges = customDay(hours,bounds.start);
+    if (!ranges && weekdaysOnly && [6,0].includes(new Date(bounds.start).getDay())) continue;
+    const point = n => n === 0 ? bounds.start : n === 1440 ? bounds.end : Date.parse(plannerSlot(day,n));
+    const pause = lunch ? [point(lunchStart),point(lunchEnd)] : null;
+    if (pause && !(pause[1] > pause[0])) continue;
+    const add = (from,to) => { if (to > from) windows.push({from,to}); };
+    for (const range of ranges ?? [{from:startMinute,to:endMinute}]) {
+      const from = Math.max(instant,point(range.from)), to = point(range.to);
+      if (pause) {
+        add(from,Math.min(to,pause[0]));
+        add(Math.max(from,pause[1]),to);
+      } else add(from,to);
+    }
+  }
+  return windows;
+}
+
+// The timer hold is separate from calendar events so it never gains a buffer.
+export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [], rules = null, focusUntil, baseOnly = false) {
   const failure = reason => ({parts:{}, finish:null, latestStart:null, shortage:0, moved:null, reason});
   const members = deck.tasks.filter(task => !task.deletedAt && task.project?.id === id);
   const pending = members.filter(task => !task.completedAt);
@@ -3241,14 +3271,11 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
       endMinute > 1440 || endMinute <= startMinute || pending.length > 128 ||
       !Number.isFinite(horizon) || !Number.isFinite(deadline) || deadline > horizon) return [failure('bounds')];
   if (pending.some(task => task.id === deck.activeFocus?.taskID)) return [failure('active')];
-  const stamp = t => iso(new Date(t)), windows = [];
-  for (let offset = 0; offset < 14; offset++) {
-    const day = dayKey(days[offset]), bounds = plannerBounds(day);
-    if (!bounds) continue;
-    const from = Math.max(instant, startMinute === 0 ? bounds.start : Date.parse(plannerSlot(day,startMinute)));
-    const to = endMinute === 1440 ? bounds.end : Date.parse(plannerSlot(day,endMinute));
-    if (to > from) windows.push({from,to});
-  }
+  const stamp = t => iso(new Date(t));
+  const minimum = rules == null ? 1 : rules.split === false ? Infinity : rules.minimum ?? 15;
+  if (minimum !== Infinity && minimum !== 1 && (!Number.isInteger(minimum) || minimum < 15 ||
+      minimum > 1440 || minimum % 15 !== 0)) return [failure('bounds')];
+  const windows = deliveryWindows(now,startMinute,endMinute,rules);
   const byID = (a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   const seconds = lifetimeFocusByTask(deck.focusSessions);
   const ready = new Set(members.filter(t => t.completedAt).map(t => t.id));
@@ -3289,7 +3316,8 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
   }
   flexible.reverse().sort((a,b) => a.limit-b.limit);
   const outside = deck.tasks.filter(t => !t.completedAt && !t.deletedAt && t.project?.id !== id);
-  const holds = busy.map(span => ({from:Date.parse(span.startAt), to:Date.parse(span.endAt)})).filter(h => h.from < h.to);
+  const holds = paddedBusy({busy},parseWorkHours(rules?.workHours));
+  if (deck.activeFocus?.runningSince && focusUntil > instant) holds.push({from:instant,to:+focusUntil});
   for (const h of repeatReservations(outside,{start:instant,end:horizon},new Date(instant))) {
     if (!h.tentative) holds.push({from:h.from,to:h.to});
   }
@@ -3316,15 +3344,32 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
     }
     return output;
   }
-  function allocate(left, after, before, free, split) {
-    const parts = [];
+  function allocate(total, after, before, free, split) {
+    const floor = split ? Math.min(total,minimum) : total;
+    const count = Math.floor(total/floor), selected = [];
+    let capacity = 0;
+    // Keep up to count largest slots, preferring earlier ties. Distribute the
+    // work as soon as their total fits without leaving a sub-minimum tail.
     for (const gap of free) {
       const start = Math.ceil(Math.max(after,gap.from)/minuteMS)*minuteMS;
-      const minutes = Math.min(left,Math.floor((Math.min(before,gap.to)-start)/minuteMS));
-      if (minutes <= 0 || (!split && minutes !== left)) continue;
-      parts.push({startAt:stamp(start),minutes});
-      left -= minutes;
-      if (!left) return parts;
+      const minutes = Math.min(total,Math.floor((Math.min(before,gap.to)-start)/minuteMS));
+      if (minutes < floor) continue;
+      if (selected.length === count) {
+        let shortest = count-1;
+        for (let i=count-2; i>=0; i--) if (selected[i].minutes < selected[shortest].minutes) shortest=i;
+        if (minutes <= selected[shortest].minutes) continue;
+        capacity -= selected.splice(shortest,1)[0].minutes;
+      }
+      selected.push({startAt:stamp(start),minutes});
+      capacity += minutes;
+      if (capacity >= total) {
+        let remaining = total;
+        for (const [index,part] of selected.entries()) {
+          part.minutes = Math.min(part.minutes,remaining - (selected.length-index-1)*floor);
+          remaining -= part.minutes;
+        }
+        return selected;
+      }
     }
     return [];
   }
@@ -3383,7 +3428,8 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
     return {parts:trial.parts,finish:stamp(trial.finish),latestStart,shortage,moved:moving?.id ?? null,reason:null};
   }
 
-  const base = evaluate(null,true);
+  const base = evaluate(null,!baseOnly);
+  if (baseOnly) return [base];
   if (base.finish && Date.parse(base.finish) <= deadline) return [base];
   const candidates = outside.filter(t => t.dueAt && Date.parse(t.dueAt) >= instant &&
     Date.parse(t.dueAt) < deadline && !t.project && t.id !== deck.activeFocus?.taskID &&
@@ -3469,18 +3515,14 @@ function deliverySnapshot(deck,busy,focusUntil) {
   return JSON.stringify([deck.tasks,deck.activeFocus,busy,focusUntil,Intl.DateTimeFormat().resolvedOptions().timeZone]);
 }
 
-export function previewDelivery(deck,id,startMinute,endMinute,busy=[],focusUntil,now=new Date()) {
-  const occupied = busy.slice();
-  if (deck.activeFocus?.runningSince && focusUntil > +now) {
-    occupied.push({startAt:iso(now),endAt:iso(new Date(focusUntil))});
-  }
-  return {id,startMinute,endMinute,snapshot:deliverySnapshot(deck,busy,focusUntil),
-    history:JSON.stringify(deck.focusSessions),options:deliveryForecast(deck,id,now,startMinute,endMinute,occupied)};
+export function previewDelivery(deck,id,startMinute,endMinute,busy=[],focusUntil,now=new Date(),rules=null) {
+  return {id,startMinute,endMinute,rules:structuredClone(rules),snapshot:deliverySnapshot(deck,busy,focusUntil),
+    history:JSON.stringify(deck.focusSessions),options:deliveryForecast(deck,id,now,startMinute,endMinute,busy,rules,focusUntil)};
 }
 
 export function applyDelivery(deck,preview,index,busy=[],focusUntil,now=new Date()) {
   const {id,startMinute,endMinute} = preview;
-  const fresh = previewDelivery(deck,id,startMinute,endMinute,busy,focusUntil,now);
+  const fresh = previewDelivery(deck,id,startMinute,endMinute,busy,focusUntil,now,preview.rules);
   const option = fresh.options[index];
   check(fresh.snapshot === preview.snapshot && fresh.history === preview.history && option &&
     option.finish && !option.reason && JSON.stringify(option) === JSON.stringify(preview.options[index]),

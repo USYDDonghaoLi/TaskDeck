@@ -2244,8 +2244,17 @@ struct DeliveryProjectsView: View {
     @State private var loaded = false
     @State private var decision: Decision?
     @State private var query = ""
-    @State private var start = 540
-    @State private var end = 1020
+    @AppStorage(WorkHours.key) private var weekData = Data()
+    @AppStorage(SmartSchedule.startKey) private var workStart = SmartSchedule.defaultStart
+    @AppStorage(SmartSchedule.endKey) private var workEnd = SmartSchedule.defaultEnd
+    @AppStorage("TaskDeck.weekdaysOnly") private var weekdays = false
+    @AppStorage("TaskDeck.lunch") private var lunch = false
+    @AppStorage("TaskDeck.lunchStart") private var lunchStart = 720
+    @AppStorage("TaskDeck.lunchEnd") private var lunchEnd = 780
+    @State private var start = SmartSchedule.defaultStart
+    @State private var end = SmartSchedule.defaultEnd
+    @State private var useWorkHours = true
+    @State private var blockMinimum = 15
     @State private var preview: DeliveryPreview?
     @State private var rollback: DeliveryUndo?
     @State private var message = ""
@@ -2299,9 +2308,18 @@ struct DeliveryProjectsView: View {
             guard !loaded else { return }
             store.refreshFromDisk()
             snapshot = store.tasks
+            start = workStart
+            end = workEnd
             load(projects.first?.id)
         }
         .onChange(of: draft) { _ in preview = nil }
+        .onChange(of: deliveryRules) { _ in preview = nil }
+        .onChange(of: useWorkHours) { enabled in
+            if enabled { start = workStart; end = workEnd }
+            preview = nil
+        }
+        .onChange(of: workStart) { if useWorkHours { start = $0 } }
+        .onChange(of: workEnd) { if useWorkHours { end = $0 } }
         .onChange(of: start) { _ in preview = nil }
         .onChange(of: end) { _ in preview = nil }
         .onChange(of: availability.revision) { _ in preview = nil }
@@ -2441,6 +2459,31 @@ struct DeliveryProjectsView: View {
         }.deckPanel(padding: 10)
     }
 
+    private var deliveryRules: ScheduleOptions {
+        var hours = WorkHours.load(weekData)
+        if !useWorkHours { hours.days = WorkHours().days }
+        return ScheduleOptions(weekdaysOnly: useWorkHours && weekdays, lunch: useWorkHours && lunch,
+                               lunchStart: lunchStart, lunchEnd: lunchEnd, split: blockMinimum > 0,
+                               minimum: max(15, blockMinimum), workHours: hours)
+    }
+
+    private var deliverySummary: String {
+        let rules = deliveryRules
+        var labels = [String]()
+        if useWorkHours {
+            labels.append(language.text("本机默认时段，按星期设置优先", "This Mac’s hours, with weekday overrides"))
+            if weekdays { labels.append(language.text("默认周末休息", "Weekends off by default")) }
+            if lunch {
+                labels.append(language.text("午休 ", "Lunch ") + String(format: "%02d:%02d–%02d:%02d",
+                    lunchStart / 60, lunchStart % 60, lunchEnd / 60, lunchEnd % 60))
+            }
+        } else {
+            labels.append(language.text("仅本次使用每日时段，含周末，无午休", "This preview uses daily hours, including weekends and lunch"))
+        }
+        labels.append(language.format("会后缓冲 %d 分钟", "%d min after events", rules.workHours.buffer))
+        return labels.joined(separator: " · ")
+    }
+
     private var forecast: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -2451,14 +2494,21 @@ struct DeliveryProjectsView: View {
                 }.popover(isPresented: $showCalendar) { CalendarSettings(bounds: horizon) }
             }
             HStack {
-                Text(language.text("每日试排", "Daily hours"))
+                Toggle(language.text("沿用智能排期", "Use work hours"), isOn: $useWorkHours)
                 Spacer()
-                hour($start, first: 0, label: language.text("开始", "Start"))
+                hour($start, first: 0, label: language.text("开始", "Start")).disabled(useWorkHours)
                 Text("–")
-                hour($end, first: 15, label: language.text("结束", "End"))
+                hour($end, first: 15, label: language.text("结束", "End")).disabled(useWorkHours)
             }
-            Text(language.text("每天使用以上时段，含周末，不自动扣除午休。试排不会改动日程。",
-                               "These hours apply daily, including weekends, with no lunch break. Preview keeps your schedule unchanged."))
+            HStack {
+                Picker(language.text("分段", "Split"), selection: $blockMinimum) {
+                    Text(language.text("每项连续完成", "Keep each task together")).tag(0)
+                    ForEach([15, 30, 45, 60, 90, 120], id: \.self) { value in
+                        Text(language.format("每段至少 %d 分钟", "At least %d min per block", value)).tag(value)
+                    }
+                }
+            }
+            Text(deliverySummary)
                 .foregroundStyle(DeckTheme.muted).font(.caption).fixedSize(horizontal: false, vertical: true)
             Text(availability.selected.isEmpty ? language.text("未选择日历，仅检查 TaskDeck。", "No calendars selected. Checking TaskDeck only.")
                 : language.text("避开所选日历的忙时。", "Avoid selected calendar events."))
@@ -2608,7 +2658,10 @@ struct DeliveryProjectsView: View {
 
     private var horizon: DateInterval {
         let day = calendar.startOfDay(for: Date())
-        return DateInterval(start: day, end: calendar.date(byAdding: .day, value: 14, to: day) ?? day)
+        var limit = day
+        for _ in 0..<14 { limit = calendar.dateInterval(of: .day, for: limit)?.end ?? limit }
+        // Include carry-over buffers even when a meeting ended just before midnight.
+        return DateInterval(start: day.addingTimeInterval(-3600), end: limit)
     }
 
     private func request(_ action: Decision) {
@@ -2697,7 +2750,7 @@ struct DeliveryProjectsView: View {
         guard !stale, !dirty, existing, let spans = busy() else { return }
         do {
             preview = try store.previewDelivery(id: draft.id, startMinute: start, endMinute: end,
-                                                busy: spans, focusUntil: focus.runningGoalEnd)
+                                                busy: spans, focusUntil: focus.runningGoalEnd, rules: deliveryRules)
             failed = false
             message = preview?.options.isEmpty == true ? reason("capacity") : ""
         } catch {
@@ -2706,7 +2759,8 @@ struct DeliveryProjectsView: View {
     }
 
     private func apply(_ index: Int) {
-        guard let preview, preview.options.indices.contains(index), !dirty, !stale, let spans = busy() else { return }
+        guard let preview, preview.rules == deliveryRules, preview.options.indices.contains(index),
+              !dirty, !stale, let spans = busy() else { return }
         do {
             rollback = try store.applyDelivery(preview, index: index, busy: spans, focusUntil: focus.runningGoalEnd)
             load(draft.id)

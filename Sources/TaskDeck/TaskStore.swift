@@ -1492,6 +1492,7 @@ extension TaskStore {
 
 struct DeliveryPreview {
     let options: [DeliveryOption]
+    let rules: ScheduleOptions?
     fileprivate let state: TaskDatabase.ScheduleState
     fileprivate let id: UUID
     fileprivate let startMinute: Int
@@ -1544,27 +1545,23 @@ extension TaskStore {
     }
 
     func previewDelivery(id: UUID, startMinute: Int, endMinute: Int, busy: [DateInterval], focusUntil: Date?,
-                         now: Date = Date()) throws -> DeliveryPreview {
+                         now: Date = Date(), rules: ScheduleOptions? = nil) throws -> DeliveryPreview {
         guard let database, !loadFailed else { throw SmartScheduleError.unavailable }
         let state = try database.loadScheduleState()
         guard state.tasks.count == tasks.count, zip(state.tasks, tasks).allSatisfy(Self.matchesBlock) else {
             throw SmartScheduleError.stale
         }
-        var occupied = busy
-        if state.active?.runningSince != nil, let end = focusUntil, end > now {
-            occupied.append(DateInterval(start: now, end: end))
-        }
         let options = DeliveryPlanner.forecast(tasks: state.tasks, sessions: state.sessions, active: state.active, id: id,
-                                               now: now, startMinute: startMinute, endMinute: endMinute, busy: occupied,
-                                               calendar: calendar)
-        return DeliveryPreview(options: options, state: state, id: id, startMinute: startMinute, endMinute: endMinute,
+                                               now: now, startMinute: startMinute, endMinute: endMinute, busy: busy,
+                                               calendar: calendar, rules: rules, focusUntil: focusUntil)
+        return DeliveryPreview(options: options, rules: rules, state: state, id: id, startMinute: startMinute, endMinute: endMinute,
                                busy: busy, focusUntil: focusUntil, zone: calendar.timeZone.identifier)
     }
 
     func applyDelivery(_ preview: DeliveryPreview, index: Int, busy: [DateInterval], focusUntil: Date?,
                        now: Date = Date()) throws -> DeliveryUndo {
         let fresh = try previewDelivery(id: preview.id, startMinute: preview.startMinute, endMinute: preview.endMinute,
-                                        busy: busy, focusUntil: focusUntil, now: now)
+                                        busy: busy, focusUntil: focusUntil, now: now, rules: preview.rules)
         guard fresh.state == preview.state, fresh.busy == preview.busy, fresh.focusUntil == preview.focusUntil,
               fresh.zone == preview.zone, fresh.options.indices.contains(index), preview.options.indices.contains(index),
               fresh.options[index] == preview.options[index] else { throw SmartScheduleError.stale }

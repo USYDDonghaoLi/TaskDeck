@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 4.1.0 updates · Respect working windows in project forecasts
+
+Project forecasts use the smart schedule’s weekday windows, exceptions, lunch and post-event buffer. Override the daily window for one forecast and choose continuous work or a minimum block length.
+
 ## 4.0.2 updates · Protect precise delivery times
 
 Smart schedule compares task deadlines and project delivery times. Review the project, delivery time and projected delay before accepting late moves. Manual moves warn about late finishes too.
@@ -389,6 +393,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 4.0.2 (Build 70).
+The current version is TaskDeck 4.1.0 (Build 71).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

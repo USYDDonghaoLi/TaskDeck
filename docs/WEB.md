@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 4.0.2 (Build 70) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.1.0 (Build 71) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.1.0 · Respect working windows in project forecasts
+
+Project forecasts use the smart schedule’s weekday windows, exceptions, lunch and post-event buffer. Override the daily window for one forecast and choose continuous work or a minimum block length.
 
 ### 4.0.2 · Protect precise delivery times
 

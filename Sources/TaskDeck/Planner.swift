@@ -1451,8 +1451,7 @@ struct DeliveryOption: Equatable {
     }
 }
 
-// One person's work, in whole minutes. Every preview is pure and uses a single
-// snapshot. The caller includes any running timer hold with the calendar spans.
+// Calendar buffers apply to calendar events only, not the separate running timer hold.
 enum DeliveryPlanner {
     private struct Step {
         let id: UUID
@@ -1499,20 +1498,67 @@ enum DeliveryPlanner {
         return result
     }
 
+    // Once the best K gaps in a prefix hold the task, it can finish there.
+    // K is the maximum number of blocks allowed by the minimum. Reserve room
+    // for the last block so a one-minute tail never slips through.
     private static func allocate(_ minutes: Int, after: Date, before: Date, free: [DateInterval],
-                                 split: Bool) -> [ScheduledPart] {
-        var left = minutes, parts = [ScheduledPart]()
+                                 minimum: Int) -> [ScheduledPart] {
+        let floor = min(minutes, minimum)
+        let count = minutes / floor
+        var selected = [ScheduledPart](), capacity = 0
         for gap in free {
             let start = nextMinute(max(gap.start, after))
-            let end = min(gap.end, before)
-            guard start < end else { continue }
-            let duration = min(left, Int(end.timeIntervalSince(start) / 60))
-            guard duration > 0, split || duration == left else { continue }
-            parts.append(ScheduledPart(startAt: start, minutes: duration))
-            left -= duration
-            if left == 0 { return parts }
+            let size = min(minutes, Int(min(gap.end, before).timeIntervalSince(start) / 60))
+            guard size >= floor else { continue }
+            if selected.count == count {
+                guard let index = selected.indices.reversed().min(by: { selected[$0].minutes < selected[$1].minutes }),
+                      size > selected[index].minutes else { continue }
+                capacity -= selected.remove(at: index).minutes
+            }
+            selected.append(ScheduledPart(startAt: start, minutes: size))
+            capacity += size
+            if capacity >= minutes {
+                var remaining = minutes
+                return selected.enumerated().map { index, part in
+                    let length = min(part.minutes, remaining - (selected.count - index - 1) * floor)
+                    remaining -= length
+                    return ScheduledPart(startAt: part.startAt, minutes: length)
+                }
+            }
         }
         return []
+    }
+
+    static func windows(now: Date, startMinute: Int, endMinute: Int, rules: ScheduleOptions? = nil,
+                        calendar: Calendar = .current) -> [DateInterval] {
+        guard startMinute >= 0, startMinute < endMinute, endMinute <= 1440,
+              rules?.valid != false else { return [] }
+        let local = DayStamp.gregorian(calendar.timeZone)
+        var cursor = local.startOfDay(for: now)
+        var result = [DateInterval]()
+        for _ in 0..<14 {
+            guard let bounds = local.dateInterval(of: .day, for: cursor), bounds.end > cursor else { return [] }
+            let day = bounds.start
+            cursor = bounds.end
+            let custom = rules?.workHours.windows(on: day, calendar: local)
+            if custom == nil && rules?.weekdaysOnly == true && !(2...6).contains(local.component(.weekday, from: day)) { continue }
+            func point(_ minute: Int) -> Date? {
+                if minute == 0 { return bounds.start }
+                if minute == 1440 { return bounds.end }
+                return Planner.slot(on: day, minute: minute, calendar: local)
+            }
+            var lunch = [DateInterval]()
+            if let rules, rules.lunch {
+                guard let from = point(rules.lunchStart), let to = point(rules.lunchEnd), to > from else { continue }
+                lunch.append(DateInterval(start: from, end: to))
+            }
+            for range in custom ?? [startMinute..<endMinute] {
+                guard let start = point(range.lowerBound), let end = point(range.upperBound),
+                      end > max(now, start) else { continue }
+                result += gaps([DateInterval(start: max(now, start), end: end)], excluding: lunch)
+            }
+        }
+        return result
     }
 
     private static func spans(_ parts: [ScheduledPart]) -> [DateInterval] {
@@ -1520,7 +1566,7 @@ enum DeliveryPlanner {
     }
 
     private static func place(_ steps: [Step], fixed: [UUID: [ScheduledPart]], free: [DateInterval],
-                              after: Date) -> Trial? {
+                              after: Date, minimum: Int) -> Trial? {
         var result = fixed, gapsLeft = free
         for step in steps {
             var start = max(step.earliest, after)
@@ -1528,7 +1574,7 @@ enum DeliveryPlanner {
                 guard let end = result[id]?.last?.end else { return nil }
                 start = max(start, end)
             }
-            let parts = allocate(step.minutes, after: start, before: step.limit, free: gapsLeft, split: true)
+            let parts = allocate(step.minutes, after: start, before: step.limit, free: gapsLeft, minimum: minimum)
             guard !parts.isEmpty else { return nil }
             result[step.id] = parts
             gapsLeft = gaps(gapsLeft, excluding: spans(parts))
@@ -1539,32 +1585,25 @@ enum DeliveryPlanner {
 
     static func forecast(tasks: [TaskItem], sessions: [FocusSession], active: ActiveFocus?, id: UUID,
                          now: Date, startMinute: Int, endMinute: Int, busy: [DateInterval],
-                         calendar: Calendar = .current) -> [DeliveryOption] {
+                         calendar: Calendar = .current, rules: ScheduleOptions? = nil,
+                         focusUntil: Date? = nil, baseOnly: Bool = false) -> [DeliveryOption] {
         let local = DayStamp.gregorian(calendar.timeZone)
         let members = tasks.filter { !$0.isDeleted && $0.project?.id == id }
         let pending = members.filter { !$0.isCompleted }
         guard let project = pending.first?.project, members.allSatisfy({ $0.project?.deadlineAt == project.deadlineAt }),
               pending.allSatisfy({ $0.recurrence == .none && $0.hasValidSchedule }) else { return [.failure("blocked")] }
         // Follow real calendar days across skipped dates and daylight saving changes.
-        var days = [DateInterval]()
         var horizon = local.startOfDay(for: now)
         for _ in 0..<14 {
             guard let day = local.dateInterval(of: .day, for: horizon), day.end > horizon else { return [.failure("bounds")] }
-            days.append(day)
             horizon = day.end
         }
         guard startMinute >= 0, startMinute < endMinute, endMinute <= 1440, pending.count <= 128,
-              project.deadlineAt <= horizon else { return [.failure("bounds")] }
+              project.deadlineAt <= horizon, rules?.valid != false else { return [.failure("bounds")] }
         if pending.contains(where: { $0.id == active?.taskID }) { return [.failure("active")] }
         let deadline = project.deadlineAt
-        var windows = [DateInterval]()
-        for bounds in days {
-            let day = bounds.start
-            guard let start = startMinute == 0 ? bounds.start : Planner.slot(on: day, minute: startMinute, calendar: local),
-                  let end = endMinute == 1440 ? bounds.end : Planner.slot(on: day, minute: endMinute, calendar: local),
-                  end > max(now, start) else { continue }
-            windows.append(DateInterval(start: max(now, start), end: end))
-        }
+        let windows = windows(now: now, startMinute: startMinute, endMinute: endMinute, rules: rules, calendar: local)
+        let minimum = rules.map { $0.split ? $0.minimum : Int.max } ?? 1
         var seconds = [UUID: Int]()
         for record in sessions { seconds[record.taskID, default: 0] += record.durationSeconds }
         var unsorted = pending.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -1614,7 +1653,10 @@ enum DeliveryPlanner {
         }
         flexible = flexible.reversed().sorted { $0.limit < $1.limit }
         let outside = tasks.filter { !$0.isCompleted && !$0.isDeleted && $0.project?.id != id }
-        var holds = busy.filter { $0.duration > 0 }.map { Hold(owner: nil, span: $0) }
+        var settings = rules ?? ScheduleOptions()
+        settings.busy = busy.filter { $0.duration > 0 }
+        settings.focusUntil = active?.runningSince == nil ? nil : focusUntil
+        var holds = settings.occupied(at: now).map { Hold(owner: nil, span: $0) }
         let bounds = DateInterval(start: now, end: horizon)
         for hold in Planner.repeats(outside, in: bounds, now: now, calendar: local) where !hold.task.recurrenceFromCompletion {
             holds.append(Hold(owner: nil, span: DateInterval(start: hold.start, end: hold.end)))
@@ -1634,14 +1676,14 @@ enum DeliveryPlanner {
                 guard free.contains(where: { $0.start <= lock.start && lock.end <= $0.end }) else { return .failure("locked") }
                 free = gaps(free, excluding: [lock])
             }
-            guard var trial = place(flexible, fixed: pinned, free: free, after: now) else { return .failure("capacity") }
+            guard var trial = place(flexible, fixed: pinned, free: free, after: now, minimum: minimum) else { return .failure("capacity") }
             if let item, let old = item.dueAt {
                 guard let day = local.dateInterval(of: .day, for: old),
                       item.deadlineDay.map({ $0 >= DayStamp.string(old, calendar: local) }) ?? true else {
                     return .failure("capacity")
                 }
                 let after = max(old.addingTimeInterval(1), item.availableAt ?? old)
-                let replacement = allocate(item.estimatedMinutes, after: after, before: day.end, free: trial.free, split: false)
+                let replacement = allocate(item.estimatedMinutes, after: after, before: day.end, free: trial.free, minimum: item.estimatedMinutes)
                 guard !replacement.isEmpty else { return .failure("capacity") }
                 trial.parts[item.id] = replacement
                 free = gaps(free, excluding: spans(replacement))
@@ -1662,7 +1704,7 @@ enum DeliveryPlanner {
                 while low < high {
                     let mid = low + (high - low + 1) / 2
                     let start = Date(timeIntervalSince1970: Double(mid) * 60)
-                    if let test = place(flexible, fixed: pinned, free: free, after: start), test.finish <= deadline {
+                    if let test = place(flexible, fixed: pinned, free: free, after: start, minimum: minimum), test.finish <= deadline {
                         low = mid
                     } else { high = mid - 1 }
                 }
@@ -1672,7 +1714,8 @@ enum DeliveryPlanner {
                                   moved: omitted, reason: nil)
         }
 
-        let base = evaluate(moving: nil, computeLatest: true)
+        let base = evaluate(moving: nil, computeLatest: !baseOnly)
+        if baseOnly { return [base] }
         if let end = base.finish, end <= deadline { return [base] }
         // Try a bounded set of same-day deferrals, never another project, a
         // repeat, a running task, a custom reminder, a split or a lock.
