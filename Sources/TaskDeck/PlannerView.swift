@@ -2205,7 +2205,8 @@ private struct PlannerTimeline: View {
 
 private struct ProjectLoadSheet: View {
     let projects: [DeliveryProject]
-    let review: (Set<UUID>) -> [ProjectLoad]
+    let review: (Set<UUID>, UUID?) -> [ProjectLoad]
+    @State private var priority: UUID?
     let reason: (String) -> String
     @EnvironmentObject private var language: LanguageStore
     @EnvironmentObject private var focus: FocusStore
@@ -2224,14 +2225,17 @@ private struct ProjectLoadSheet: View {
                 Spacer()
                 Button(language.text("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text(language.text("勾选本次一起试排的承诺。只重排所选项目的未来可移动时段，保留其他占用。两个方案分别计算，均不写入日程。",
-                               "Select commitments to compare. Only their movable future blocks are reconsidered. Other bookings stay reserved. Neither trial changes your calendar."))
+            Text(language.text("勾选本次一起试排的承诺。只重排所选项目的未来可移动时段，保留其他占用。试排不会改动日程。",
+                               "Select commitments to compare. Only their movable future blocks are reconsidered. Other bookings stay reserved. Previews keep your calendar unchanged."))
                 .font(.callout).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(projects, id: \.id) { p in
                         Toggle(isOn: Binding(get: { selected.contains(p.id) }, set: { checked in
-                            if checked { selected.insert(p.id) } else { selected.remove(p.id) }
+                            if checked { selected.insert(p.id) } else {
+                                selected.remove(p.id)
+                                if priority == p.id { priority = nil }
+                            }
                             options = nil
                         })) {
                             HStack {
@@ -2245,10 +2249,16 @@ private struct ProjectLoadSheet: View {
                 }.padding(.trailing, 8)
             }.frame(maxHeight: 134)
             HStack {
+                Picker(language.text("优先", "First"), selection: $priority) {
+                    Text(language.text("自动", "Automatic")).tag(nil as UUID?)
+                    ForEach(projects.filter { selected.contains($0.id) }, id: \.id) { p in
+                        Text(p.name).tag(Optional(p.id))
+                    }
+                }.frame(maxWidth: 230).onChange(of: priority) { _ in options = nil }
                 Text(language.text("至少选择两个项目", "Select at least two projects"))
                     .font(.caption).foregroundStyle(DeckTheme.muted)
                 Spacer()
-                Button(language.text("比较两种顺序", "Compare orders")) { comparedAt = Date(); options = review(selected) }
+                Button(language.text("比较顺序", "Compare orders")) { comparedAt = Date(); options = review(selected, priority) }
                     .buttonStyle(.borderedProminent).tint(DeckTheme.cyan).foregroundStyle(DeckTheme.void)
                     .disabled(selected.count < 2)
             }
@@ -2257,6 +2267,11 @@ private struct ProjectLoadSheet: View {
                 if let options {
                     Text(language.text("比较时间 ", "Compared at ") + PlannerText.stamp(comparedAt, calendar: calendar))
                         .font(.caption).foregroundStyle(DeckTheme.muted)
+                    if let count = options.first?.attempts {
+                        Text(language.text("已试 \(count) 种顺序 · 按交期对照所试备选中缺口最小的一种",
+                                           "Tried \(count) orders · deadline order and best alternative found"))
+                            .font(.caption)
+                    }
                     if options.isEmpty {
                         Text(language.text("任务或日历已变更，请返回并检查后重试。", "Check tasks and calendar access before trying again."))
                     } else {
@@ -2267,8 +2282,8 @@ private struct ProjectLoadSheet: View {
                         }
                     }
                 } else {
-                    Text(language.text("先按交付时间试排，再试着把另一项目放在最前。缺口为各项目到期时未排完的工时之和。",
-                                       "Compare deadline order with a different first project. The gap totals the work remaining at each deadline."))
+                    Text(language.text("先按交付时间试排，再尝试其他顺序。缺口为各项目到期时未排完的工时之和。",
+                                       "Compare deadline order with alternative orders. The gap totals the work remaining at each deadline."))
                         .foregroundStyle(DeckTheme.muted)
                 }
             }.frame(maxHeight: .infinity)
@@ -2287,7 +2302,7 @@ private struct ProjectLoadSheet: View {
     private func card(_ result: ProjectLoad, first: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(first ? language.text("A · 按交付时间", "A · Deadline order") :
-                    language.text("B · 调整先后", "B · Different first project")).fontWeight(.semibold)
+                    language.text("B · 调整先后", "B · Alternative order")).fontWeight(.semibold)
             if let failed = result.failed {
                 Text(failed.name).foregroundStyle(DeckTheme.warning)
                 Text(reason(result.reason ?? "capacity")).font(.callout)
@@ -2714,12 +2729,12 @@ struct DeliveryProjectsView: View {
                 Button(language.text("检查多项目负荷", "Check project capacity")) { checkingLoad = true }
                     .disabled(stale || dirty || start >= end)
                     .sheet(isPresented: $checkingLoad) {
-                        ProjectLoadSheet(projects: openCommitments, review: { ids in
+                        ProjectLoadSheet(projects: openCommitments, review: { ids, first in
                             guard !stale, let spans = busy() else { return [] }
                             return ProjectLoad.compare(tasks: snapshot, sessions: focus.sessions, active: focus.active,
                                                        ids: ids, now: Date(), startMinute: start, endMinute: end,
                                                        busy: spans, calendar: calendar, rules: deliveryRules,
-                                                       focusUntil: focus.runningGoalEnd)
+                                                       focusUntil: focus.runningGoalEnd, first: first)
                         }, reason: reason)
                     }
             }

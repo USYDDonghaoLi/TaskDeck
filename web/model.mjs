@@ -3221,7 +3221,7 @@ function deliveryRepairTargets(pending,instant,recorded) {
 }
 
 // Compare project orders against one pool of minutes, without editing the deck.
-export function compareProjectLoad(deck, ids, now, startMinute, endMinute, busy, rules, focusUntil) {
+export function compareProjectLoad(deck, ids, now, startMinute, endMinute, busy, rules, focusUntil, first = null) {
   const selected = new Set(ids), projects = new Map();
   for (const task of deck.tasks) {
     if (!task.completedAt && !task.deletedAt && selected.has(task.project?.id))
@@ -3264,7 +3264,39 @@ export function compareProjectLoad(deck, ids, now, startMinute, endMinute, busy,
   const base = trial(order);
   const delayed = base.rows.filter(r=>r.shortage>0).sort((a,b)=>b.shortage-a.shortage)[0]?.project;
   const lead = [base.failed,delayed,order.at(-1)].find(p=>p && p.id!==order[0].id);
-  return [base,trial([lead,...order.filter(p=>p.id!==lead.id)])];
+  if (first && !projects.has(first)) return [];
+  const budget = Math.max(2,Math.min(order.length<=5 ? 120 : 12,Math.floor(6000/(deck.tasks.length*order.length))));
+  const signature = seq=>seq.map(p=>p.id).join(',');
+  const tried = new Set([signature(order)]);
+  let other;
+  function consider(sequence) {
+    const key = signature(sequence);
+    if (tried.size >= budget || tried.has(key)) return;
+    tried.add(key);
+    const candidate = trial(sequence);
+    if (!other || (candidate.shortage ?? Infinity) < (other.shortage ?? Infinity)) other = candidate;
+  }
+  function promote(project) {
+    consider([project,...order.filter(p=>p.id!==project.id)]);
+  }
+  if (first) promote(projects.get(first));
+  else {
+    promote(lead);
+    for (const project of order.slice(1)) {
+      if (tried.size >= budget) break;
+      promote(project);
+    }
+  }
+  function visit(prefix,rest) {
+    if (!rest.length) return consider(prefix);
+    for (const p of rest) {
+      if (tried.size >= budget) break;
+      if (!prefix.length && first && p.id!==first) continue;
+      visit([...prefix,p],rest.filter(item=>item.id!==p.id));
+    }
+  }
+  if (order.length<=5) visit([],order);
+  return [base,other].filter(Boolean).map(result=>({...result,attempts:tried.size}));
 }
 
 export function previewWeekPlan(deck, now = new Date(), includeRoutines = true) {

@@ -1600,6 +1600,23 @@ struct LogicCheck {
             ProjectLoad.compare(tasks: items, sessions: [], active: nil, ids: ids, now: at(8), startMinute: 540,
                                 endMinute: 720, busy: busy, calendar: local, rules: rules, focusUntil: nil)
         }
+        let trio: [TaskItem] = ["A","B","C"].enumerated().map { i, name in
+            var t = TaskItem(direction: "", title: name, estimatedMinutes: i == 0 ? 30 : 60, createdAt: day)
+            t.availableAt = at(9, i == 0 ? 30 : 0)
+            t.project = DeliveryProject(id: UUID(), name: name, deadlineAt: at(10, 30 + i * 30), requires: [])
+            return t
+        }
+        func orders(_ first: UUID? = nil) -> [ProjectLoad] {
+            var single = ScheduleOptions()
+            single.split = false
+            return ProjectLoad.compare(tasks: trio, sessions: [], active: nil, ids: Set(trio.compactMap { $0.project?.id }),
+                now: at(8), startMinute: 540, endMinute: 780, busy: [], calendar: local, rules: single,
+                focusUntil: nil, first: first)
+        }
+        let all = orders()
+        precondition(all.first?.shortage == 30 && all.last?.shortage == 0 && all.last?.attempts == 6)
+        precondition(all.last?.rows.map { $0.project.name } == ["B","A","C"])
+        precondition(orders(trio[2].project?.id).last?.rows.first?.project.name == "C")
         let plans = check()
         precondition(plans.count == 2 && plans[0].rows.first?.id != plans[1].rows.first?.id)
         precondition(plans.allSatisfy { $0.shortage == 60 && $0.rows.map(\.finish) == [at(10,30),at(12)] })

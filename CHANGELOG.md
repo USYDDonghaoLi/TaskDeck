@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.6.1 (Build 77) - Search more project orders
+
+Compare deadline order with the best alternative tried or choose which project leads. Up to five projects can try up to 120 orders. The search budget falls for larger workspaces. The count describes the search, without guaranteeing an optimum.
+
 ## 4.6.0 (Build 76) - Review weekly commitments by project
 
 Weekly review and Markdown compare project commitments, current bookings, saved focus and unscheduled work. Forecasts use existing bookings without refreshing external calendars. Missing records remain distinct from measured zero.

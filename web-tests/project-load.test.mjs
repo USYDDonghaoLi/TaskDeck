@@ -78,3 +78,19 @@ test('a started project protects independent bookings but releases its successor
   assert.deepEqual(second.rows.map(r=>r.finish),[stamp(10,30),stamp(11,45)]);
   assert.deepEqual(deck,before);
 });
+
+test('a third order removes a false gap and a chosen lead constrains alternatives',()=>{
+  const deck = newDeck(), ids = [];
+  for (const [i,title] of ['A','B','C'].entries()) {
+    const task = saveTask(deck,{title,estimatedMinutes:i ? 60 : 30,availableAt:at(9,i ? 0 : 30)},at(7));
+    ids.push(saveProject(deck,{name:title,deadlineAt:at(10,30+i*30),members:{[task.id]:[]}},deck.tasks));
+  }
+  const review = first=>compareProjectLoad(deck,ids,at(8),540,780,[],{...scheduleDefaults,split:false},null,first);
+  const [base,best] = review();
+  assert.equal(base.shortage,30);
+  assert.equal(best.attempts,6);
+  assert.equal(best.shortage,0);
+  assert.deepEqual(best.rows.map(r=>r.project.name),['B','A','C']);
+  assert.equal(review(ids[2])[1].rows[0].project.name,'C');
+  assert.deepEqual(review('missing'),[]);
+});

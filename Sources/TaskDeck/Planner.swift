@@ -1619,11 +1619,12 @@ struct ProjectLoad {
     let rows: [Row]
     let failed: DeliveryProject?
     let reason: String?
+    var attempts = 1
     var shortage: Int? { failed == nil ? rows.reduce(0) { $0 + $1.shortage } : nil }
 
     static func compare(tasks: [TaskItem], sessions: [FocusSession], active: ActiveFocus?, ids: Set<UUID>,
                         now: Date, startMinute: Int, endMinute: Int, busy: [DateInterval],
-                        calendar: Calendar, rules: ScheduleOptions, focusUntil: Date?) -> [Self] {
+                        calendar: Calendar, rules: ScheduleOptions, focusUntil: Date?, first: UUID? = nil) -> [Self] {
         var seen = Set<UUID>()
         let order = tasks.compactMap { task -> DeliveryProject? in
             guard !task.isCompleted, !task.isDeleted, let project = task.project, ids.contains(project.id),
@@ -1682,7 +1683,39 @@ struct ProjectLoad {
         let base = trial(order)
         let delayed = base.rows.filter { $0.shortage > 0 }.max { $0.shortage < $1.shortage }?.project
         let lead = [base.failed, delayed].compactMap { $0 }.first { $0.id != order[0].id } ?? order[order.count - 1]
-        return [base, trial([lead] + order.filter { $0.id != lead.id })]
+        // Retain deadline order. Limit search work on large decks.
+        let budget = max(2, min(order.count <= 5 ? 120 : 12, 6000 / max(1, tasks.count * order.count)))
+        var tried: Set<[UUID]> = [order.map(\.id)]
+        var other: Self?
+        func consider(_ sequence: [DeliveryProject]) {
+            guard tried.count < budget, tried.insert(sequence.map(\.id)).inserted else { return }
+            let candidate = trial(sequence)
+            if other == nil || (candidate.shortage ?? Int.max) < (other?.shortage ?? Int.max) {
+                other = candidate
+            }
+        }
+        func promote(_ project: DeliveryProject) {
+            consider([project] + order.filter { $0.id != project.id })
+        }
+        if let first {
+            guard let p = order.first(where: { $0.id == first }) else { return [] }
+            promote(p)
+        } else {
+            promote(lead)
+            for p in order.dropFirst() where tried.count < budget { promote(p) }
+        }
+        func visit(_ prefix: [DeliveryProject], _ rest: [DeliveryProject]) {
+            if rest.isEmpty { consider(prefix); return }
+            for p in rest {
+                if tried.count >= budget { break }
+                if prefix.isEmpty, let first, first != p.id { continue }
+                visit(prefix + [p], rest.filter { $0.id != p.id })
+            }
+        }
+        if order.count <= 5 { visit([], order) }
+        var results = [base] + [other].compactMap { $0 }
+        for i in results.indices { results[i].attempts = tried.count }
+        return results
     }
 }
 

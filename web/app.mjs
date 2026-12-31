@@ -4253,16 +4253,18 @@ function projectError(message) {
 function projectCapacity(list, group, hours) {
   const title = tr('Project capacity','多项目负荷');
   const form = dialog(title,`<section class="projectPanel">
-    <p>${tr('Select commitments to compare. Only their movable future blocks are reconsidered. Other bookings stay reserved. Neither trial changes your calendar.',
-      '勾选本次一起试排的承诺。只重排所选项目的未来可移动时段，保留其他占用。两个方案分别计算，均不写入日程。')}</p>
+    <p>${tr('Select commitments to compare. Only their movable future blocks are reconsidered. Other bookings stay reserved. Previews keep your calendar unchanged.',
+      '勾选本次一起试排的承诺。只重排所选项目的未来可移动时段，保留其他占用。试排不会改动日程。')}</p>
     <div class="projectRows">${list.map(p=>`<div class="projectStep">
       <label class="inline"><input type="checkbox" name="commitment" value="${esc(p.id)}" checked>${esc(p.name)}</label>
       <time>${projectClock(p.deadlineAt)}</time></div>`).join('')}</div>
+    <label>${tr('First project','优先项目')}<select name="priority"><option value="">${tr('Automatic','自动')}</option>
+      ${list.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
     <p>${tr('Select at least two projects. The gap totals the work remaining at each deadline.',
       '至少选择两个项目。缺口为各项目到期时未排完的工时之和。')} ${reviewScope()}</p>
     <div class="projectActions">
       <button type="button" class="small" id="loadBack">${tr('Back','返回')}</button>
-      <button type="submit" class="primary">${tr('Compare orders','比较两种顺序')}</button>
+      <button type="submit" class="primary">${tr('Compare orders','比较顺序')}</button>
     </div>
     <div class="projectChoices" id="loadResults" aria-live="polite"></div>
   </section>`,null,data=>{
@@ -4273,7 +4275,7 @@ function projectCapacity(list, group, hours) {
     $('#formError').textContent = '';
     if (selected.length < 2) return projectError(tr('Select at least two projects.','请至少选择两个项目。'));
     const [start,end,rules] = hours;
-    const plans = compareProjectLoad(state.deck,selected,new Date(),start,end,calendarIntervals,rules,currentFocusEnd());
+    const plans = compareProjectLoad(state.deck,selected,new Date(),start,end,calendarIntervals,rules,currentFocusEnd(),data.get('priority')||null);
     if (!plans.length) return projectError(draftWarning);
     const reasons = {
       blocked:tr('Check prerequisites.','请检查前置任务。'),
@@ -4284,7 +4286,7 @@ function projectCapacity(list, group, hours) {
       bounds:tr('Check the 14-day horizon.','请检查 14 天试排范围。')
     };
     output.innerHTML = plans.map((result,i)=>{
-      const heading = i ? tr('B · Different first project','B · 调整先后') : tr('A · Deadline order','A · 按交付时间');
+      const heading = i ? tr('B · Alternative order','B · 调整先后') : tr('A · Deadline order','A · 按交付时间');
       const failure = reasons[result.reason] || tr('No complete plan found. Review your hours or deadline.','没有找到完整方案，请检查时段或期限。');
       if (result.failed) return `<article><h3>${heading}</h3><strong class="projectLate">${esc(result.failed.name)}</strong><p>${failure}</p></article>`;
       const gap = result.shortage;
@@ -4298,12 +4300,16 @@ function projectCapacity(list, group, hours) {
         </li>`).join('')}</ol></article>`;
     }).join('');
     const stamp = document.createElement('small');
-    stamp.textContent = tr('Compared at ','比较时间 ')+projectClock(new Date().toISOString());
+    stamp.textContent = tr(`Tried ${plans[0].attempts} orders · deadline order and best alternative found · `,`已试 ${plans[0].attempts} 种顺序 · 按交期对照所试备选中缺口最小的一种 · `) + tr('Compared at ','比较时间 ')+projectClock(new Date().toISOString());
     stamp.style.gridColumn = '1 / -1';
     output.prepend(stamp);
     output.scrollIntoView({block:'nearest'});
   });
-  form.onchange = () => { $('#loadResults').replaceChildren(); $('#formError').textContent = ''; };
+  form.onchange = () => {
+    const choices = new FormData(form).getAll('commitment'), picker = form.elements.priority;
+    for (const o of picker.options) o.disabled = !!o.value && !choices.includes(o.value);
+    if (!choices.includes(picker.value)) picker.value = '';
+    $('#loadResults').replaceChildren(); $('#formError').textContent = ''; };
   $('#loadBack').onclick = () => openProjects(group.id,hours);
 }
 
