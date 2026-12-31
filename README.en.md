@@ -10,6 +10,10 @@ TaskDeck ships a native macOS client and a companion web app. With Node.js 22.13
 
 Switch between English and Simplified Chinese in the sidebar or Settings. Press `N` to add a task or `/` to search. Open **Settings** at the bottom of the sidebar for **Workspace settings** and JSON transfers. On phones, open the top-left menu first. Keep the page open for reminders. Desktop widgets, system notifications and global shortcuts are Mac features.
 
+## 4.6.2 updates · Separate current deadlines from weekly promises
+
+Weekly review and Markdown show the lead or delay against both deadlines, prioritizing open work at risk today. Unknown forecasts remain empty. Editing a deadline never rewrites a saved promise.
+
 ## 4.6.1 updates · Search more project orders
 
 Compare deadline order with the best alternative tried or choose which project leads. Up to five projects can try up to 120 orders. The search budget falls for larger workspaces. The count describes the search, without guaranteeing an optimum.
@@ -417,6 +421,6 @@ outputs/            User guides, release notes, and sample reports
 
 ## Version
 
-The current version is TaskDeck 4.6.1 (Build 77).
+The current version is TaskDeck 4.6.2 (Build 78).
 
 TaskDeck is an actively evolving personal vibe-coding project. The public repository does not include tasks created by its author or users, and automated privacy checks run for every contribution.

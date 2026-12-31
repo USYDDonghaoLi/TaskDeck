@@ -3436,13 +3436,21 @@ function projectWeeks(deck,saved,current,seconds,start,end,now) {
     }
     if (uncovered || needsEstimate || reviewBookings) finish = -Infinity;
     if (!active.length) finish = lastDone;
-    const late = !!plan && finish > Date.parse(plan.deadlineAt);
-    const attention = late || actual === null || needsEstimate || reviewBookings || !!(active.length && (!booked || uncovered));
+    // Signed seconds from each target. Missing targets and unknown finishes stay unknown.
+    const difference = target => {
+      if (!target || !Number.isFinite(finish)) return null;
+      const delta = finish - Date.parse(target);
+      return Math.sign(delta) * Math.ceil(Math.abs(delta) / 1000);
+    };
+    const promiseSeconds = difference(plan?.deadlineAt), deadlineSeconds = difference(project?.deadlineAt);
+    const late = promiseSeconds > 0, currentLate = deadlineSeconds > 0;
+    const attention = currentLate || late || actual === null || needsEstimate || reviewBookings || !!(active.length && (!booked || uncovered));
     rows.push({id,name:project?.name ?? null,promised:plan?.deadlineAt ?? null,deadline:project?.deadlineAt ?? null,
       committed,latest:booked,actual,unbooked:project ? uncovered : null,finish:Number.isFinite(finish) ? iso(new Date(finish)) : null,
-      completed:!!project && !active.length,needsEstimate,reviewBookings,late,attention});
+      completed:!!project && !active.length,needsEstimate,reviewBookings,promiseSeconds,deadlineSeconds,late,currentLate,attention});
   }
-  return rows.sort((a,b)=>Number(b.attention)-Number(a.attention) || (a.id < b.id ? -1 : 1));
+  const activeDelay = row => !row.completed && row.currentLate ? row.deadlineSeconds : 0;
+  return rows.sort((a,b)=>activeDelay(b)-activeDelay(a) || Number(b.attention)-Number(a.attention) || (a.id < b.id ? -1 : 1));
 }
 
 export function compareWeekPlan(workspace, week, now = new Date()) {

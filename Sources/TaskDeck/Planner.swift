@@ -1355,9 +1355,18 @@ struct ProjectWeek: Identifiable, Sendable {
     let completed: Bool
     let needsEstimate: Bool
     let reviewBookings: Bool
-    var late: Bool { if let promised, let finish { return finish > promised }; return false }
+    // Positive values mean a delay. No target or no reliable finish means unknown.
+    private func difference(from target: Date?) -> Int? {
+        guard let target, let finish else { return nil }
+        return Int(finish.timeIntervalSince(target).rounded(.awayFromZero))
+    }
+    var promiseSeconds: Int? { difference(from: promised) }
+    var deadlineSeconds: Int? { difference(from: deadline) }
+    var late: Bool { (promiseSeconds ?? 0) > 0 }
+    var currentLate: Bool { (deadlineSeconds ?? 0) > 0 }
+    private var activeDelay: Int { completed ? 0 : max(0, deadlineSeconds ?? 0) }
     var attention: Bool {
-        late || actual == nil || needsEstimate || reviewBookings ||
+        currentLate || late || actual == nil || needsEstimate || reviewBookings ||
             (name != nil && !completed && (latest == 0 || (unbooked ?? 0) > 0))
     }
 
@@ -1427,6 +1436,7 @@ struct ProjectWeek: Identifiable, Sendable {
                         unbooked: project == nil ? nil : uncovered, finish: finish,
                         completed: project != nil && active.isEmpty, needsEstimate: revise, reviewBookings: conflict)
         }.sorted { a, b in
+            if a.activeDelay != b.activeDelay { return a.activeDelay > b.activeDelay }
             if a.attention != b.attention { return a.attention }
             return a.id.uuidString < b.id.uuidString
         }
@@ -1451,7 +1461,15 @@ struct ProjectWeek: Identifiable, Sendable {
         if let finish {
             let label = completed ? (cn ? "已完成 " : "Completed ") : (cn ? "预计 " : "Forecast ")
             parts.append(label + stamp(finish))
-            if late { parts.append(cn ? "晚于承诺" : "After promise") }
+            func comparison(_ seconds: Int, promise: Bool) -> String {
+                let target = promise ? (cn ? "承诺" : "promise") : (cn ? "当前期限" : "current deadline")
+                if seconds == 0 { return (cn ? "准时达到" : "On ") + target }
+                let amount = WeeklyComparison.duration(abs(seconds), in: language)
+                if cn { return (seconds > 0 ? "晚于" : "早于") + target + " " + amount }
+                return (seconds > 0 ? "After " : "Before ") + target + " by " + amount
+            }
+            if let deadlineSeconds { parts.append(comparison(deadlineSeconds, promise: false)) }
+            if let promiseSeconds { parts.append(comparison(promiseSeconds, promise: true)) }
         } else if name != nil { parts.append(cn ? "暂无法预测" : "No forecast yet") }
         if let unbooked, !completed, !needsEstimate || unbooked > 0 {
             parts.append((cn ? "剩余未排 " : "Unbooked ") + DailyPlan.duration(unbooked))

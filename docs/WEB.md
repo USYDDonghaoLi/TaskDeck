@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 4.6.1 (Build 77) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.6.2 (Build 78) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.6.2 · Separate current deadlines from weekly promises
+
+Weekly review and Markdown show the lead or delay against both deadlines, prioritizing open work at risk today. Unknown forecasts remain empty. Editing a deadline never rewrites a saved promise.
 
 ### 4.6.1 · Search more project orders
 

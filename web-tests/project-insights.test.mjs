@@ -35,6 +35,7 @@ test('project promises are local IDs and deadlines, not titles or mutable deadli
   assert.deepEqual([row.committed,row.latest,row.actual,row.unbooked],[60,60,0,0]);
   assert.deepEqual([row.promised,row.deadline,row.finish,row.late],[stamp(10),stamp(13),stamp(12),true]);
   assert.equal(row.attention,true);
+  assert.deepEqual([row.promiseSeconds,row.deadlineSeconds,row.currentLate],[7200,-3600,false]);
   delete workspace.commitments[0].projects;
   assert.equal(report()[0].promised,null);
   assert.equal(report()[0].committed,null);
@@ -84,4 +85,36 @@ test('an overlapping booking or missing prerequisite suppresses the live forecas
   task.project.requires = [crypto.randomUUID()];
   assert.equal(report()[0].finish,null);
   assert.equal(report()[0].reviewBookings,true);
+});
+
+test('moving a deadline keeps the original promise and measures both deltas independently',()=>{
+  const {workspace,deck,task,report,log} = fixture();
+  task.project.deadlineAt = stamp(13);
+  task.dueAt = stamp(11);
+  log(7,7,0);
+  assert.ok(confirmWeekPlan(workspace,previewWeekPlan(deck,at(8)),at(8)));
+  task.project.deadlineAt = stamp(10);
+  const risk = report()[0];
+  assert.deepEqual([risk.promiseSeconds,risk.deadlineSeconds,risk.late,risk.currentLate,risk.attention],
+    [-3600,7200,false,true,true]);
+  task.project.deadlineAt = stamp(12);
+  assert.equal(report()[0].deadlineSeconds,0);
+  assert.equal(report()[0].currentLate,false);
+  task.dueAt = null;
+  assert.deepEqual([report()[0].promiseSeconds,report()[0].deadlineSeconds],[null,null]);
+  task.completedAt = stamp(11);
+  assert.deepEqual([report()[0].promiseSeconds,report()[0].deadlineSeconds],[-7200,-3600]);
+  task.deletedAt = stamp(12);
+  const former = report()[0];
+  assert.deepEqual([former.promised,former.deadline,former.deadlineSeconds,former.promiseSeconds],[stamp(13),null,null,null]);
+});
+
+test('active delays rank ahead of completed and untracked projects without a weekly baseline',()=>{
+  const {deck,task,report,id} = fixture();
+  task.dueAt = stamp(11);
+  const other = saveTask(deck,{title:'Other',estimatedMinutes:60,dueAt:at(9)},at(5));
+  const second = saveProject(deck,{name:'Other',deadlineAt:at(9),members:{[other.id]:[]}},deck.tasks);
+  assert.deepEqual(report().map(p=>[p.id,p.promiseSeconds,p.deadlineSeconds]),[[id,null,7200],[second,null,3600]]);
+  deck.tasks.find(t=>t.id===task.id).completedAt = stamp(12);
+  assert.deepEqual(report().map(p=>p.id),[second,id]);
 });

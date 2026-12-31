@@ -3606,7 +3606,12 @@ function openWeeklyReview() {
     if (p.deadline && p.deadline !== p.promised) outlook.push(tr('Current deadline ','当前期限 ')+projectClock(p.deadline));
     if (p.finish) {
       outlook.push((p.completed ? tr('Completed ','已完成 ') : tr('Forecast ','预计 '))+projectClock(p.finish));
-      if (p.late) outlook.push(tr('After promise','晚于承诺'));
+      function comparison(seconds, target) {
+        if (!seconds) return tr('On ','准时达到')+target;
+        return (seconds > 0 ? tr('After ','晚于') : tr('Before ','早于'))+target+tr(' by ',' ')+exact(Math.abs(seconds));
+      }
+      if (p.deadlineSeconds !== null) outlook.push(comparison(p.deadlineSeconds,tr('current deadline','当前期限')));
+      if (p.promiseSeconds !== null) outlook.push(comparison(p.promiseSeconds,tr('promise','承诺')));
     } else if (p.name) outlook.push(tr('No forecast yet','暂无法预测'));
     if (p.unbooked !== null && !p.completed && (!p.needsEstimate || p.unbooked > 0))
       outlook.push(tr('Unbooked ','剩余未排 ')+minutes(p.unbooked));

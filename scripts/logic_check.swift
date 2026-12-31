@@ -3980,15 +3980,39 @@ extension LogicCheck {
         precondition(row.promised == at(10) && row.deadline == at(13) && row.finish == at(12) && row.late)
         precondition(changed.markdown(in: .english)!.contains("After promise"))
         precondition(changed.markdown(in: .simplifiedChinese)!.contains("晚于承诺"))
+        precondition(row.promiseSeconds == 7200 && row.deadlineSeconds == -3600 && !row.currentLate)
+        precondition(changed.markdown(in: .english)!.contains("Before current deadline by "))
+        let revised = WeeklyCommitment(tasks: [task], now: at(8), calendar: local)
+        task.project?.deadlineAt = at(10)
+        func earlier(_ tasks: [TaskItem], plans: [WeeklyCommitment]) -> WeeklyComparison {
+            WeeklyComparison(weekStart: saved.start, history: plans, tasks: tasks, sessions: [zero],
+                             calendar: local, now: at(8))
+        }
+        let advanced = earlier([task], plans: [revised])
+        let risk = advanced.projects[0]
+        precondition(risk.promiseSeconds == -3600 && risk.deadlineSeconds == 7200 && risk.currentLate && !risk.late)
+        precondition(risk.attention && advanced.markdown(in: .simplifiedChinese)!.contains("晚于当前期限"))
+        let unsaved = earlier([task], plans: []).projects[0]
+        precondition(unsaved.promiseSeconds == nil && unsaved.currentLate)
+        var other = TaskItem(direction: "", title: "Open", estimatedMinutes: 60, dueAt: at(9), createdAt: day)
+        other.project = DeliveryProject(id: UUID(), name: "Other", deadlineAt: at(9), requires: [])
+        precondition(earlier([other, task], plans: []).projects.first?.id == id)
+        var done = task
+        done.completedAt = at(11)
+        let ordered = earlier([done, other], plans: [revised]).projects
+        precondition(ordered.last?.completed == true && ordered.last?.deadlineSeconds == 3600)
+        precondition(ordered.last?.promiseSeconds == -7200)
         task.dueAt = at(3)
         let past = report([logged]).projects[0]
         precondition(past.latest == 60 && past.unbooked == 45 && past.finish == nil)
+        precondition(past.deadlineSeconds == nil && past.promiseSeconds == nil)
         task.dueAt = nil
         let unplanned = report([logged]).projects[0]
         precondition(unplanned.latest == 0 && unplanned.actual == 900 && unplanned.unbooked == 45)
         task.project?.id = UUID()
         let moved = report([logged]).projects
         precondition(moved.count == 2 && moved.first { $0.id == id }?.actual == 900)
+        precondition(moved.first { $0.id == id }?.deadlineSeconds == nil)
         precondition(moved.first { $0.id != id }?.actual == nil && moved.first { $0.id != id }?.committed == nil)
         let older = WeeklyComparison(weekStart: saved.start, history: [], tasks: [task], sessions: [],
                                      calendar: local, now: at(8))
