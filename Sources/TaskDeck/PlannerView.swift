@@ -2336,9 +2336,54 @@ private struct DeliveryDraft: Equatable {
     var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
+private struct ProjectCopySheet: View {
+    @EnvironmentObject private var language: LanguageStore
+    @Environment(\.dismiss) private var dismiss
+    let source: String
+    let count: Int
+    let missing: Bool
+    let create: (String, Date, Bool) -> Bool
+    @State private var name = ""
+    @State private var deadline = DeliveryDraft().deadline
+    @State private var omitMissing = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(language.text("以此项目新建", "Use as template"), systemImage: "square.on.square")
+                .font(.headline)
+            Text(source + " · " + language.format("%d 项任务", "%d tasks", count)).lineLimit(2)
+            Text(language.text("复制任务、清单、估时和项目内依赖，按新交付日期平移各任务截止日。排期、提醒、最早开始时间和历史记录不复制。",
+                               "Copy tasks, checklists, estimates and internal links. Task deadlines shift with the delivery date. Bookings, reminders, earliest starts and history stay behind."))
+                .foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+            TextField(language.text("新项目名称", "New project name"), text: $name).textFieldStyle(.roundedBorder)
+            DatePicker(language.text("交付时间", "Deliver by"), selection: $deadline,
+                       displayedComponents: [.date, .hourAndMinute]).datePickerStyle(.field)
+            if missing {
+                Toggle(language.text("我同意省略项目外或已缺失的前置任务", "I agree to omit missing or external prerequisites"),
+                       isOn: $omitMissing)
+            }
+            if failed || name.utf16.count > 120 {
+                Text(name.utf16.count > 120
+                     ? language.text("项目名称过长，最多 120 个字符。", "Use a shorter name (120 UTF-16 units).")
+                     : language.text("未创建副本。请检查截止日或重新载入项目。", "Copy failed. Check deadlines or reload the project."))
+                    .foregroundStyle(DeckTheme.warning)
+            }
+            HStack {
+                Spacer()
+                Button(language.text("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(language.text("新建项目", "Create project")) {
+                    if create(name, deadline, omitMissing) { dismiss() } else { failed = true }
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(!TaskItem.hasTitle(name) || name.utf16.count > 120 || (missing && !omitMissing))
+            }
+        }.padding(20).frame(width: 420)
+    }
+}
+
 struct DeliveryProjectsView: View {
     private enum Decision: Identifiable, Hashable {
-        case close, change(UUID?), dissolve, apply(Int)
+        case close, change(UUID?), dissolve, apply(Int), chain
         var id: Self { self }
     }
     @EnvironmentObject private var store: TaskStore
@@ -2351,6 +2396,7 @@ struct DeliveryProjectsView: View {
     @State private var original = DeliveryDraft()
     @State private var draft = DeliveryDraft()
     @State private var loaded = false
+    @State private var showingCopy = false
     @State private var decision: Decision?
     @State private var query = ""
     @AppStorage(WorkHours.key) private var weekData = Data()
@@ -2439,6 +2485,10 @@ struct DeliveryProjectsView: View {
         .onChange(of: availability.revision) { _ in preview = nil }
         .onChange(of: focus.active) { _ in preview = nil }
         .onChange(of: store.tasks) { _ in preview = nil }
+        .sheet(isPresented: $showingCopy) {
+            ProjectCopySheet(source: original.name, count: original.members.count,
+                             missing: original.unresolved, create: createCopy)
+        }
         .alert(item: $decision, content: confirmation)
     }
 
@@ -2458,6 +2508,10 @@ struct DeliveryProjectsView: View {
                 }.frame(maxWidth: 300)
             }
             Spacer()
+            if existing {
+                Button(language.text("以此项目新建", "Use as template")) { showingCopy = true }
+                    .disabled(stale || dirty)
+            }
             Button { request(.change(nil)) } label: {
                 Label(language.text("新建项目", "New project"), systemImage: "plus")
             }
@@ -2476,7 +2530,13 @@ struct DeliveryProjectsView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    Text(language.format("项目任务 · %d", "Project tasks · %d", draft.members.count)).fontWeight(.semibold)
+                    HStack {
+                        Text(language.format("项目任务 · %d", "Project tasks · %d", draft.members.count)).fontWeight(.semibold)
+                        Spacer()
+                        if members.count > 1 {
+                            Button(language.text("按列表串联", "Link in order")) { decision = .chain }.disabled(stale)
+                        }
+                    }
                     if members.isEmpty {
                         Text(language.text("从下方选择已有的单次任务，再为每项指定前置任务。",
                                            "Choose existing one-off tasks below, then set their prerequisites."))
@@ -2806,6 +2866,7 @@ struct DeliveryProjectsView: View {
 
     private func perform(_ action: Decision) {
         switch action {
+        case .chain: draft.members = DeliveryProject.chain(members.map(\.id))
         case .close: dismiss()
         case .change(let id): load(id)
         case .dissolve: save(dissolve: true)
@@ -2816,6 +2877,12 @@ struct DeliveryProjectsView: View {
     private func confirmation(_ action: Decision) -> Alert {
         let title: String, detail: String, accept: Alert.Button
         switch action {
+        case .chain:
+            title = language.text("按列表顺序串联？", "Link in list order?")
+            detail = members.prefix(4).map(\.title).joined(separator: " → ") + (members.count > 4 ? " …" : "") + "\n"
+                + language.text("每项等待上一项完成，替换当前草稿中的所有前置关系。保存项目后生效。",
+                                "Each task will wait for the previous one. Replaces all draft links when you save.")
+            accept = .default(Text(language.text("串联", "Link tasks"))) { perform(action) }
         case .dissolve:
             title = language.text("解散项目？", "Dissolve project?")
             detail = language.text("仅移除项目和任务依赖，保留任务、计划与计时。", "Tasks, bookings and focus records stay. Project links are removed.")
@@ -2856,6 +2923,18 @@ struct DeliveryProjectsView: View {
         preview = nil
         message = ""
         failed = false
+    }
+
+    private func createCopy(name: String, deadline: Date, omitMissing: Bool) -> Bool {
+        guard !stale, !dirty, existing else { return false }
+        do {
+            let id = try store.copyProject(source: original.id, name: name, deadlineAt: deadline,
+                                           expected: snapshot, omitMissing: omitMissing)
+            rollback = nil
+            load(id)
+            message = language.text("新项目已创建，可开始试排。", "Project created. Ready to preview.")
+            return true
+        } catch { return false }
     }
 
     private func save(dissolve: Bool) {

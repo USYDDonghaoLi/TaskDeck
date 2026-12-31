@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.5.0 (Build 75) - Reuse projects and chain selected tasks
+
+Use an existing project as a template with new IDs and deadline. Keep estimates and internal prerequisites without old bookings, reminders or focus history. Chain selected tasks in list order.
+
 ## 4.4.0 (Build 74) - Review project metadata and missing prerequisites on merge
 
 Resolve names and delivery times once per project. Include missing prerequisites in the merge or confirm that dependent tasks should remain blocked. Cancel to leave the workspace unchanged.

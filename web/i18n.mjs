@@ -481,6 +481,7 @@ const zh = {
   "Invalid reminder.": "提醒设置无效。",
   "Choose a source for each project name and deadline.": "请为每个项目选择名称和交付时间的来源。",
   "Review the missing prerequisites or confirm keeping these tasks blocked.": "请核对缺失的前置任务，或确认保留阻塞状态。",
+  "Confirm omitted prerequisites.": "请确认省略项目外或已缺失的前置任务。",
   "Invalid project.": "项目或前置任务无效。",
   "Circular dependency.": "前置任务形成了循环，请移除其中一条关联。",
   "Review the latest project.": "项目或日程有变化，请重新预览。",

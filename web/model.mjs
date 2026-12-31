@@ -3644,6 +3644,38 @@ function validateProjects(tasks) {
   }
 }
 
+export function projectChain(ids) {
+  return new Map(ids.map((id,index) => [id,new Set(index ? [ids[index-1]] : [])]));
+}
+
+export function copyProject(deck,{source,name,deadlineAt,omitMissing=false},expectedTasks,now=new Date()) {
+  check(JSON.stringify(deck.tasks) === JSON.stringify(expectedTasks),'Review the latest project.');
+  const members = deck.tasks.filter(t=>!t.deletedAt && t.project?.id === source);
+  check(members.length > 0 && members.length <= 128,'Invalid project.');
+  const due = new Date(Math.floor(+date(deadlineAt)/1000)*1000);
+  const project = readProject({id:newID(),name:text(name),deadlineAt:due,requires:[]});
+  const ids = new Map(members.map(t=>[t.id,newID()]));
+  // Move civil dates, not instants. A daylight saving transition must not move a deadline by an extra day.
+  const shift = calendarStamp(project.deadlineAt) - calendarStamp(members[0].project.deadlineAt);
+  const copies = members.map(task=>{
+    const requires = task.project.requires.filter(key=>ids.has(key)).map(key=>ids.get(key));
+    check(omitMissing || requires.length === task.project.requires.length,'Confirm omitted prerequisites.');
+    let deadlineDay = null;
+    if (task.deadlineDay) {
+      const day = new Date(Date.parse(task.deadlineDay) + shift);
+      check(day.getUTCFullYear() >= 1583 && day.getUTCFullYear() <= 9999,'Choose a valid deadline between 1583 and 9999.');
+      deadlineDay = day.toISOString().slice(0,10);
+    }
+    return readTask({id:ids.get(task.id),title:task.title,direction:task.direction,notes:task.notes,
+      estimatedMinutes:task.estimatedMinutes,priority:task.priority,deadlineDay,
+      subtasks:task.subtasks.map(step=>step.title),project:{...project,requires}},now);
+  });
+  const proposed = unique([...deck.tasks,...copies]);
+  validateProjects(proposed);
+  deck.tasks = proposed;
+  return project.id;
+}
+
 export function saveProject(deck, {id,name,deadlineAt,members}, expectedTasks) {
   check(JSON.stringify(deck.tasks) === JSON.stringify(expectedTasks),'Review the latest project.');
   id = id ? uuid(id) : newID();

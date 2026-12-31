@@ -15,7 +15,7 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
   compareProjectLoad,
-  projectBlocked, saveProject, previewDelivery, applyDelivery, undoDelivery,
+  projectBlocked, saveProject, previewDelivery, applyDelivery, undoDelivery, copyProject, projectChain,
   parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, reviseRemaining, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
 
@@ -4219,7 +4219,7 @@ function projectCapacity(list, group, hours) {
       <label class="inline"><input type="checkbox" name="commitment" value="${esc(p.id)}" checked>${esc(p.name)}</label>
       <time>${projectClock(p.deadlineAt)}</time></div>`).join('')}</div>
     <p>${tr('Select at least two projects. The gap totals the work remaining at each deadline.',
-      '至少选择两个项目。缺口为各项目到期时未排完的工时之和。')}${reviewScope()}</p>
+      '至少选择两个项目。缺口为各项目到期时未排完的工时之和。')} ${reviewScope()}</p>
     <div class="projectActions">
       <button type="button" class="small" id="loadBack">${tr('Back','返回')}</button>
       <button type="submit" class="primary">${tr('Compare orders','比较两种顺序')}</button>
@@ -4367,6 +4367,7 @@ function openProjects(id = null, hours = projectHours(), status = '') {
       <div class="projectActions"><select id="projectPick" aria-label="${tr('Select project','选择项目')}">
         ${list.map(p=>option(p.id,p.name,group.id)).join('')}</select>${create}
         <button type="button" class="small" id="editProject">${icon('edit')}${tr('Edit','编辑')}</button>
+        <button type="button" class="small" id="copyProject">${tr('Use as template','以此项目新建')}</button>
       </div>
       ${status ? `<p class="projectStatus" role="status">${esc(status)}</p>` : ''}
       <div class="projectMeta"><span>${tr('Due','交付')} <time>${projectClock(group.deadlineAt)}</time></span>
@@ -4413,6 +4414,7 @@ function openProjects(id = null, hours = projectHours(), status = '') {
     useWorkHours.onchange = projectFrom.onchange = projectTo.onchange = reflect;
     reflect();
   }
+  $('#copyProject').onclick = () => openProjectCopy(group,hours);
   $('#projectPick').onchange = e => openProjects(e.target.value,hours);
   $('#newProject').onclick = () => editProject(null,hours);
   $('#editProject').onclick = () => editProject(group,hours);
@@ -4436,6 +4438,42 @@ function openProjects(id = null, hours = projectHours(), status = '') {
   };
 }
 
+function openProjectCopy(group,hours) {
+  if (pendingRefresh) return projectError(draftWarning);
+  const expected = structuredClone(state.deck.tasks);
+  const ids = new Set(group.tasks.map(task=>task.id));
+  const missing = group.tasks.some(task=>task.project.requires.some(key=>!ids.has(key)));
+  const form = dialog(tr('Use as template','以此项目新建'),`<section class="projectPanel">
+      <strong>${esc(group.name)} · ${ids.size} ${tr('tasks','项任务')}</strong>
+      <p>${tr('Copy tasks, checklists, estimates and internal links. Task deadlines shift with the delivery date. Bookings, reminders, earliest starts and history stay behind.',
+        '复制任务、清单、估时和项目内依赖，按新交付日期平移各任务截止日。排期、提醒、最早开始时间和历史记录不复制。')}</p>
+      <div class="projectBasics">
+        <label>${tr('New project name','新项目名称')}<input name="projectName" maxlength="120" required autofocus autocomplete="off"></label>
+        <label>${tr('Deliver by','交付时间')}<input name="projectDeadline" type="datetime-local" step="1" required
+          value="${recordLocal(dateAt(2,17))}" min="1583-01-01T00:00" max="9999-12-31T23:59:59"></label>
+      </div>
+      ${missing ? `<label class="inline"><input type="checkbox" required name="omitMissing">
+        ${tr('I agree to omit missing or external prerequisites','我同意省略项目外或已缺失的前置任务')}</label>` : ''}
+    </section>`,tr('Create project','新建项目'),async data=>{
+      if (pendingRefresh || expected.some(t=>!t.deletedAt && t.project?.id === group.id && !ids.has(t.id))) {
+        return projectError(draftWarning);
+      }
+      let deadlineAt;
+      try { deadlineAt = inputInstant(data.get('projectDeadline')); }
+      catch (err) { return projectError(err.message); }
+      let id;
+      const ok = await change(deck=>{
+        id = copyProject(deck,{source:group.id,name:data.get('projectName'),deadlineAt,
+          omitMissing:data.has('omitMissing')},expected);
+      });
+      if (ok) {
+        deliveryUndo = null;
+        if (form.isConnected && modal.open) openProjects(id,hours,tr('Project created. Ready to preview.','新项目已创建，可开始试排。'));
+      }
+    },`<button type="button" id="backProjects" class="small">${tr('Back','返回')}</button>`);
+  $('#backProjects').onclick = () => openProjects(group.id,hours);
+}
+
 function editProject(group,hours) {
   if (pendingRefresh) return projectError(draftWarning);
   const id = group?.id ?? null;
@@ -4456,6 +4494,13 @@ function editProject(group,hours) {
         '选择自己的单次任务。每一步需等所有前置任务完成后才解锁。从项目中移除任务会保留原任务。')}</p>
       <div class="projectActions"><input type="search" id="projectSearch" aria-label="${tr('Filter tasks','筛选任务')}" placeholder="${tr('Filter tasks','筛选任务')}">
         <output id="memberCount"></output></div>
+      <details id="chainProject" hidden>
+        <summary>${tr('Link in list order','按列表串联')}</summary>
+        <p id="chainPreview"></p>
+        <p>${tr('Each task will wait for the previous one. Replaces all draft links when you save.',
+          '每项等待上一项完成，替换当前草稿中的所有前置关系。保存项目后生效。')}</p>
+        <button type="button" id="linkProject" class="small">${tr('Link tasks','串联')}</button>
+      </details>
       <div class="projectRows" id="projectMembers"></div>
       ${group ? `<details class="projectRemove"><summary>${tr('Dissolve project','解散项目')}</summary>
         <p>${tr('Remove the project and its dependencies? Tasks, schedules and records stay intact.',
@@ -4499,10 +4544,23 @@ function editProject(group,hours) {
   };
 
   const host = $('#projectMembers'), search = $('#projectSearch');
+  const chain = $('#chainProject');
+  const ordered = () => tasks.filter(t=>selected.has(t.id));
+  $('#linkProject').onclick = () => {
+    for (const [key,links] of projectChain(ordered().map(t=>t.id))) requirements.set(key,links);
+    search.value = '';
+    editing = '';
+    paint();
+    chain.querySelector('summary').focus();
+  };
   let editing = '';
   function paint(focusSelector) {
     const q = search.value.trim().toLocaleLowerCase();
     const visible = tasks.filter(t=>t.title.toLocaleLowerCase().includes(q));
+    const members = ordered();
+    chain.hidden = !!q || members.length < 2;
+    chain.open = false;
+    $('#chainPreview').textContent = members.slice(0,4).map(t=>t.title).join(' → ') + (members.length > 4 ? ' …' : '');
     $('#memberCount').textContent = tr(`${selected.size} selected`,`已选 ${selected.size} 项`);
     const oldScroll = host.scrollTop;
     host.innerHTML = visible.map(task=>{

@@ -847,6 +847,8 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
 .projectPrerequisites{margin:6px 0 0 10px;padding:6px 12px;border-left:2px solid var(--accent);background:var(--nav)}
 .projectMember [aria-expanded=true]{background:var(--tint);color:var(--accent)}
 .projectMember [aria-expanded=true] .down{transform:rotate(180deg)}
+#chainProject summary{font-size:13px;color:var(--accent);min-height:32px}
+#chainProject p{margin:6px 0}
 .projectRemove summary{font-size:13px;color:var(--danger)}
 .projectRemove p{margin:8px 0}
 .projectChoices article{min-width:0;border-radius:9px;border:1px solid #354451;background:var(--nav);padding:16px;display:flex;flex-direction:column;gap:9px}
@@ -861,7 +863,7 @@ header .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-spac
   .projectHours{grid-template-columns:repeat(2,minmax(0,1fr))}
   .projectHours button{grid-column:1/-1}
   .projectActions:has(#projectPick){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-  #projectPick{grid-column:1/-1}
+  #projectPick,#copyProject{grid-column:1/-1}
   #modal .projectPanel button,.projectRows label,.projectRemove summary{min-height:42px}
   .projectChoices article{padding:12px}
   #modal:has(.projectPanel) form{padding:15px}

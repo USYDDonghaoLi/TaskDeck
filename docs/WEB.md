@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 4.4.0 (Build 74) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.5.0 (Build 75) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.5.0 · Reuse projects and chain selected tasks
+
+Use an existing project as a template with new IDs and deadline. Keep estimates and internal prerequisites without old bookings, reminders or focus history. Chain selected tasks in list order.
 
 ### 4.4.0 · Review project metadata and missing prerequisites on merge
 

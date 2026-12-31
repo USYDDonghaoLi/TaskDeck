@@ -50,6 +50,7 @@ struct LogicCheck {
         try checkSubtasksSearchAndFilters()
         try checkCaptureAndSearchScope()
         try checkProjectMergeReview()
+        try checkProjectTemplates()
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
         try checkScheduledBlockFocus()
@@ -71,6 +72,66 @@ struct LogicCheck {
         try checkDeliveryRepair()
         try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
+    }
+
+    @MainActor
+    private static func checkProjectTemplates() throws {
+        let root = temporaryRoot("TaskDeckTemplate")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("db.sqlite3")
+        let db = try TaskDatabase(url: url)
+        let calendar = DayStamp.gregorian(TimeZone(identifier: "America/New_York")!)
+        let day = DayStamp.date("2027-03-10", calendar: calendar)!
+        let old = DayStamp.date("2027-03-12", calendar: calendar)!
+        let new = DayStamp.date("2027-03-16", calendar: calendar)!
+        let source = UUID()
+        let step = Subtask(title: "Research", createdAt: day, completedAt: old)
+        var first = TaskItem(direction: "Product", title: "Outline", notes: "Brief", estimatedMinutes: 45,
+                             originalEstimatedMinutes: 25, priority: .important, dueAt: day, reminderEnabled: true,
+                             createdAt: day, completedAt: old, subtasks: [step], deadlineDay: "2027-03-11",
+                             reminderAt: day, availableAt: day, plannedBlocks: [ScheduledPart(startAt: day, minutes: 45)],
+                             scheduleLocked: true)
+        var second = TaskItem(direction: "", title: "Write", estimatedMinutes: 15, createdAt: day.addingTimeInterval(1))
+        var last = TaskItem(direction: "", title: "Proof", estimatedMinutes: 15, createdAt: day.addingTimeInterval(2))
+        first.project = DeliveryProject(id: source, name: "Original", deadlineAt: old, requires: [])
+        second.project = DeliveryProject(id: source, name: "Original", deadlineAt: old, requires: [first.id])
+        last.project = DeliveryProject(id: source, name: "Original", deadlineAt: old, requires: [first.id, second.id])
+        let chain = DeliveryProject.chain([last.id, first.id, second.id])
+        precondition(chain == [last.id: [], first.id: [last.id], second.id: [first.id]])
+        try db.replaceTasks([first, second, last])
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let before = store.tasks
+        let id = try store.copyProject(source: source, name: "  Next  ", deadlineAt: new, expected: before, now: new)
+        let persisted = try db.loadTasks()
+        let copies = persisted.filter { $0.project?.id == id }
+        precondition(id != source && copies.count == 3 && Array(persisted.prefix(3)) == before)
+        precondition(Set(persisted.map(\.id)).count == 6 && persisted == store.tasks)
+        let a = copies[0], b = copies[1], c = copies[2]
+        precondition(a.project?.name == "Next" && a.project?.deadlineAt == new && a.deadlineDay == "2027-03-15")
+        precondition(a.priority == .important && a.estimatedMinutes == 45 && a.originalEstimatedMinutes == 45)
+        precondition(a.notes == "Brief" && a.subtasks[0].title == "Research" && a.subtasks[0].id != step.id)
+        precondition(!a.subtasks[0].isCompleted && !a.isCompleted && a.availableAt == nil && a.dueAt == nil)
+        precondition(a.plannedBlocks.isEmpty && !a.scheduleLocked && !a.reminderEnabled && a.reminderAt == nil)
+        precondition(b.isBlocked(in: copies) && c.project?.requires == [a.id, b.id])
+        do {
+            _ = try store.copyProject(source: source, name: "Stale", deadlineAt: new, expected: before)
+            preconditionFailure("Stale project templates must fail")
+        } catch SmartScheduleError.stale {}
+        let after = try db.loadTasks()
+        precondition(after == persisted)
+        second.deletedAt = old
+        try db.replaceTasks([first, second, last])
+        let changed = TaskStore(databaseURL: url, calendar: calendar)
+        do {
+            _ = try changed.copyProject(source: source, name: "Missing", deadlineAt: new, expected: changed.tasks)
+            preconditionFailure("Omitting missing links requires confirmation")
+        } catch SmartScheduleError.invalidSelection {}
+        let reduced = try changed.copyProject(source: source, name: "Reduced", deadlineAt: new, expected: changed.tasks,
+                                              omitMissing: true, now: new)
+        let included = changed.tasks.filter { $0.project?.id == reduced }
+        precondition(included.map(\.title) == ["Outline", "Proof"] && included[1].project?.requires == [included[0].id])
+        let data = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: changed.tasks, focusSessions: [], activeFocus: nil))
+        _ = try TaskDeckArchiveCodec.decode(data)
     }
 
     private static func checkProjectMergeReview() throws {

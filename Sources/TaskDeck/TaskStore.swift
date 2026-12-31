@@ -1511,6 +1511,53 @@ struct DeliveryUndo {
     fileprivate let preview: DeliveryPreview
 }
 
+extension DeliveryProject {
+    static func chain(_ ids: [UUID]) -> [UUID: [UUID]] {
+        var links = [UUID: [UUID]]()
+        for (index, id) in ids.enumerated() {
+            links[id] = index == 0 ? [] : [ids[index - 1]]
+        }
+        return links
+    }
+}
+
+extension TaskStore {
+    func copyProject(source: UUID, name: String, deadlineAt: Date, expected: [TaskItem],
+                     omitMissing: Bool = false, now: Date = Date()) throws -> UUID {
+        let members = expected.filter { !$0.isDeleted && $0.project?.id == source }
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let due = Date(timeIntervalSince1970: floor(deadlineAt.timeIntervalSince1970))
+        guard !members.isEmpty, DayStamp.supportsReminder(due) else { throw SmartScheduleError.invalidSelection }
+        let id = UUID()
+        let ids = Dictionary(uniqueKeysWithValues: members.map { ($0.id, UUID()) })
+        // Construct fresh tasks so no booking, timer, completion or reminder can follow a template.
+        let copies = try members.map { item -> TaskItem in
+            guard let project = item.project, let newID = ids[item.id] else { throw SmartScheduleError.invalidSelection }
+            let links = project.requires.compactMap { ids[$0] }
+            guard omitMissing || links.count == project.requires.count else { throw SmartScheduleError.invalidSelection }
+            var deadline: String?
+            if let day = item.deadlineDay {
+                deadline = DayStamp.shifted(day, from: project.deadlineAt, to: due, calendar: calendar)
+                guard deadline != nil else { throw SmartScheduleError.invalidSelection }
+            }
+            let steps = item.subtasks.enumerated().map { Subtask(title: $1.title, position: $0, createdAt: now) }
+            var copy = TaskItem(id: newID, direction: item.direction, title: item.title, notes: item.notes,
+                                estimatedMinutes: item.estimatedMinutes, priority: item.priority, createdAt: now,
+                                subtasks: steps, deadlineDay: deadline)
+            copy.project = DeliveryProject(id: id, name: label, deadlineAt: due, requires: links)
+            return copy
+        }
+        guard DeliveryProject.valid(expected + copies) else { throw SmartScheduleError.invalidSelection }
+        guard mutateTasks(reason: "project-template", { current in
+            guard current.count == expected.count, zip(current, expected).allSatisfy(Self.matchesBlock) else { return false }
+            current.append(contentsOf: copies)
+            return true
+        }) else { throw SmartScheduleError.stale }
+        lastSchedule = nil
+        return id
+    }
+}
+
 extension TaskStore {
     func saveProject(id: UUID, name: String, deadlineAt: Date, members: [UUID: [UUID]], expected: [TaskItem]) throws {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
