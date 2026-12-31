@@ -2782,6 +2782,55 @@ function resolveMergeRecord(conflict, choices) {
   return {row, local, file};
 }
 
+// Compare shared project metadata only once. Membership and prerequisites
+// stay with each task's plan, even if another source supplies the deadline.
+function mergeProjectHeaders(local, file) {
+  const headers = tasks => new Map(tasks.filter(t => t.project).map(t => [t.project.id,t.project]));
+  const here = headers(local), changes = [];
+  for (const [id, incoming] of headers(file)) {
+    const prior = here.get(id);
+    if (prior && (incoming.name !== prior.name || incoming.deadlineAt !== prior.deadlineAt))
+      changes.push({id,key:'project-'+id,here:prior,incoming});
+  }
+  return changes;
+}
+
+function missingProjectLinks(tasks, additions) {
+  const candidates = new Map(additions.map(t => [t.id,t]));
+  const records = new Map(tasks.map(t => [t.id,t]));
+  const missing = [], include = new Set();
+  for (const task of tasks) {
+    if (task.deletedAt || !task.project) continue;
+    for (const id of task.project.requires) {
+      const prior = records.get(id), skipped = candidates.get(id);
+      if (prior && !prior.deletedAt && prior.project?.id === task.project.id) continue;
+      missing.push({task:task.title,prior:prior?.title ?? skipped?.title ?? id.slice(0,8)});
+      if (!prior && skipped && !skipped.deletedAt && skipped.project?.id === task.project.id) include.add(id);
+    }
+  }
+  // Selecting an omitted prerequisite can reveal another omitted ancestor.
+  for (const id of include) {
+    const item = candidates.get(id);
+    for (const key of item.project.requires) {
+      const prior = candidates.get(key);
+      if (!records.has(key) && prior && !prior.deletedAt && prior.project?.id === item.project.id) include.add(key);
+    }
+  }
+  return {missing,include};
+}
+
+export function reviewMergeProjects(current, preview, choices, excluded = new Set()) {
+  const edits = new Map();
+  for (const c of preview.conflicts) {
+    if (c.field !== 'tasks') continue;
+    const part = c.groups.find(g => g.part === 'record' || g.part === 'plan');
+    if ((choices.get(c.key) || (part && choices.get(part.key))) === 'file') edits.set(c.here.id,c.incoming);
+  }
+  const tasks = current.deck.tasks.map(t=>edits.get(t.id) ?? t)
+    .concat(preview.additions.tasks.filter(t => !excluded.has('tasks-'+t.id)));
+  return missingProjectLinks(tasks,preview.additions.tasks);
+}
+
 // A shared file contains personal records only. A missing record is never a
 // deletion: only an explicit choice of a task with deletedAt moves it to Trash.
 export function previewFileMerge(current, source) {
@@ -2803,6 +2852,7 @@ export function previewFileMerge(current, source) {
   // Parse both sides with the same defaults and precision. Property order in raw
   // JSON and uppercase Swift UUIDs must not create artificial conflicts.
   const local = parseDeck(serializeDeck(current.deck));
+  const projectChanges = mergeProjectHeaders(local.tasks.filter(t => !sampleIDs.has(t.id)),file.tasks);
   for (const field of ['tasks', 'focusSessions']) {
     const records = local[field].filter(row => !sampleIDs.has(field === 'tasks' ? row.id : row.taskID));
     const byID = new Map(records.map(row => [row.id, row]));
@@ -2810,14 +2860,16 @@ export function previewFileMerge(current, source) {
     for (const incoming of file[field]) {
       const here = byID.get(incoming.id);
       if (!here) { additions[field].push(incoming); continue; }
-      const differences = differingMergeFields(here, incoming);
+      const normalized = here.project && here.project.id === incoming.project?.id
+        ? {...incoming,project:{...incoming.project,name:here.project.name,deadlineAt:here.project.deadlineAt}} : incoming;
+      const differences = differingMergeFields(here, normalized);
       if (!differences.length) { identical++; continue; }
       const key = field + '-' + incoming.id;
       conflicts.push({key, field, here, incoming, differences, groups:mergeGroups(key,field,here,incoming,differences)});
     }
     localOnly += records.length - (file[field].length - additions[field].length);
   }
-  return {snapshot: JSON.stringify(current), file, source, additions, conflicts, identical, localOnly};
+  return {snapshot: JSON.stringify(current), file, source, additions, conflicts, projectChanges, identical, localOnly};
 }
 
 // Ignore overlaps already present together in either archive. Show warnings
@@ -2921,8 +2973,22 @@ export function resolveFileMerge(current, preview, choices, writeBack = false, e
     deck[field] = deck[field].map(row => edits.get(row.id) ?? row).concat(selected);
   }
   const ids = new Set(current.samples);
+  const headers = new Map();
+  for (const item of preview.projectChanges) {
+    const choice = choices.get(item.key);
+    check(choice === 'file' || choice === 'local', 'Choose a source for each project name and deadline.');
+    headers.set(item.id,choice === 'file' ? item.incoming : item.here);
+    if (choice === 'file') changed = true;
+    else fileChanged = true;
+  }
+  deck.tasks = deck.tasks.map(t => {
+    const header = !ids.has(t.id) && headers.get(t.project?.id);
+    return header ? {...t,project:{...t.project,name:header.name,deadlineAt:header.deadlineAt}} : t;
+  });
   const tasks = deck.tasks.filter(t => !ids.has(t.id));
   const focusSessions = deck.focusSessions.filter(s => !ids.has(s.taskID));
+  check(fileInfo.keepBlocked === true || !missingProjectLinks(tasks,additions.tasks).missing.length,
+    'Review the missing prerequisites or confirm keeping these tasks blocked.');
   if (partial) {
     const skipped = new Set(additions.tasks.filter(t => excluded.has('tasks-' + t.id)).map(t => t.id));
     const selected = new Set(additions.tasks.filter(t => !skipped.has(t.id)).map(t => t.id));

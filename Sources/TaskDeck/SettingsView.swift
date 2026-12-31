@@ -634,6 +634,7 @@ struct SettingsView: View {
             case .splitSeries(let title): chinese = "重复任务会出现两条待办。请保留已关联的版本，或将多余的一条移到回收站后再合并。\(title)"
             case .duplicateSteps: chinese = "合并后包含重复的步骤 ID，请核对两份文件。"
             case .overlap: chinese = "两端记录的专注时段有重叠，请先核对并修正记录。"
+            case .missingPrerequisites: chinese = "请核对缺失的前置任务，或确认保留阻塞状态。"
             case .incompleteSeries: chinese = "请一起选择关联的重复任务，或跳过整组任务。"
             case .partialWrite: chinese = "部分合并仅更新本机，原共享文件保持不变。"
             case .cannotWrite: chinese = "无法安全更新共享文件，请另行导出新的 JSON。"
@@ -890,6 +891,7 @@ private struct SharedFileReview: View {
 
     @State private var choices: [String: TaskDeckFileMerge.Choice] = [:]
     @State private var skippedTasks: Set<UUID> = []
+    @State private var keepBlocked = false
     @State private var chosenSessions: Set<UUID> = []
     @State private var updateFile = false
     @State private var feedback = ""
@@ -908,6 +910,7 @@ private struct SharedFileReview: View {
     }
 
     var body: some View {
+        let links = merge.projectReview(choices, excludingTasks: skippedTasks)
         let warnings = merge.historyWarnings(choices)
         let blocked = warnings.values.first { $0.replacing || chosenSessions.contains($0.incoming.id) }
         VStack(alignment: .leading, spacing: 14) {
@@ -917,11 +920,13 @@ private struct SharedFileReview: View {
                 Text(language.format(
                     "新增 %d 个任务、%d 条专注  ·  本机独有 %d  ·  相同 %d  ·  冲突 %d",
                     "+%d tasks, +%d focus records  ·  %d local only  ·  %d identical  ·  %d conflicts",
-                    merge.newTasks.count - skippedTasks.count, chosenSessions.count, merge.localOnly, merge.identical, merge.conflicts.count
+                    merge.newTasks.count - skippedTasks.count, chosenSessions.count, merge.localOnly, merge.identical, merge.conflicts.count + merge.projectChanges.count
                 )).font(.headline)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(merge.projectChanges) { change in projectChange(change) }
                         additions(warnings)
+                        if !links.missing.isEmpty { missingLinks(links) }
                         ForEach(merge.conflicts) { item in conflict(item) }
                         Text(language.text(
                             "仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。合并前自动备份本机数据库，预算各自保留。",
@@ -939,7 +944,7 @@ private struct SharedFileReview: View {
                     Text(language.text("部分合并仅更新本机，原共享文件保持不变。",
                                        "Partial merges only change this device. The shared file stays intact."))
                         .font(.caption).foregroundStyle(DeckTheme.cyan)
-                } else if merge.localOnly > 0 || !merge.conflicts.isEmpty {
+                } else if merge.localOnly > 0 || !merge.conflicts.isEmpty || !merge.projectChanges.isEmpty {
                     Toggle(language.text(
                         "如有本机变更，一并更新共享文件。原 JSON 将另存到同一文件夹。",
                         "Also update the shared file if needed. Save the original JSON in the same folder."
@@ -957,16 +962,57 @@ private struct SharedFileReview: View {
                     Button(updateFile && outbound ? language.text("合并并写回", "Merge and update") : language.text("仅本机合并", "Merge locally")) {
                         commit()
                     }
-                    .disabled(blocked != nil || !merge.conflicts.allSatisfy { $0.resolved(by: choices) })
+                    .disabled(blocked != nil || (!links.missing.isEmpty && !keepBlocked)
+                              || !merge.projectChanges.allSatisfy { choices[$0.id] != nil }
+                              || !merge.conflicts.allSatisfy { $0.resolved(by: choices) })
                     .buttonStyle(.borderedProminent)
                 }
             }
         }
         .padding(22)
+        .onChange(of: choices) { _ in keepBlocked = false }
+        .onChange(of: skippedTasks) { _ in keepBlocked = false }
         .frame(width: 570, height: completed ? nil : min(520, max(360, (NSScreen.main?.visibleFrame.height ?? 750) - 180)))
         .foregroundStyle(DeckTheme.text)
         .background(DeckTheme.void)
         .environment(\.colorScheme, .dark)
+    }
+
+    private func projectChange(_ change: TaskDeckFileMerge.ProjectChange) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(language.text("项目名称和交付时间", "Project name and deadline")).font(.headline)
+            Text(language.text("所有成员使用同一来源。任务内容和前置关系仍可单独核对。",
+                               "Applies to all members. Check task details and prerequisites separately."))
+                .font(.caption).foregroundStyle(DeckTheme.muted)
+            Text(language.text("本机 · ", "This device · ") + change.local.name + " · "
+                 + change.local.deadlineAt.formatted(date: .numeric, time: .standard))
+            Text(language.text("文件 · ", "File · ") + change.file.name + " · "
+                 + change.file.deadlineAt.formatted(date: .numeric, time: .standard))
+            Picker(language.text("项目来源", "Project source"), selection: $choices[change.id]) {
+                Text(language.text("选择来源", "Choose source")).tag(TaskDeckFileMerge.Choice?.none)
+                Text(language.text("本机", "This device")).tag(TaskDeckFileMerge.Choice?.some(.local))
+                Text(language.text("文件", "File")).tag(TaskDeckFileMerge.Choice?.some(.file))
+            }.pickerStyle(.segmented)
+            Divider()
+        }
+    }
+
+    private func missingLinks(_ links: TaskDeckFileMerge.LinkReview) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(language.text("任务 ← 缺失的前置任务", "Task ← Missing prerequisite"))
+                .font(.headline).foregroundStyle(DeckTheme.warning)
+            Text(links.missing.prefix(10).joined(separator: "\n")).font(.caption)
+            if links.missing.count > 10 {
+                Text(language.format("另有 %d 项", "%d more", links.missing.count - 10))
+            }
+            if !links.include.isEmpty {
+                Button(language.format("补选 %d 项前置任务", "Include %d prerequisites", links.include.count)) {
+                    skippedTasks.subtract(links.include)
+                }
+            }
+            Toggle(language.text("确认保留阻塞状态，稍后修复前置关系", "Keep blocked and repair links later"),
+                   isOn: $keepBlocked).toggleStyle(.checkbox)
+        }
     }
 
     private func historyMessage(_ warning: TaskDeckFileMerge.HistoryWarning) -> String {
@@ -1131,7 +1177,7 @@ private struct SharedFileReview: View {
     private func commit() {
         do {
             let skippedSessions = Set(merge.newSessions.map(\.id)).subtracting(chosenSessions)
-            let result = try merge.resolve(choices, excludingTasks: skippedTasks, excludingSessions: skippedSessions)
+            let result = try merge.resolve(choices, excludingTasks: skippedTasks, excludingSessions: skippedSessions, keepBlocked: keepBlocked)
             try TaskDeckSharedFile.check(selection.url, expected: selection.bytes)
             try store.importArchive(result, focusStore: focus)
             let changed = result.before != result.after

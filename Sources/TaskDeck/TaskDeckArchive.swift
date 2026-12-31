@@ -303,10 +303,11 @@ enum TaskDeckArchiveCodec {
 // only a task carrying deletedAt can move an existing item into Trash, by choice.
 enum TaskDeckMergeError: LocalizedError {
     case unstable, timer, unresolved, changed, duplicateSteps, overlap, cannotWrite, incompleteSeries, partialWrite, invalidChain
-    case splitSeries(String)
+    case splitSeries(String), missingPrerequisites
 
     var errorDescription: String? {
         switch self {
+        case .missingPrerequisites: return "Review the missing prerequisites or confirm keeping these tasks blocked."
         case .unstable: return "Use an exported TaskDeck backup with stable task and step IDs and creation dates."
         case .timer: return "Finish running or paused timers on both devices before sharing."
         case .unresolved: return "Choose a source for every field group or record."
@@ -402,6 +403,18 @@ struct TaskDeckFileMerge {
         let file: String
     }
 
+    struct ProjectChange: Identifiable {
+        let local: DeliveryProject
+        let file: DeliveryProject
+        var id: String { "project-" + local.id.uuidString }
+    }
+
+    struct LinkReview {
+        var missing = [String]()
+        var include = Set<UUID>()
+    }
+
+    let projectChanges: [ProjectChange]
     let preview: TaskDeckImportPreview
     let conflicts: [Conflict]
     let newTasks: [TaskItem]
@@ -459,7 +472,25 @@ struct TaskDeckFileMerge {
             retained += local.count - (file.count - added.count)
             return added
         }
-        newTasks = try compare(preview.before.tasks, preview.after.tasks, tasks: true, title: { $0.title }, deleted: { $0.isDeleted })
+        // Shared metadata is reviewed once per project. Membership and prerequisites
+        // stay attached to their individual plans.
+        let here = Dictionary(preview.before.tasks.compactMap(\.project).map { ($0.id, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        var seen = Set<UUID>()
+        projectChanges = preview.after.tasks.compactMap { task in
+            guard let file = task.project, let local = here[file.id], seen.insert(file.id).inserted,
+                  file.name != local.name || file.deadlineAt != local.deadlineAt else { return nil }
+            return ProjectChange(local: local, file: file)
+        }
+        let byID = Dictionary(uniqueKeysWithValues: preview.after.tasks.map { ($0.id, $0) })
+        let normalizedLocal = preview.before.tasks.map { current -> TaskItem in
+            guard let prior = current.project, let file = byID[current.id]?.project, prior.id == file.id else { return current }
+            var item = current
+            item.project?.name = file.name
+            item.project?.deadlineAt = file.deadlineAt
+            return item
+        }
+        newTasks = try compare(normalizedLocal, preview.after.tasks, tasks: true, title: { $0.title }, deleted: { $0.isDeleted })
         newSessions = try compare(preview.before.sessions, preview.after.sessions, tasks: false, title: { $0.taskTitle }, deleted: { _ in false })
         conflicts = changes
         localOnly = retained
@@ -470,17 +501,59 @@ struct TaskDeckFileMerge {
         (task ? "task-" : "session-") + id.uuidString
     }
 
-    func resolve(_ choices: [String: Choice], excludingTasks: Set<UUID> = [],
-                 excludingSessions: Set<UUID> = []) throws -> TaskDeckImportPreview {
-        guard conflicts.allSatisfy({ $0.resolved(by: choices) }) else { throw TaskDeckMergeError.unresolved }
+    private func mergedTasks(_ choices: [String: Choice], excludingTasks: Set<UUID>) -> [TaskItem] {
         let byID = Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, $0) })
         let incoming = Dictionary(uniqueKeysWithValues: preview.after.tasks.map { ($0.id, $0) })
         let accepted = newTasks.filter { !excludingTasks.contains($0.id) }
-        let tasks = preview.before.tasks.map { item in
+        return preview.before.tasks.map { item in
             guard let conflict = byID[Self.key(true, item.id)], let file = incoming[item.id] else { return item }
             return conflict.combining(item, file, choices: choices)
         } + accepted
+    }
+
+    func projectReview(_ choices: [String: Choice], excludingTasks: Set<UUID>) -> LinkReview {
+        projectReview(for: mergedTasks(choices, excludingTasks: excludingTasks))
+    }
+
+    private func projectReview(for tasks: [TaskItem]) -> LinkReview {
+        let records = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        let additions = Dictionary(uniqueKeysWithValues: newTasks.map { ($0.id, $0) })
+        var review = LinkReview()
+        func include(_ id: UUID, project: UUID) {
+            guard records[id] == nil, let item = additions[id], !item.isDeleted,
+                  let step = item.project, step.id == project, review.include.insert(id).inserted else { return }
+            // A selected prerequisite may require an omitted ancestor.
+            for prior in step.requires { include(prior, project: project) }
+        }
+        for task in tasks where !task.isDeleted {
+            guard let step = task.project else { continue }
+            for id in step.requires {
+                let prior = records[id]
+                if prior?.project?.id == step.id && prior?.isDeleted == false { continue }
+                let title = prior?.title ?? additions[id]?.title ?? String(id.uuidString.prefix(8))
+                review.missing.append(task.title + " ← " + title)
+                include(id, project: step.id)
+            }
+        }
+        return review
+    }
+
+    func resolve(_ choices: [String: Choice], excludingTasks: Set<UUID> = [],
+                 excludingSessions: Set<UUID> = [], keepBlocked: Bool = false) throws -> TaskDeckImportPreview {
+        guard conflicts.allSatisfy({ $0.resolved(by: choices) }),
+              projectChanges.allSatisfy({ choices[$0.id] != nil }) else { throw TaskDeckMergeError.unresolved }
+        let headers = Dictionary(uniqueKeysWithValues: projectChanges.map {
+            ($0.local.id, choices[$0.id] == .file ? $0.file : $0.local)
+        })
+        var tasks = mergedTasks(choices, excludingTasks: excludingTasks)
+        for index in tasks.indices {
+            guard let item = tasks[index].project, let source = headers[item.id] else { continue }
+            tasks[index].project?.name = source.name
+            tasks[index].project?.deadlineAt = source.deadlineAt
+        }
+        guard keepBlocked || projectReview(for: tasks).missing.isEmpty else { throw TaskDeckMergeError.missingPrerequisites }
         if !excludingTasks.isEmpty {
+            let accepted = newTasks.filter { !excludingTasks.contains($0.id) }
             let selected = Set(accepted.map(\.id))
             for task in tasks {
                 if let next = task.generatedNextTaskID, excludingTasks.contains(next) {

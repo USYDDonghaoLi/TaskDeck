@@ -49,6 +49,7 @@ struct LogicCheck {
         try checkEstimateAndTimingArchive()
         try checkSubtasksSearchAndFilters()
         try checkCaptureAndSearchScope()
+        try checkProjectMergeReview()
         try checkSharedWriteCoordination()
         try checkSlotFocusGoal()
         try checkScheduledBlockFocus()
@@ -70,6 +71,59 @@ struct LogicCheck {
         try checkDeliveryRepair()
         try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
+    }
+
+    private static func checkProjectMergeReview() throws {
+        let id = UUID()
+        let due = ISO8601DateFormatter().date(from: "2027-05-17T09:00:00Z")!
+        var chain = [TaskItem]()
+        for name in ["Outline", "Draft", "Check"] {
+            var task = TaskItem(direction: "", title: name, estimatedMinutes: 15, createdAt: due)
+            task.project = DeliveryProject(id: id, name: "Original", deadlineAt: due,
+                                           requires: chain.last.map { [$0.id] } ?? [])
+            chain.append(task)
+        }
+        func review(_ local: [TaskItem], _ incoming: [TaskItem]) throws -> TaskDeckFileMerge {
+            let data = try TaskDeckArchiveCodec.encode(TaskDeckArchive(tasks: incoming, focusSessions: [], activeFocus: nil))
+            let preview = try TaskDeckImportPreview(data: data, before: TaskDeckImportState(tasks: local, sessions: [], active: nil))
+            return try TaskDeckFileMerge(data: data, preview: preview)
+        }
+        let subset = try review([], chain)
+        let omitted: Set<UUID> = [chain[0].id, chain[1].id]
+        let links = subset.projectReview([:], excludingTasks: omitted)
+        precondition(links.include == omitted && links.missing == ["Check ← Draft"])
+        do {
+            _ = try subset.resolve([:], excludingTasks: omitted)
+            preconditionFailure("Missing prerequisites need explicit confirmation")
+        } catch TaskDeckMergeError.missingPrerequisites {}
+        let partial = try subset.resolve([:], excludingTasks: omitted, keepBlocked: true)
+        precondition(partial.after.tasks.count == 1 && partial.after.tasks[0].isBlocked(in: partial.after.tasks))
+        do {
+            _ = try subset.sharedData(partial)
+            preconditionFailure("Partial project merge must not rewrite the source")
+        } catch TaskDeckMergeError.partialWrite {}
+        var incoming = chain
+        for i in incoming.indices {
+            incoming[i].project?.name = "Revised"
+            incoming[i].project?.deadlineAt = due.addingTimeInterval(3600)
+        }
+        incoming[0].title = "New title"
+        let merge = try review(chain, incoming)
+        precondition(merge.projectChanges.count == 1 && merge.conflicts.count == 1)
+        let key = merge.projectChanges[0].id
+        let field = merge.conflicts[0].id
+        do {
+            _ = try merge.resolve([field: .file])
+            preconditionFailure("Project metadata must be reviewed")
+        } catch TaskDeckMergeError.unresolved {}
+        let file = try merge.resolve([key: .file, field: .local])
+        precondition(file.after.tasks.allSatisfy { $0.project?.name == "Revised" })
+        precondition(file.after.tasks.first?.title == "Outline" && file.after.tasks.last?.project?.requires == [chain[1].id])
+        let local = try merge.resolve([key: .local, field: .file])
+        precondition(local.after.tasks.allSatisfy { $0.project?.deadlineAt == due })
+        precondition(local.after.tasks.first?.title == "New title")
+        let data = try merge.sharedData(local)
+        _ = try TaskDeckArchiveCodec.decode(data)
     }
 
     private static func checkRepeatSchedules() throws {

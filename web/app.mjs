@@ -1,5 +1,5 @@
 import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repeatMask, repeatPreview, occurrenceMove, keepSample, serializeDeck, dayKey, tasksFor, saveTask, toggleTask, skipOccurrence, trashTask, restoreTask,
-  previewFileMerge, resolveFileMerge, mergeHistoryWarnings, pauseForHandoff, readSharedFile, verifySharedFile, updateSharedFile,
+  previewFileMerge, resolveFileMerge, reviewMergeProjects, mergeHistoryWarnings, pauseForHandoff, readSharedFile, verifySharedFile, updateSharedFile,
   decodeWorkspace, snapshotTiming, withoutSamples, serializeRecovery, previewWorkspaceImport, previewWorkspaceRestore, replaceWorkspace, discardRecovery,
   workspaceUpdate, withStorageLock, saveWorkspace, dailyPreferences, dailyReview, setDailyPriorities, toggleDailyCarry, previewBatchEdit, applyBatchEdit,
   focusStart, focusPause, focusStop, elapsed, focusedSeconds, budget, estimateReview,
@@ -3839,7 +3839,7 @@ async function openFileMerge(form, file) {
 }
 
 function fileMergeDialog(preview, file, handle) {
-  const {additions, conflicts, localOnly, identical, source} = preview;
+  const {additions, conflicts, projectChanges, localOnly, identical, source} = preview;
   const revision = saved;
   const local = tr('This device', '本机'), remote = tr('File', '文件');
   const label = row => (row.deletedAt ? ui('Trash') + ' · ' : '') + esc(row.title ?? row.taskTitle);
@@ -3913,12 +3913,21 @@ function fileMergeDialog(preview, file, handle) {
   const incoming = rows.map(({row,field}) => field + '-' + row.id);
   const taskCount = additions.tasks.length;
   const excludedRows = data => new Set(incoming.filter(id => !data.has(id)));
-  const canUpdate = localOnly > 0 || conflicts.length > 0;
+  const canUpdate = localOnly > 0 || conflicts.length > 0 || projectChanges.length > 0;
+  const headerView = p => esc(p.name) + ' · ' + esc(projectClock(p.deadlineAt));
   const form = dialog(tr('Review merge', '核对合并内容'), `
     <div class="recordSummary"><strong>${esc(file.name)}</strong>
       <p id="mergeTotals" role="status"></p>
       <p id="historyWarning" class="isLate" role="alert" hidden></p>
-      <p>${tr('Only here', '本机独有')} ${localOnly} · ${tr('Identical', '相同')} ${identical} · ${tr('Conflicts', '冲突')} ${conflicts.length}</p></div>
+      <p>${tr('Only here', '本机独有')} ${localOnly} · ${tr('Identical', '相同')} ${identical} · ${tr('Conflicts', '冲突')} ${conflicts.length + projectChanges.length}</p></div>
+    ${projectChanges.map(change => `<section class="recordSummary">
+      <strong>${tr('Project name and deadline','项目名称和交付时间')}</strong>
+      <p>${tr('Applies to all members. Check task details and prerequisites separately.','所有成员使用同一来源。任务内容和前置关系仍可单独核对。')}</p>
+      <p>${local} · ${headerView(change.here)}<br>${remote} · ${headerView(change.incoming)}</p>
+      <label>${tr('Project source','项目来源')}<select name="${esc(change.key)}" required>
+        <option value="">${tr('Choose source','选择来源')}</option>
+        <option value="local">${local}</option><option value="file">${remote}</option>
+      </select></label></section>`).join('')}
     ${incoming.length ? `<details open class="recordSummary"><summary>${tr('Only in this file', '仅文件中存在')} · ${incoming.length}</summary>
       <p>${tr('Choose tasks and focus records separately. Check records to add their time to reports.', '任务与专注记录分别选择。勾选的专注记录将计入报告。')}</p>
       <div><button type="button" class="small" id="mergeAll">${tr('Select all', '全选')}</button>
@@ -3931,6 +3940,12 @@ function fileMergeDialog(preview, file, handle) {
       <p id="partialMerge" hidden>${tr('Partial merge only changes this device. The source file stays intact.', '部分合并仅更新本机，不会改写或替换源文件。')}</p>` : ''}
     <p>${tr('Only a Trash marker carries a deletion. Permanently removed records may return from another copy. Budgets and sample data stay separate.', '仅回收站标记会传递删除状态。永久删除的记录可能从另一份副本重新出现。预算和示例数据各自保留。')}</p>
     ${conflicts.map(conflictView).join('')}
+    <section id="mergeMissing" class="recordSummary" hidden>
+      <strong class="isLate">${tr('Task ← Missing prerequisite','任务 ← 缺失的前置任务')}</strong>
+      <ul></ul>
+      <button type="button" class="small" id="mergeInclude"></button>
+      <label class="inline"><input type="checkbox" name="keepBlocked">${tr('Keep blocked and repair links later','确认保留阻塞状态，稍后修复前置关系')}</label>
+    </section>
     ${canUpdate ? `<label class="inline"><input type="checkbox" name="share">${handle
         ? tr('Also update this shared file if needed. Save the original in Settings.', '如有本机变更，一并更新共享文件。原文件保存在设置中。')
         : tr('Download the merged JSON for the other device', '下载合并后的 JSON，用于另一端')}</label>` : ''}
@@ -3946,7 +3961,7 @@ function fileMergeDialog(preview, file, handle) {
       try {
         const excluded = excludedRows(data);
         const result = resolveFileMerge(state, preview, data, Boolean(handle && share), excluded,
-          {name:file.name, replaceOriginal:data.has('replaceOriginal')});
+          {name:file.name, replaceOriginal:data.has('replaceOriginal'), keepBlocked:data.has('keepBlocked')});
         if (result.updateFile && await handle.requestPermission({mode:'readwrite'}) !== 'granted') {
           error(tr('Write access denied. Clear the update option to merge locally.', '未获得写入权限。取消更新共享文件即可仅在本机合并。'));
           return false;
@@ -3986,12 +4001,27 @@ function fileMergeDialog(preview, file, handle) {
     button.onclick = () => {
       const record = button.closest('[data-record-conflict]');
       for (const select of record.querySelectorAll('select')) select.value = button.dataset.use;
+      updateTotals();
     };
   }
   const inputs = [...form.querySelectorAll('[data-merge-row]')];
   const warningLabels = [...form.querySelectorAll('[data-history-warning]')];
-  const updateTotals = () => {
+  const updateTotals = event => {
+    if (event?.target !== form.elements.keepBlocked) form.elements.keepBlocked.checked = false;
     const data = new FormData(form);
+    const {missing,include} = reviewMergeProjects(state, preview, data, excludedRows(data));
+    const section = form.querySelector('#mergeMissing');
+    section.hidden = !missing.length;
+    section.querySelector('ul').innerHTML = missing.slice(0,10).map(item =>
+      `<li>${esc(item.task)} ← ${esc(item.prior)}</li>`).join('') +
+      (missing.length > 10 ? `<li>+${missing.length-10}</li>` : '');
+    const add = form.querySelector('#mergeInclude');
+    add.hidden = !include.size;
+    add.textContent = tr('Include prerequisites', '补选前置任务') + ' · ' + include.size;
+    add.onclick = () => {
+      for (const id of include) form.elements.namedItem('tasks-' + id).checked = true;
+      updateTotals();
+    };
     const warnings = mergeHistoryWarnings(state, preview, data);
     const warningText = warning => (warning.duplicate ? tr('Possible duplicate','疑似重复') : tr('Time overlap','时段重叠')) +
       tr(' · Local ', ' · 本机 ') + warning.local.taskTitle + ' · ' + recordLocal(warning.local.startedAt).replace('T',' ');
@@ -4005,7 +4035,7 @@ function fileMergeDialog(preview, file, handle) {
     problem.hidden = !blocked;
     problem.textContent = blocked ? blocked.incoming.taskTitle + ' · ' + warningText(blocked) +
       tr('. Deselect it or keep the local record.', '。请取消选择或改用本机记录。') : '';
-    form.querySelector('button[type="submit"]').disabled = Boolean(blocked);
+    form.querySelector('button[type="submit"]').disabled = Boolean(blocked || (missing.length && !data.has('keepBlocked')));
     let tasks = 0, sessions = 0, seconds = 0;
     inputs.forEach((input, i) => {
       if (!input.checked) return;
