@@ -1440,6 +1440,7 @@ function reviewScope() {
 
 function overlapLabel(review) {
   return review.details.map(item => {
+    if (item.source === 'dependency') return tr('Check project order or schedule the prerequisite first.','请核对项目顺序，或先安排前置任务。');
     const name = item.source === 'focus' ? tr('Running timer','运行中计时')
       : item.source === 'calendar' ? tr('Calendar busy time','日历忙时') : item.title;
     return name + ' · ' + tr('Overlap ', '重叠 ') + minutes(item.minutes);
@@ -2942,6 +2943,7 @@ function openSmartPlan(preselected = []) {
             : task.dueAt ? span(scheduleParts(task)) : tr('Inbox','收件箱');
           const result = held ? tr('Started booking or fixed repeat · unchanged','已开始或固定重复计划 · 保留原时段')
             : fullyTracked ? tr('Estimate reached · unchanged','已达估时 · 保留原计划')
+            : !start && task.project ? tr('Check project order, prerequisites and open time · unchanged','请核对前置任务、项目顺序和空档 · 保留原计划')
             : !start && affectedParts ? before+'<br>'+tr('No continuous gap preserves block lengths and order · unchanged',
               '没有足够的连续空档保留各段时长和顺序，原计划不变')
             : !start ? (options.split ? tr('No room for all parts within block limits · unchanged','分段时长或空档不足 · 保留原计划')

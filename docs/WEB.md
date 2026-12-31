@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 4.0.0 (Build 68) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.0.1 (Build 69) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.0.1 · Keep prerequisites in order during rescheduling
+
+Smart schedule places prerequisites before urgent successors. Select an unscheduled prerequisite or book it first. Review project order warnings before manual moves.
 
 ### 4.0.0 · Preview project delivery before booking time
 

@@ -64,6 +64,7 @@ struct LogicCheck {
         try checkCompletionStreak()
         checkLanguagePreference()
         checkDeliveryForecast()
+        checkProjectOrder()
         try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
@@ -3965,4 +3966,35 @@ extension LogicCheck {
         precondition(forecast(records, busy: meeting).first?.reason == "locked")
     }
 
+}
+
+extension LogicCheck {
+    private static func checkProjectOrder() {
+        let calendar = DayStamp.gregorian(.gmt)
+        let day = calendar.startOfDay(for: DayStamp.date("2027-03-05", calendar: calendar)!)
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        let id = UUID()
+        var draft = TaskItem(direction: "", title: "Draft", estimatedMinutes: 30, dueAt: at(540))
+        var proof = TaskItem(direction: "", title: "Proof", estimatedMinutes: 15, priority: .urgent, dueAt: at(570))
+        draft.project = DeliveryProject(id: id, name: "Launch", deadlineAt: at(630), requires: [])
+        proof.project = DeliveryProject(id: id, name: "Launch", deadlineAt: at(630), requires: [draft.id])
+        let tasks = [draft, proof]
+        func preview(_ ids: Set<UUID>, _ options: ScheduleOptions = ScheduleOptions()) -> [SmartPlacement] {
+            SmartSchedule.preview(tasks: tasks, ids: ids, day: day, startMinute: 540, endMinute: 720,
+                                  now: at(480), calendar: calendar, options: options)
+        }
+        precondition(preview([proof.id])[0].start == at(570))
+        precondition(Planner.repeatReview(for: proof, at: at(510), tasks: tasks, now: at(480),
+                                          calendar: calendar).violatesOrder)
+        for protect in [false,true] {
+            var options = ScheduleOptions()
+            options.protectDeadlines = protect
+            options.remaining = protect
+            options.busy = [DateInterval(start: at(540), end: at(585))]
+            let result = preview([draft.id,proof.id], options)
+            precondition(result.first { $0.id == draft.id }?.start == at(585))
+            precondition(result.first { $0.id == proof.id }?.start == at(615))
+            precondition(preview([draft.id], options)[0].start == nil)
+        }
+    }
 }

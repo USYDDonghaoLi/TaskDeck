@@ -70,11 +70,12 @@ enum Planner {
         var alternative: Date?
         var details: [Overlap] = []
         var waiting = false
+        var violatesOrder = false
         var calendarUnavailable = false
         var proposed: DateInterval?
         var calendarSpans: [DateInterval] = []
         var firm: [RepeatReservation] { hits.filter { !$0.task.recurrenceFromCompletion } }
-        var requiresApproval: Bool { !firm.isEmpty || !details.isEmpty || waiting || calendarUnavailable }
+        var requiresApproval: Bool { !firm.isEmpty || !details.isEmpty || waiting || violatesOrder || calendarUnavailable }
 
         func minutes(for hit: RepeatReservation) -> Int {
             guard let proposed else { return 0 }
@@ -94,6 +95,8 @@ enum Planner {
         let holds = repeats(others, in: bounds, now: now, calendar: calendar)
         let hits = holds.filter { $0.start < end && $0.end > start }
         var review = RepeatReview(hits: hits, waiting: task.isWaiting(at: start), proposed: DateInterval(start: start, end: end))
+        let limits = SmartSchedule.dependencies(task, tasks, moving: [], now: now) { $0.scheduleParts }
+        review.violatesOrder = start < limits.earliest || end > limits.latest
         func overlap(_ from: Date, _ to: Date) -> TimeInterval {
             max(0, min(end, to).timeIntervalSince(max(start, from)))
         }
@@ -129,7 +132,8 @@ enum Planner {
             guard let candidate = slot(on: start, minute: minute, calendar: calendar),
                   candidate > start, candidate >= now, !task.isWaiting(at: candidate) else { continue }
             let finish = candidate.addingTimeInterval(Double(task.estimatedMinutes) * 60)
-            guard finish <= dayEnd else { break }
+            guard finish <= dayEnd && finish <= limits.latest else { break }
+            if candidate < limits.earliest { continue }
             if !obstacles.contains(where: { $0.start < finish && $0.end > candidate }) {
                 review.alternative = candidate
                 break
@@ -545,6 +549,39 @@ enum SmartSchedule {
         return affected.intersection(eligible)
     }
 
+    static func dependencies(_ task: TaskItem, _ tasks: [TaskItem], moving: Set<UUID>, now: Date,
+                             parts: (TaskItem) -> [ScheduledPart]) -> (earliest: Date, latest: Date) {
+        var earliest = Date.distantPast, latest = Date.distantFuture
+        guard let project = task.project else { return (earliest,latest) }
+        for id in project.requires {
+            guard let prior = tasks.first(where: { $0.id == id && $0.project?.id == project.id && !$0.isDeleted }) else {
+                return (.distantFuture,latest)
+            }
+            if prior.isCompleted { continue }
+            guard let end = parts(prior).last?.end, end > now else { return (.distantFuture,latest) }
+            earliest = max(earliest,end)
+        }
+        for item in tasks where !item.isDeleted && !item.isCompleted && item.project?.id == project.id
+            && item.project?.requires.contains(task.id) == true && !moving.contains(item.id) {
+            if let start = parts(item).first?.startAt { latest = min(latest,start) }
+        }
+        return (earliest, latest)
+    }
+
+    private static func prerequisiteOrder(_ rows: [SmartPlacement]) -> [SmartPlacement] {
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id,$0) })
+        var seen = Set<UUID>(), result = [SmartPlacement]()
+        func append(_ row: SmartPlacement) {
+            guard seen.insert(row.id).inserted else { return }
+            for id in row.task.project?.requires ?? [] {
+                if let prior = byID[id] { append(prior) }
+            }
+            result.append(row)
+        }
+        for row in rows { append(row) }
+        return result
+    }
+
     static func preview(tasks: [TaskItem], ids: Set<UUID>, day: Date, startMinute: Int, endMinute: Int,
                         now: Date, calendar: Calendar, options: ScheduleOptions = ScheduleOptions(),
                         sessions: [FocusSession] = []) -> [SmartPlacement] {
@@ -666,7 +703,9 @@ enum SmartSchedule {
         // Solve in isolation. A speculative swap is accepted only when every
         // booking released up front can be replaced, including all split parts.
         func solve(_ orderedRows: [SmartPlacement], keep: Bool, swap: Bool = false, prefer: Bool = true) -> [SmartPlacement]? {
-            var result = orderedRows
+            var result = prerequisiteOrder(orderedRows)
+            let moving = Set(result.filter { !$0.held && remaining($0.task) > 0 }.map(\.id))
+            var placed = Set<UUID>()
             var occupied = bookings
             if swap {
                 for row in result where !row.held && row.affectedParts.isEmpty && remaining(row.task) > 0 {
@@ -683,9 +722,21 @@ enum SmartSchedule {
                     for (id, parts) in occupied where id != task.id {
                         busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })
                     }
-                    var candidates = task.availableAt.map { date in slots.filter { $0.start >= date } } ?? slots
+                    let limits = dependencies(task, tasks, moving: moving, now: now) { prior in
+                        if moving.contains(prior.id) && !placed.contains(prior.id) { return [] }
+                        return occupied[prior.id] ?? []
+                    }
+                    let begin = max(task.availableAt ?? .distantPast,limits.earliest)
+                    guard limits.latest > begin else { continue }
+                    var candidates = slots.compactMap { slot -> DateInterval? in
+                        guard slot.start >= begin, slot.start < limits.latest else { return nil }
+                        return DateInterval(start: slot.start, end: min(slot.end,limits.latest))
+                    }
                     if !result[index].affectedParts.isEmpty {
-                        if let repaired = repair(result[index], slots: candidates, busy: busy) {
+                        if let repaired = repair(result[index], slots: candidates, busy: busy),
+                           let first = repaired.first, let last = repaired.last,
+                           first.startAt >= limits.earliest, last.end <= limits.latest {
+                            placed.insert(task.id)
                             released = released || repaired != task.plannedBlocks
                             occupied[task.id] = repaired
                             result[index].start = repaired.first?.startAt
@@ -693,8 +744,10 @@ enum SmartSchedule {
                         }
                         continue
                     }
-                    if keep, let original = task.dueAt, !task.isWaiting(at: original),
+                    if keep, let original = task.dueAt, original >= begin,
+                       let end = task.scheduleParts.last?.end, end <= limits.latest,
                        fitsOriginal(task.scheduleParts, minutes: minutes, busy: busy) {
+                        placed.insert(task.id)
                         result[index].start = task.dueAt
                         result[index].plannedBlocks = task.plannedBlocks
                         continue
@@ -728,6 +781,7 @@ enum SmartSchedule {
                             continue
                         }
                         if task.dueAt != nil && parts != task.scheduleParts { released = true }
+                        placed.insert(task.id)
                         occupied[task.id] = parts + projected
                         result[index].start = first.startAt
                         result[index].plannedBlocks = parts.count == 1 && minutes == task.estimatedMinutes ? [] : parts
@@ -738,6 +792,12 @@ enum SmartSchedule {
             }
             if swap && result.contains(where: { $0.task.dueAt != nil && !$0.held && !$0.fullyTracked && $0.start == nil }) {
                 return nil
+            }
+            // A selected successor may have kept its old booking after a failed move.
+            for row in result where row.task.project != nil && row.moves {
+                let bounds = dependencies(row.task, tasks, moving: [], now: now) { occupied[$0.id] ?? [] }
+                guard let parts = occupied[row.id], let first = parts.first, let last = parts.last,
+                      first.startAt >= bounds.earliest, last.end <= bounds.latest else { return nil }
             }
             return result
         }
@@ -790,7 +850,7 @@ enum SmartSchedule {
             for row in best where row.moves { occupied[row.id] = row.projected.scheduleParts }
             for index in best.indices where best[index].moves && best[index].affectedParts.isEmpty {
                 let row = best[index], task = row.task
-                guard task.dueAt != nil, !late(task, calendar: local) || late(row.projected, calendar: local) else { continue }
+                guard task.project == nil, task.dueAt != nil, !late(task, calendar: local) || late(row.projected, calendar: local) else { continue }
                 var busy = blocked
                 for (id, parts) in occupied where id != task.id {
                     busy.append(contentsOf: parts.map { DateInterval(start: $0.startAt, end: $0.end) })

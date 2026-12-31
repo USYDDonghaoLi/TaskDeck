@@ -718,6 +718,8 @@ export function repeatMoveReview(deck, task, start, busy = [], now = new Date(),
     obstacles.push(timer);
     if (overlaps(timer)) details.push({source:'focus',id:active.taskID,until:timer.to,minutes:minutes(timer)});
   }
+  const bounds = dependencyBounds(task,deck.tasks,t=>scheduleParts(t).map(spanOf),new Set(),now);
+  if (from < bounds.earliest || to > bounds.latest) details.push({source:'dependency',...bounds});
   const waiting = isWaiting(task,from);
   const needsApproval = !!(firm.length || details.length || waiting);
   const approval = needsApproval ? JSON.stringify([from,to,waiting && task.availableAt,firm,details,calendar.filter(overlaps)]) : null;
@@ -727,7 +729,8 @@ export function repeatMoveReview(deck, task, start, busy = [], now = new Date(),
       const slot = plannerSlot(day,i), begin = Date.parse(slot);
       if (!slot || begin <= from || begin < +now || isWaiting(task,begin)) continue;
       const finish = begin + task.estimatedMinutes*60000;
-      if (finish > dayEnd) break;
+      if (finish > dayEnd || finish > bounds.latest) break;
+      if (begin < bounds.earliest) continue;
       if (!obstacles.some(h=>h.from < finish && begin < h.to)) {
         alternative = slot;
         break;
@@ -1806,6 +1809,39 @@ export function affectedBookings(deck, day, now = new Date(), options = {}) {
   return [...eligible].filter(id => affected.has(id));
 }
 
+// A saved future booking can stand in for a prerequisite that was not selected.
+// A missing, deleted or unfinished past step must be reviewed first.
+function dependencyBounds(task, tasks, parts, moving, now) {
+  let earliest = -Infinity, latest = Infinity;
+  if (task.project) {
+    for (const id of task.project.requires) {
+      const prior = tasks.find(t => t.id === id && t.project?.id === task.project.id && !t.deletedAt);
+      if (prior?.completedAt) continue;
+      const end = prior && parts(prior)?.at(-1)?.to;
+      earliest = Math.max(earliest, end > +now ? end : Infinity);
+    }
+    for (const t of tasks) {
+      if (t.deletedAt || t.completedAt || t.project?.id !== task.project.id ||
+          !t.project.requires.includes(task.id) || moving.has(t.id)) continue;
+      latest = Math.min(latest,parts(t)?.[0]?.from ?? Infinity);
+    }
+  }
+  return {earliest,latest};
+}
+
+function prerequisiteOrder(rows) {
+  const byID = new Map(rows.map(r => [r.task.id,r]));
+  const ordered = [], seen = new Set();
+  function add(row) {
+    if (!row || seen.has(row.task.id)) return;
+    seen.add(row.task.id);
+    for (const id of row.task.project?.requires ?? []) add(byID.get(id));
+    ordered.push(row);
+  }
+  rows.forEach(add);
+  return ordered;
+}
+
 export function smartPreview(deck, ids, day, startMinute, endMinute, now = new Date(), preferences = {}) {
   const options = {...scheduleDefaults, ...preferences};
   if (options.protectDeadlines) options.reserveRepeats = options.remaining = true;
@@ -1912,7 +1948,9 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
   // A swap may temporarily free selected bookings. Reject the whole candidate
   // if any of those bookings cannot be placed in full.
   function solve(ordered, keep, swap = false, prefer = true) {
-    const result = ordered.map(row => ({...row}));
+    const result = prerequisiteOrder(ordered).map(row => ({...row}));
+    const moving = new Set(result.filter(r=>!r.held && remaining(r.task)>0).map(r=>r.task.id));
+    const placed = new Set();
     const occupied = new Map(bookings);
     if (swap) for (const row of result) {
       if (!row.held && !row.affectedParts && remaining(row.task) > 0) occupied.delete(row.task.id);
@@ -1926,19 +1964,28 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
         if (minutes <= 0) { row.fullyTracked = true; continue; }
         const busy = blocked.slice();
         for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
-        const earliest = task.availableAt ? Date.parse(task.availableAt) : -Infinity;
-        let candidates = task.availableAt ? slots.filter(slot => slot.from >= earliest) : slots;
+        const bounds = dependencyBounds(task,deck.tasks,
+          t=>moving.has(t.id) && !placed.has(t.id) ? null : occupied.get(t.id),moving,now);
+        const earliest = Math.max(task.availableAt ? Date.parse(task.availableAt) : -Infinity,bounds.earliest);
+        let candidates = slots.filter(slot => slot.from >= earliest && slot.from < bounds.latest);
+        if (Number.isFinite(bounds.latest)) candidates = candidates.map(s=>({...s,to:Math.min(s.to,bounds.latest)}));
+        if (bounds.earliest === Infinity || bounds.latest <= earliest) continue;
+
         if (row.affectedParts) {
           const repaired = repair(row,candidates,busy);
-          if (repaired) {
+          if (repaired && Date.parse(repaired[0].startAt) >= bounds.earliest &&
+              spanOf(repaired.at(-1)).to <= bounds.latest) {
             if (JSON.stringify(repaired) !== JSON.stringify(task.plannedBlocks)) released = true;
+            placed.add(task.id);
             occupied.set(task.id,repaired.map(spanOf));
             row.start = repaired[0].startAt;
             row.plannedBlocks = repaired;
           }
           continue;
         }
-        if (keep && task.dueAt && !isWaiting(task,date(task.dueAt)) && fitsOriginal(scheduleParts(task),minutes,busy)) {
+        if (keep && task.dueAt && Date.parse(task.dueAt) >= earliest &&
+            spanOf(scheduleParts(task).at(-1)).to <= bounds.latest && fitsOriginal(scheduleParts(task),minutes,busy)) {
+          placed.add(task.id);
           row.start = task.dueAt;
           row.plannedBlocks = task.plannedBlocks;
           continue;
@@ -1970,6 +2017,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
             continue;
           }
           if (task.dueAt && JSON.stringify(parts) !== JSON.stringify(scheduleParts(task))) released = true;
+          placed.add(task.id);
           occupied.set(task.id,holds);
           row.start = parts[0].startAt;
           if (parts.length !== 1 || minutes !== task.estimatedMinutes) row.plannedBlocks = parts;
@@ -1979,12 +2027,19 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       if (!released || swap) break;
     }
     if (swap && result.some(r => r.task.dueAt && !r.held && !r.fullyTracked && !r.start)) return null;
+    // A selected successor may have failed to move. Recheck the actual result.
+    for (const row of result) {
+      if (!row.task.project || !scheduleMoves(row)) continue;
+      const b = dependencyBounds(row.task,deck.tasks,t=>occupied.get(t.id),new Set(),now);
+      const spans = occupied.get(row.task.id);
+      if (spans[0].from < b.earliest || spans.at(-1).to > b.latest) return null;
+    }
     return result;
   }
   if (!options.protectDeadlines) {
-    const normal = solve(rows,false);
+    const normal = solve(rows,false) ?? rows;
     if (hours.preferred.size) {
-      const fallback = solve(rows,false,false,false);
+      const fallback = solve(rows,false,false,false) ?? rows;
       if (fallback.filter(r=>r.start).length > normal.filter(r=>r.start).length) return fallback;
     }
     return normal;
@@ -2001,7 +2056,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     }
     return [late,unplaced,moved];
   }
-  let best = solve(rows,true), bestScore = score(best);
+  let best = solve(rows,true) ?? rows, bestScore = score(best);
   function consider(candidate) {
     if (!candidate) return;
     const value = score(candidate);
@@ -2025,7 +2080,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     for (const row of best) if (scheduleMoves(row)) occupied.set(row.task.id,scheduleParts(project(row)).map(spanOf));
     for (const row of best) {
       const task = row.task;
-      if (row.affectedParts || !scheduleMoves(row) || !task.dueAt || (lateBooking(task) && !lateBooking(project(row)))) continue;
+      if (task.project || row.affectedParts || !scheduleMoves(row) || !task.dueAt || (lateBooking(task) && !lateBooking(project(row)))) continue;
       const busy = blocked.slice();
       for (const [id,parts] of occupied) if (id !== task.id) busy.push(...parts);
       if (!isWaiting(task,date(task.dueAt)) && fitsOriginal(scheduleParts(task),remaining(task),busy)) {

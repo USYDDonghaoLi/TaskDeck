@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.0.1 (Build 69) - Keep prerequisites in order during rescheduling
+
+Smart schedule places prerequisites before urgent successors. Select an unscheduled prerequisite or book it first. Review project order warnings before manual moves.
+
 ## 4.0.0 (Build 68) - Preview project delivery before booking time
 
 Open Projects and group one-time tasks with a precise deadline and prerequisites. Preview 14 days in one daily window, including weekends. Compare keeping other bookings with moving one eligible task when it helps. Check the latest start, work left at the deadline and projected finish. Review before applying, and undo within the open project view. The calculation uses separate trial hours and loaded calendar events, without updating external calendars. A missing prerequisite blocks suggestions. Project backups require version 4.

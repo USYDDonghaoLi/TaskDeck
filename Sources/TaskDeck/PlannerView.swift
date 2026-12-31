@@ -233,6 +233,9 @@ extension Planner.RepeatReview {
         } else if showScope {
             lines.append(CalendarAvailability.shared.scope(language))
         }
+        if violatesOrder {
+            lines.append(language.text("请核对项目顺序，或先安排前置任务。", "Check project order or schedule the prerequisite first."))
+        }
         if waiting {
             lines.append(language.text("计划早于最早可开始时间。", "Plan is before the earliest start."))
         }
@@ -1580,6 +1583,9 @@ struct SmartScheduleView: View {
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(placement.moves ? DeckTheme.cyan : DeckTheme.muted)
                 if !placement.moves { Text(language.text("不变", "Unchanged")) }
+            } else if task.project != nil && !placement.held && !placement.fullyTracked {
+                Text(language.text("请核对前置任务、项目顺序和空档，原计划不变。", "Check project order, prerequisites and open time. Kept in place."))
+                    .foregroundStyle(DeckTheme.warning)
             } else if !placement.affectedParts.isEmpty && !placement.fullyTracked {
                 Text(language.text("没有足够的连续空档保留各段时长和顺序，原计划不变。",
                                    "No continuous gap preserves block lengths and order. Kept the original plan."))
