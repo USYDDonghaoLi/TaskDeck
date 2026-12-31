@@ -653,7 +653,7 @@ final class TaskStore: ObservableObject {
         }).subtracting([start]).sorted()
         let otherDays = days.map { ($0, DailyPlan(tasks: projected, on: $0, calendar: local, budgetMinutes: budgetMinutes)) }
         var range: DateInterval?
-        if options.protectDeadlines || placements.contains(where: { !$0.affectedParts.isEmpty }) {
+        if options.protectDeadlines || placements.contains(where: { !$0.affectedParts.isEmpty || ($0.moves && $0.task.project != nil) }) {
             guard let end = local.date(byAdding: .day, value: options.days, to: start) else { throw SmartScheduleError.stale }
             range = DateInterval(start: start.addingTimeInterval(-Double(options.workHours.buffer) * 60), end: end)
         }
@@ -703,6 +703,13 @@ final class TaskStore: ObservableObject {
                       return added.allSatisfy { $0.startAt >= now && !row.task.isWaiting(at: $0.startAt) }
                   }) else {
                 throw SmartScheduleError.stale
+            }
+            let replacements = Dictionary(uniqueKeysWithValues: moved.map { ($0.id, $0) })
+            let proposed = current.tasks.map { replacements[$0.id] ?? $0 }
+            for task in moved where task.project != nil {
+                let limits = SmartSchedule.dependencies(task, proposed, moving: [], now: now) { $0.scheduleParts }
+                guard let first = task.scheduleParts.first, let last = task.scheduleParts.last,
+                      first.startAt >= limits.earliest, last.end <= limits.latest else { throw SmartScheduleError.stale }
             }
             return moved
         }

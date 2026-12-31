@@ -233,6 +233,9 @@ extension Planner.RepeatReview {
         } else if showScope {
             lines.append(CalendarAvailability.shared.scope(language))
         }
+        if let risk = deliveryRisk {
+            lines.append(risk.name + language.text(" · 晚于交付时间 ", " · Past delivery ") + PlannerText.stamp(risk.deadlineAt, calendar: calendar))
+        }
         if violatesOrder {
             lines.append(language.text("请核对项目顺序，或先安排前置任务。", "Check project order or schedule the prerequisite first."))
         }
@@ -1608,6 +1611,15 @@ struct SmartScheduleView: View {
                         .foregroundStyle(DeckTheme.warning)
                 }
             }
+            if let project = task.project {
+                let end = proposed.scheduleParts.last?.end
+                let delay = end.map { Int(ceil($0.timeIntervalSince(project.deadlineAt) / 60)) } ?? 0
+                let status = end == nil ? language.text(" · 尚未安排", " · Unscheduled")
+                    : delay > 0 ? language.format(" · 晚交 %d 分钟", " · Late by %d min", delay) : ""
+                Text(project.name + language.text(" · 交付 ", " · Deliver by ")
+                     + PlannerText.stamp(project.deadlineAt, calendar: calendar) + status)
+                    .foregroundStyle(delay > 0 || end == nil ? DeckTheme.warning : DeckTheme.muted)
+            }
             if let deadline = task.deadlineDay {
                 let last = proposed.deadlineReference
                 let late = last.map { DayStamp.string($0, calendar: calendar) > deadline } ?? false
@@ -1638,7 +1650,12 @@ struct SmartScheduleView: View {
                 Spacer()
                 Button(language.text("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
                 if let preview {
-                    Button(language.format("确认移动 %d 项", "Move %d tasks", preview.moves.count)) { apply(preview) }
+                    let late = preview.moves.contains { row in
+                        guard let project = row.task.project, let end = row.projected.scheduleParts.last?.end else { return false }
+                        return end > project.deadlineAt
+                    }
+                    Button(late ? language.text("确认晚交并应用", "Accept late finish and apply")
+                           : language.format("确认移动 %d 项", "Move %d tasks", preview.moves.count)) { apply(preview) }
                         .disabled(preview.moves.isEmpty)
                         .buttonStyle(.borderedProminent)
                         .tint(DeckTheme.cyan)

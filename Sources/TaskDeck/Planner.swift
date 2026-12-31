@@ -71,11 +71,12 @@ enum Planner {
         var details: [Overlap] = []
         var waiting = false
         var violatesOrder = false
+        var deliveryRisk: DeliveryProject?
         var calendarUnavailable = false
         var proposed: DateInterval?
         var calendarSpans: [DateInterval] = []
         var firm: [RepeatReservation] { hits.filter { !$0.task.recurrenceFromCompletion } }
-        var requiresApproval: Bool { !firm.isEmpty || !details.isEmpty || waiting || violatesOrder || calendarUnavailable }
+        var requiresApproval: Bool { !firm.isEmpty || !details.isEmpty || waiting || violatesOrder || deliveryRisk != nil || calendarUnavailable }
 
         func minutes(for hit: RepeatReservation) -> Int {
             guard let proposed else { return 0 }
@@ -97,6 +98,7 @@ enum Planner {
         var review = RepeatReview(hits: hits, waiting: task.isWaiting(at: start), proposed: DateInterval(start: start, end: end))
         let limits = SmartSchedule.dependencies(task, tasks, moving: [], now: now) { $0.scheduleParts }
         review.violatesOrder = start < limits.earliest || end > limits.latest
+        if let project = task.project, end > project.deadlineAt { review.deliveryRisk = project }
         func overlap(_ from: Date, _ to: Date) -> TimeInterval {
             max(0, min(end, to).timeIntervalSince(max(start, from)))
         }
@@ -132,7 +134,7 @@ enum Planner {
             guard let candidate = slot(on: start, minute: minute, calendar: calendar),
                   candidate > start, candidate >= now, !task.isWaiting(at: candidate) else { continue }
             let finish = candidate.addingTimeInterval(Double(task.estimatedMinutes) * 60)
-            guard finish <= dayEnd && finish <= limits.latest else { break }
+            guard finish <= dayEnd && finish <= limits.latest && finish <= (task.project?.deadlineAt ?? .distantFuture) else { break }
             if candidate < limits.earliest { continue }
             if !obstacles.contains(where: { $0.start < finish && $0.end > candidate }) {
                 review.alternative = candidate
@@ -502,10 +504,16 @@ enum SmartSchedule {
         return task.scheduleParts.contains { $0.startAt <= now && $0.end > now }
     }
 
+    private static func bookingLimit(_ task: TaskItem, calendar: Calendar) -> Date {
+        let dayEnd = task.deadlineDay.flatMap { DayStamp.date($0, calendar: calendar) }
+            .flatMap { calendar.dateInterval(of: .day, for: $0)?.end }
+        return min(task.project?.deadlineAt ?? .distantFuture, dayEnd ?? .distantFuture)
+    }
+
     private static func late(_ task: TaskItem, calendar: Calendar) -> Bool {
-        guard let deadline = task.deadlineDay else { return false }
+        guard task.project != nil || task.deadlineDay != nil else { return false }
         guard let end = task.scheduleParts.last?.end else { return true }
-        return DayStamp.string(end.addingTimeInterval(-1), calendar: calendar) > deadline
+        return end > bookingLimit(task, calendar: calendar)
     }
 
     static func affected(tasks: [TaskItem], activeID: UUID?, day: Date, now: Date, calendar: Calendar,
@@ -638,8 +646,7 @@ enum SmartSchedule {
             let affected = task.plannedBlocks.filter { part in
                 guard part.startAt > now, part.startAt < rangeEnd, part.end > rangeStart else { return false }
                 if task.isWaiting(at: part.startAt) || options.workHours.outside(part, calendar: local) { return true }
-                if options.protectDeadlines, let deadline = task.deadlineDay,
-                   DayStamp.string(part.lastOccupiedSecond, calendar: local) > deadline { return true }
+                if options.protectDeadlines, part.end > bookingLimit(task, calendar: local) { return true }
                 let from = max(rangeStart, part.startAt), to = min(rangeEnd, part.end)
                 if blocked.contains(where: { $0.start < to && $0.end > from }) { return true }
                 return bookings.contains { id, parts in
@@ -802,7 +809,7 @@ enum SmartSchedule {
             return result
         }
 
-        guard options.protectDeadlines else {
+        guard options.protectDeadlines || rows.contains(where: { $0.task.project != nil }) else {
             let normal = solve(rows, keep: false) ?? rows
             if !options.workHours.preferred.isEmpty,
                let fallback = solve(rows, keep: false, prefer: false),
@@ -810,34 +817,37 @@ enum SmartSchedule {
             return normal
         }
         let byDeadline = rows.sorted { a, b in
-            if a.task.deadlineDay != b.task.deadlineDay {
-                return (a.task.deadlineDay ?? "z") < (b.task.deadlineDay ?? "z")
-            }
+            let lhs = bookingLimit(a.task, calendar: local), rhs = bookingLimit(b.task, calendar: local)
+            if lhs != rhs { return lhs < rhs }
             return ordered(a.task, b.task)
         }
-        func score(_ plan: [SmartPlacement]) -> (Int, Int, Int) {
+        func score(_ plan: [SmartPlacement]) -> (Int, Int, TimeInterval, Int) {
+            var delay: TimeInterval = 0
             var lateCount = 0, unplaced = 0, moved = 0
             for row in plan where !row.held && !row.fullyTracked {
                 if late(row.projected, calendar: local) { lateCount += 1 }
+                if let deadline = row.task.project?.deadlineAt, let end = row.projected.scheduleParts.last?.end {
+                    delay += max(0, end.timeIntervalSince(deadline))
+                }
                 if row.start == nil { unplaced += 1 }
-                if row.moves && row.task.dueAt != nil { moved += 1 }
+                if options.protectDeadlines && row.moves && row.task.dueAt != nil { moved += 1 }
             }
-            return (lateCount, unplaced, moved)
+            return (lateCount, unplaced, delay, moved)
         }
-        var best = solve(rows, keep: true) ?? rows
+        var best = solve(rows, keep: options.protectDeadlines) ?? rows
         var bestScore = score(best)
         func compare(_ candidate: [SmartPlacement]?) {
             guard let candidate else { return }
             let value = score(candidate)
             if value < bestScore { best = candidate; bestScore = value }
         }
-        if bestScore != (0, 0, 0) {
+        if bestScore != (0, 0, 0, 0) {
             if !options.workHours.preferred.isEmpty {
                 compare(solve(rows, keep: true, prefer: false))
                 compare(solve(byDeadline, keep: false, prefer: false))
             }
             compare(solve(rows, keep: false))
-            compare(solve(byDeadline, keep: true))
+            if options.protectDeadlines { compare(solve(byDeadline, keep: true)) }
             compare(solve(byDeadline, keep: false))
             if rows.contains(where: { !$0.held && $0.task.dueAt != nil }) {
                 compare(solve(byDeadline, keep: false, swap: true))
@@ -845,7 +855,7 @@ enum SmartSchedule {
         }
         // A deadline swap can pull unrelated tasks forward. Restore each
         // original booking that still fits without losing an on-time finish.
-        if bestScore.2 > 0 {
+        if bestScore.3 > 0 {
             var occupied = bookings
             for row in best where row.moves { occupied[row.id] = row.projected.scheduleParts }
             for index in best.indices where best[index].moves && best[index].affectedParts.isEmpty {

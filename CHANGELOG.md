@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.0.2 (Build 70) - Protect precise delivery times
+
+Smart schedule compares task deadlines and project delivery times. Review the project, delivery time and projected delay before accepting late moves. Manual moves warn about late finishes too.
+
 ## 4.0.1 (Build 69) - Keep prerequisites in order during rescheduling
 
 Smart schedule places prerequisites before urgent successors. Select an unscheduled prerequisite or book it first. Review project order warnings before manual moves.

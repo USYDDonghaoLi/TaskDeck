@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 4.0.1 (Build 69) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.0.2 (Build 70) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.0.2 · Protect precise delivery times
+
+Smart schedule compares task deadlines and project delivery times. Review the project, delivery time and projected delay before accepting late moves. Manual moves warn about late finishes too.
 
 ### 4.0.1 · Keep prerequisites in order during rescheduling
 
@@ -46,7 +50,7 @@ When editing a repeat, choose Only this occurrence to keep the usual reminder, e
 
 Choose the handoff JSON export to carry a matching focus block and remaining seconds. The receiving device pauses by default. If the block no longer matches, the timer is restored without a block. Regular JSON omits block metadata.
 
-Both clients read archive versions 1 through 8. Ordinary backups use version 5 by default, 6 when they need a one-off recurrence origin, and 7 when any task has an earliest start. An explicit handoff with a valid block uses version 8 and preserves all other task fields. Use the same release on both devices. Pause the source timer before transferring to avoid running two copies. Import the file as a backup, review the replacement and resume on the receiving device. A merge does not hand off a running timer. The file does not link the two workspaces.
+Both clients read archive versions 1 through 10. Version 9 preserves series timing and version 10 preserves projects. Ordinary backups use version 5 by default, 6 when they need a one-off recurrence origin, and 7 when any task has an earliest start. An explicit handoff with a valid block uses version 8 and preserves all other task fields. Use the same release on both devices. Pause the source timer before transferring to avoid running two copies. Import the file as a backup, review the replacement and resume on the receiving device. A merge does not hand off a running timer. The file does not link the two workspaces.
 
 ### 3.21.0 · Respect earliest start times when planning
 

@@ -64,7 +64,7 @@ struct LogicCheck {
         try checkCompletionStreak()
         checkLanguagePreference()
         checkDeliveryForecast()
-        checkProjectOrder()
+        try checkProjectOrder()
         try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
@@ -3969,7 +3969,7 @@ extension LogicCheck {
 }
 
 extension LogicCheck {
-    private static func checkProjectOrder() {
+    @MainActor private static func checkProjectOrder() throws {
         let calendar = DayStamp.gregorian(.gmt)
         let day = calendar.startOfDay(for: DayStamp.date("2027-03-05", calendar: calendar)!)
         func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
@@ -3995,6 +3995,32 @@ extension LogicCheck {
             precondition(result.first { $0.id == draft.id }?.start == at(585))
             precondition(result.first { $0.id == proof.id }?.start == at(615))
             precondition(preview([draft.id], options)[0].start == nil)
+        }
+        let root = temporaryRoot("OrderGuard")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("store.sqlite3")
+        try TaskDatabase(url: url).replaceTasks(tasks)
+        let store = TaskStore(databaseURL: url, calendar: calendar)
+        let pending = try store.previewSchedule(ids: [proof.id], day: day, startMinute: 600, endMinute: 720,
+                                                budgetMinutes: 480, now: at(560))
+        precondition(pending.moves.first?.start == at(600))
+        do {
+            try store.applySchedule(pending, now: at(575))
+            preconditionFailure("Accepted a preview after a prerequisite expired")
+        } catch SmartScheduleError.stale {}
+        let other = TaskItem(direction: "", title: "Other", estimatedMinutes: 60, priority: .urgent)
+        var delivery = TaskItem(direction: "", title: "Delivery", estimatedMinutes: 45)
+        delivery.project = DeliveryProject(id: id, name: "Launch", deadlineAt: at(600), requires: [])
+        for protect in [false, true] {
+            var options = ScheduleOptions()
+            options.protectDeadlines = protect
+            let plan = SmartSchedule.preview(tasks: [other, delivery], ids: [delivery.id, other.id], day: day,
+                                             startMinute: 540, endMinute: 720, now: at(480), calendar: calendar, options: options)
+            precondition(plan.first { $0.id == delivery.id }?.start == at(540))
+        }
+        for minute in [555,556] {
+            let review = Planner.repeatReview(for: delivery, at: at(minute), tasks: [delivery], now: at(480), calendar: calendar)
+            precondition(review.requiresApproval == (minute == 556))
         }
     }
 }

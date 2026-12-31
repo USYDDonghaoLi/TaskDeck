@@ -1440,6 +1440,7 @@ function reviewScope() {
 
 function overlapLabel(review) {
   return review.details.map(item => {
+    if (item.source === 'delivery') return item.project+' · '+reminderLabel(item.deadline)+' · '+tr('Late by ','晚交 ')+minutes(item.minutes);
     if (item.source === 'dependency') return tr('Check project order or schedule the prerequisite first.','请核对项目顺序，或先安排前置任务。');
     const name = item.source === 'focus' ? tr('Running timer','运行中计时')
       : item.source === 'calendar' ? tr('Calendar busy time','日历忙时') : item.title;
@@ -2828,6 +2829,7 @@ function openSmartPlan(preselected = []) {
   };
   let proposal;
   const output = $('#scheduleResult'), submit = form.querySelector('[type=submit]');
+  const normalSubmit = submit.textContent;
   const dayFields = [...form.querySelectorAll('[data-hours=day]')];
   const preferenceFields = [...form.querySelectorAll('[data-hours=preference]')];
   function readHours() {
@@ -2932,6 +2934,9 @@ function openSmartPlan(preselected = []) {
         }).join('') + rows.map(({task,start,fullyTracked,held,affectedParts}) => {
           const parts = scheduleParts(changed.get(task.id) ?? task);
           const last = parts.at(-1);
+          const delay = task.project && last ? Math.ceil((Date.parse(last.startAt)+last.minutes*60000-Date.parse(task.project.deadlineAt))/60000) : 0;
+          const delivery = task.project ? '<br>'+esc(task.project.name)+' · '+tr('Deliver by ','交付 ')+esc(reminderLabel(task.project.deadlineAt))
+            + (delay > 0 ? ' · '+tr('Late by ','晚交 ')+minutes(delay) : !last ? ' · '+tr('Unscheduled','尚未安排') : '') : '';
           const late = last && task.deadlineDay && lastOccupiedDay(last.startAt,last.minutes) > task.deadlineDay;
           const available = task.availableAt ? '<br>' + tr('Earliest start ','最早可开始 ') + esc(reminderLabel(task.availableAt)) : '';
           const risk = deadlineBeforeAvailability(task) ? '<br>'+tr('Deadline is before the earliest start','截止日早于最早可开始时间') : '';
@@ -2949,9 +2954,14 @@ function openSmartPlan(preselected = []) {
             : !start ? (options.split ? tr('No room for all parts within block limits · unchanged','分段时长或空档不足 · 保留原计划')
               : tr('No continuous slot in work hours · unchanged','工作时间内缺少连续空档 · 保留原计划'))
             : (changed.has(task.id) ? before+' →<br>' : tr('Unchanged','无需调整')+'<br>') + span(parts);
-          return `<div class="smartRow"><span>${esc(task.title)}</span><strong class="${late || risk || !start?'late':''}">${result}${available}${risk}${late?' · '+tr('Past deadline','超出截止日'):''}</strong></div>`;
+          return `<div class="smartRow"><span>${esc(task.title)}</span><strong class="${late || delay > 0 || risk || !start?'late':''}">${result}${available}${delivery}${risk}${late?' · '+tr('Past deadline','超出截止日'):''}</strong></div>`;
         }).join('');
       proposal = {day,startMinute,endMinute,rows,options,context:scheduleContext(state.deck)};
+      const lateMoves = [...changed.values()].some(t=>{
+        const last = t.project && scheduleParts(t).at(-1);
+        return last && Date.parse(last.startAt)+last.minutes*60000 > Date.parse(t.project.deadlineAt);
+      });
+      submit.textContent = lateMoves ? tr('Accept late finish and apply','确认晚交并应用') : normalSubmit;
       submit.disabled = !moves.length;
     } catch (e) { output.textContent = ui(e.message); }
   }

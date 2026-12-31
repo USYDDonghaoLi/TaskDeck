@@ -720,6 +720,8 @@ export function repeatMoveReview(deck, task, start, busy = [], now = new Date(),
   }
   const bounds = dependencyBounds(task,deck.tasks,t=>scheduleParts(t).map(spanOf),new Set(),now);
   if (from < bounds.earliest || to > bounds.latest) details.push({source:'dependency',...bounds});
+  if (task.project && to > Date.parse(task.project.deadlineAt)) details.push({source:'delivery',project:task.project.name,
+    deadline:task.project.deadlineAt,minutes:Math.ceil((to-Date.parse(task.project.deadlineAt))/60000)});
   const waiting = isWaiting(task,from);
   const needsApproval = !!(firm.length || details.length || waiting);
   const approval = needsApproval ? JSON.stringify([from,to,waiting && task.availableAt,firm,details,calendar.filter(overlaps)]) : null;
@@ -729,7 +731,7 @@ export function repeatMoveReview(deck, task, start, busy = [], now = new Date(),
       const slot = plannerSlot(day,i), begin = Date.parse(slot);
       if (!slot || begin <= from || begin < +now || isWaiting(task,begin)) continue;
       const finish = begin + task.estimatedMinutes*60000;
-      if (finish > dayEnd || finish > bounds.latest) break;
+      if (finish > dayEnd || finish > bounds.latest || (task.project && finish > Date.parse(task.project.deadlineAt))) break;
       if (begin < bounds.earliest) continue;
       if (!obstacles.some(h=>h.from < finish && begin < h.to)) {
         alternative = slot;
@@ -1764,10 +1766,15 @@ function heldBooking(task, now, protectDeadlines) {
   return scheduleParts(task).some(p => Date.parse(p.startAt) <= +now && (protectDeadlines || spanOf(p).to > +now));
 }
 
+function bookingLimit(task) {
+  return Math.min(task.project ? Date.parse(task.project.deadlineAt) : Infinity,
+    task.deadlineDay ? (plannerBounds(task.deadlineDay)?.end ?? Infinity) : Infinity);
+}
+
 function lateBooking(task) {
-  if (!task.deadlineDay) return false;
+  if (!task.deadlineDay && !task.project) return false;
   const last = scheduleParts(task).at(-1);
-  return !last || dayKey(new Date(spanOf(last).to - 1000)) > task.deadlineDay;
+  return !last || spanOf(last).to > bookingLimit(task);
 }
 
 // Only select scheduled, movable future tasks. Locks and the running or paused
@@ -1901,7 +1908,7 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       const span = spanOf(part);
       if (span.from <= +now || span.from >= rangeEnd || span.to <= rangeStart) return false;
       if (isWaiting(task,span.from) || outsideHours(hours,span)) return true;
-      if (options.protectDeadlines && task.deadlineDay && dayKey(new Date(span.to - 1000)) > task.deadlineDay) return true;
+      if (options.protectDeadlines && span.to > bookingLimit(task)) return true;
       const from = Math.max(rangeStart,span.from), to = Math.min(rangeEnd,span.to);
       const hits = b => b.from < to && b.to > from;
       if (blocked.some(hits)) return true;
@@ -2036,7 +2043,8 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     }
     return result;
   }
-  if (!options.protectDeadlines) {
+  const hasDelivery = rows.some(r=>r.task.project);
+  if (!options.protectDeadlines && !hasDelivery) {
     const normal = solve(rows,false) ?? rows;
     if (hours.preferred.size) {
       const fallback = solve(rows,false,false,false) ?? rows;
@@ -2044,19 +2052,21 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
     }
     return normal;
   }
-  const byDeadline = rows.slice().sort((a,b) => compare(a.task.deadlineDay || 'z',b.task.deadlineDay || 'z'));
+  const byDeadline = rows.slice().sort((a,b) => bookingLimit(a.task) - bookingLimit(b.task));
   function score(plan) {
-    let late = 0, unplaced = 0, moved = 0;
+    let late = 0, unplaced = 0, moved = 0, delay = 0;
     for (const row of plan) {
       if (row.held || row.fullyTracked) continue;
       const task = row.start ? {...row.task,dueAt:row.start,plannedBlocks:row.plannedBlocks} : row.task;
       if (lateBooking(task)) late++;
+      const last = task.project && scheduleParts(task).at(-1);
+      if (last) delay += Math.max(0,spanOf(last).to-Date.parse(task.project.deadlineAt));
       if (!row.start) unplaced++;
-      if (row.task.dueAt && scheduleMoves(row)) moved++;
+      if (options.protectDeadlines && row.task.dueAt && scheduleMoves(row)) moved++;
     }
-    return [late,unplaced,moved];
+    return [late,unplaced,delay,moved];
   }
-  let best = solve(rows,true) ?? rows, bestScore = score(best);
+  let best = solve(rows,options.protectDeadlines) ?? rows, bestScore = score(best);
   function consider(candidate) {
     if (!candidate) return;
     const value = score(candidate);
@@ -2069,12 +2079,12 @@ export function smartPreview(deck, ids, day, startMinute, endMinute, now = new D
       consider(solve(byDeadline,false,false,false));
     }
     consider(solve(rows,false));
-    consider(solve(byDeadline,true));
+    if (options.protectDeadlines) consider(solve(byDeadline,true));
     consider(solve(byDeadline,false));
     if (rows.some(r => !r.held && r.task.dueAt)) consider(solve(byDeadline,false,true));
   }
   // Keep unrelated bookings when a swap could otherwise pull them forward.
-  if (bestScore[2]) {
+  if (bestScore[3]) {
     const occupied = new Map(bookings);
     const project = row => ({...row.task,dueAt:row.start,plannedBlocks:row.plannedBlocks});
     for (const row of best) if (scheduleMoves(row)) occupied.set(row.task.id,scheduleParts(project(row)).map(spanOf));
@@ -2120,7 +2130,7 @@ export function applySmartPlan(deck, proposal, now = new Date(), currentBusy = p
   }
   const undo = items.map((item,i) => ({task:structuredClone(item.task), before:item.before,
     origin:item.origin, anchor:item.anchor, beforeBlocks:structuredClone(item.beforeBlocks), conflicts:previous[i]}));
-  if (options?.protectDeadlines || moves.some(row => row.affectedParts)) {
+  if (options?.protectDeadlines || moves.some(row => row.affectedParts || row.task.project)) {
     undo[0].guard = {context:scheduleContext(deck),busy:structuredClone(currentBusy),focusUntil};
   }
   return undo;
