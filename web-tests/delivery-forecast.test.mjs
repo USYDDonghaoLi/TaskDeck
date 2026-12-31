@@ -132,10 +132,11 @@ test('preserve completed sessions on undo, refuse out-of-date changes, and keep 
   assert.equal(deck.tasks[3].plannedBlocks.length,0);
   const changed = structuredClone(deck);
   changed.tasks[0].title = 'Other';
-  assert.throws(()=>undoDelivery(changed,undo));
-  focusStart(deck,initial[0].id,at(9));
-  focusStop(deck,at(9,5));
-  undoDelivery(deck,undo);
+  assert.throws(()=>undoDelivery(changed,undo,[],undefined,at(8,10)));
+  assert.throws(()=>undoDelivery(deck,undo,[],undefined,at(9,5)));
+  focusStart(deck,initial[0].id,at(8,10));
+  focusStop(deck,at(8,15));
+  undoDelivery(deck,undo,[],undefined,at(8,20));
   assert.deepEqual(deck.tasks,initial);
   assert.equal(deck.focusSessions.at(-1).durationSeconds,300);
   assert.throws(()=>applyDelivery(deck,preview,0,[],undefined,now));

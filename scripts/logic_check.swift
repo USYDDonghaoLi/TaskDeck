@@ -66,6 +66,7 @@ struct LogicCheck {
         checkDeliveryForecast()
         try checkProjectOrder()
         checkDeliveryHours()
+        try checkDeliveryRepair()
         try checkDeliveryStorage()
         print("TaskDeck storage, migration, backup, editing, planning, timeline, reminders, deadlines, repeats, quick entry, slots, focus history, widget and JSON checks passed")
     }
@@ -3906,7 +3907,11 @@ extension LogicCheck {
         let moved = try db.loadTasks()
         precondition(moved.map(\.dueAt) == [at(9),at(9,30),at(11),at(11,30)])
         precondition(moved[3].plannedBlocks.isEmpty)
-        try store.undoDelivery(undo, busy: [], focusUntil: nil)
+        do {
+            try store.undoDelivery(undo, busy: [], focusUntil: nil, now: at(9,5))
+            preconditionFailure("Restored a project after work started")
+        } catch SmartScheduleError.cannotUndo {}
+        try store.undoDelivery(undo, busy: [], focusUntil: nil, now: at(8,20))
         precondition(store.tasks == saved)
         store.delete(saved[2])
         var reduced = links
@@ -3916,6 +3921,79 @@ extension LogicCheck {
         let restored = store.restore(store.tasks[2])!
         precondition(restored.project?.name == "Release" && restored.project?.requires == [second.id])
         precondition(restored.project?.deadlineAt == exact && restored.isBlocked(in: store.tasks))
+    }
+
+    @MainActor
+    private static func checkDeliveryRepair() throws {
+        let root = temporaryRoot("TaskDeckDeliveryRepair")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("db.sqlite3")
+        let zone = DayStamp.gregorian(.gmt)
+        let day = zone.startOfDay(for: DayStamp.date("2027-03-05", calendar: zone)!)
+        func at(_ minute: Int) -> Date { day.addingTimeInterval(Double(minute * 60)) }
+        func part(_ start: Int, _ minutes: Int = 30) -> ScheduledPart { ScheduledPart(startAt: at(start), minutes: minutes) }
+        let id = UUID()
+        func step(_ name: String, _ estimate: Int, _ start: Int, _ requires: [UUID] = []) -> TaskItem {
+            var item = TaskItem(direction: "", title: name, estimatedMinutes: estimate, dueAt: at(start), createdAt: day)
+            item.project = DeliveryProject(id: id, name: "Issue", deadlineAt: at(810), requires: requires)
+            return item
+        }
+        var work = step("Draft", 60, 540)
+        work.plannedBlocks = [part(540),part(600)]
+        let proof = step("Proof", 30, 630, [work.id])
+        let other = step("Separate task", 30, 720)
+        let rules = ScheduleOptions(split: true, minimum: 15)
+        let busy = [DateInterval(start: at(570), end: at(630))]
+        func session(_ start: Int, _ minutes: Int) -> FocusSession {
+            FocusSession(taskID: work.id, taskTitle: work.title, direction: "", startedAt: at(start),
+                         endedAt: at(start + minutes), durationSeconds: minutes * 60)
+        }
+        func plan(_ now: Int, _ tracked: Int, _ events: [DateInterval]) -> DeliveryOption {
+            DeliveryPlanner.forecast(tasks: [work,proof,other], sessions: [session(540,tracked)], active: nil,
+                                     id: id, now: at(now), startMinute: 540, endMinute: 1020, busy: events,
+                                     calendar: zone, rules: rules)[0]
+        }
+        precondition(plan(580,20,busy).reason == "review")
+        precondition(plan(555,10,busy).reason == "review")
+        precondition(plan(555,15,busy).parts[work.id] == [part(540),part(630)])
+        precondition(plan(590,47,busy).parts[work.id] == [part(540),part(630,13)])
+        work.plannedBlocks = []
+        precondition(plan(555,15,[]).parts[proof.id] == [part(600)])
+        let live = DeliveryPlanner.forecast(tasks: [work], sessions: [session(540,15)], active: nil, id: id,
+                                            now: at(555), startMinute: 540, endMinute: 1020, busy: [], calendar: zone)[0]
+        precondition(live.finish == at(600) && live.latestStart == nil)
+        work.plannedBlocks = [part(540),part(600)]
+        work.scheduleLocked = true
+        precondition(plan(580,30,busy).reason == "locked")
+        precondition(plan(580,30,[]).parts[work.id] == work.plannedBlocks)
+        work.scheduleLocked = false
+
+        let db = try TaskDatabase(url: url)
+        let first = session(540,30), second = session(581,5)
+        let original = [work,proof,other]
+        try db.replaceTasks(original)
+        try db.replaceFocus(sessions: [first], active: nil)
+        let store = TaskStore(databaseURL: url, calendar: zone)
+        let preview = try store.previewDelivery(id: id, startMinute: 540, endMinute: 1020, busy: busy,
+                                                focusUntil: nil, now: at(580), rules: rules)
+        precondition(preview.options.count == 1 && store.tasks == original)
+        let choice = preview.options[0]
+        precondition(choice.parts[work.id] == [part(540),part(630)] && choice.shortage == 0)
+        precondition(choice.parts[proof.id] == [part(660)] && choice.parts[other.id] == [part(720)])
+        let undo = try store.applyDelivery(preview, index: 0, busy: busy, focusUntil: nil, now: at(580))
+        let moved = try db.loadTasks()
+        precondition(moved[0].dueAt == at(540) && moved[0].plannedBlocks == [part(540),part(630)])
+        do {
+            try store.undoDelivery(undo, busy: busy, focusUntil: nil, now: at(640))
+            preconditionFailure("Restored elapsed project work")
+        } catch SmartScheduleError.cannotUndo {}
+        let timer = ActiveFocus(taskID: work.id, taskTitle: work.title, direction: "", initiatedAt: at(581),
+                                estimatedMinutes: 60, runningSince: at(581), accumulatedSeconds: 0)
+        try db.saveActiveFocus(timer, matching: nil, reason: "repair-focus")
+        try db.finishFocus(second, matching: timer)
+        try store.undoDelivery(undo, busy: busy, focusUntil: nil, now: at(587))
+        let sessions = try db.loadFocusSessions()
+        precondition(store.tasks == original && sessions.count == 2 && sessions.contains(first) && sessions.contains(second))
     }
 
     private static func checkDeliveryHours() {

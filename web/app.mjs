@@ -4454,6 +4454,8 @@ function showDelivery(group,hours,preview,selectedIndex=null) {
     blocked:tr('Repair missing or circular prerequisites in Edit project.', '请在编辑项目中修复缺失或循环的前置关系。'),
     estimate:tr('An open task has used its estimate. Update its work left first.','有未完成任务已用完估时，请先更新剩余工时。'),
     active:tr('Finish the active project timer before planning.','请先结束此项目正在进行的计时。'),
+    review:tr('Review earlier blocks, tracked time and prerequisites. Missed or untracked time is never counted as done.',
+      '请核对已排时段、专注记录和前置任务。漏计或未做的时段不会自动算作完成。'),
     locked:tr('A locked or ongoing block cannot fit. Review the bookings and daily hours.','已固定或进行中的任务段无法安排，请检查原计划和每天的可用时段。'),
     bounds:tr('Use a deadline within 14 days and up to 128 unfinished steps.','交付时间应在未来 14 天内，未完成任务最多 128 项。'),
     capacity:tr('No full plan found. Check busy times, earliest starts, locks and individual deadlines.','未找到完整方案。请检查忙时、最早开始时间、固定安排和各任务截止日。')
@@ -4476,7 +4478,7 @@ function showDelivery(group,hours,preview,selectedIndex=null) {
       const changed = !seen.has(t.id) && previous.length && JSON.stringify(previous) !== JSON.stringify(choice.parts[t.id]);
       seen.add(t.id);
       return `<li class="projectBlock ${part.key===choice.moved?'projectShift':''}">
-        <time>${projectClock(part.startAt)} · ${minutes(part.minutes)}</time><strong>${esc(t.title)}${t.scheduleLocked ? tr(' · Locked',' · 已固定') : ''}</strong>
+        <time>${projectClock(part.startAt)} · ${minutes(part.minutes)}</time><strong>${esc(t.title)}${Date.parse(part.startAt)<preview.asOf ? tr(' · Kept',' · 保留') : t.scheduleLocked ? tr(' · Locked',' · 已固定') : ''}</strong>
         ${changed ? `<small>${tr('Previously ','原计划 ')}${previous.map(p=>projectClock(p.startAt)+' · '+minutes(p.minutes)).join(' / ')}</small>` : ''}
       </li>`;
     }).join('');
@@ -4486,6 +4488,9 @@ function showDelivery(group,hours,preview,selectedIndex=null) {
       ${choice.shortage ? `<p>${tr('Work left at deadline ','交付时还差 ')}${minutes(choice.shortage)}</p>` : ''}
       ${choice.latestStart ? `<p>${tr('Latest start ','最晚开工 ')}${projectClock(choice.latestStart)}</p>` : ''}
       ${moved ? `<p class="projectShift">${esc(moved.title)}<br>${projectClock(moved.dueAt)} → ${projectClock(choice.parts[moved.id][0].startAt)}</p>` : ''}
+      ${parts.some(p=>Date.parse(p.startAt)<preview.asOf)
+        ? `<p class="projectStatus">${tr('Remaining work uses recorded focus. Started blocks stay in place. Only future bookings change.',
+          '按专注记录计算剩余工时。保留已开始时段，只调整后续安排。')}</p>` : ''}
       <ol class="projectRows">${lines}</ol>
       ${reviewing ? '' : `<button type="button" class="secondary" data-plan-index="${i}">${tr('Review plan ','核对方案 ')}${code} ${icon('arrow')}</button>`}
     </article>`;

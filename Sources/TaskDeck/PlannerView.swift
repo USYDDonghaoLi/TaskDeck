@@ -2563,6 +2563,8 @@ struct DeliveryProjectsView: View {
         case "blocked": return language.text("请补齐前置任务并检查依赖。", "Check missing or blocked prerequisites.")
         case "estimate": return language.text("有任务估时已用完，请补充剩余工时。", "Update remaining work on tasks that have used their estimate.")
         case "active": return language.text("请先结束项目任务的计时再试排。", "Finish the active project timer before planning.")
+        case "review": return language.text("请核对已排时段、专注记录和前置任务。漏计或未做的时段不会自动算作完成。",
+                                            "Review earlier blocks, tracked time and prerequisites. Missed or untracked time is never counted as done.")
         case "bounds": return language.text("请检查交付时间和 14 天试排范围。", "Check the delivery time and 14-day horizon.")
         case "locked": return language.text("请在智能排期中检查锁定时段。", "Review locks in Smart schedule.")
         default: return language.text("当前时段内未找到完整方案。可扩大每日时段或调整交付时间。",
@@ -2612,6 +2614,11 @@ struct DeliveryProjectsView: View {
                     Text(language.text("最晚开始 · ", "Latest start · ") + PlannerText.stamp(latest, calendar: calendar))
                         .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.violet)
                 }
+                if let asOf = preview?.asOf, option.parts.values.contains(where: { ($0.first?.startAt ?? asOf) < asOf }) {
+                    Text(language.text("按专注记录计算剩余工时。保留已开始时段，只调整后续安排。",
+                                       "Remaining work uses recorded focus. Started blocks stay in place. Only future bookings change."))
+                        .font(.caption).foregroundStyle(DeckTheme.cyan)
+                }
                 Divider()
                 ForEach(parts, id: \.self) { id in
                     if let task = snapshot.first(where: { $0.id == id }) {
@@ -2620,7 +2627,9 @@ struct DeliveryProjectsView: View {
                         ForEach(option.parts[id] ?? [], id: \.self) { part in
                             let finish = calendar.isDate(part.startAt, inSameDayAs: part.end)
                                 ? PlannerText.localTime(part.end, calendar: calendar) : PlannerText.stamp(part.end, calendar: calendar)
-                            Text(PlannerText.stamp(part.startAt, calendar: calendar) + " – " + finish)
+                            let kept = part.startAt < (preview?.asOf ?? .distantPast)
+                            Text(PlannerText.stamp(part.startAt, calendar: calendar) + " – " + finish
+                                 + (kept ? language.text(" · 保留", " · Kept") : ""))
                                 .font(.caption.monospacedDigit()).foregroundStyle(DeckTheme.muted)
                         }
                     }

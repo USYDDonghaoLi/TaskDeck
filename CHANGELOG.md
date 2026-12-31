@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.2.0 (Build 72) - Replan remaining work without rewriting history
+
+Keep started blocks and recorded focus while replanning remaining work and affected successors. Stop project timers and review unaccounted past blocks first. Undo is limited to changes that have not started.
+
 ## 4.1.0 (Build 71) - Respect working windows in project forecasts
 
 Project forecasts use the smart schedule’s weekday windows, exceptions, lunch and post-event buffer. Override the daily window for one forecast and choose continuous work or a minimum block length.

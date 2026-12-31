@@ -1609,27 +1609,56 @@ enum DeliveryPlanner {
         var unsorted = pending.sorted { $0.id.uuidString < $1.id.uuidString }
         var ready = Set(members.filter(\.isCompleted).map(\.id))
         let ids = Set(pending.map(\.id))
+        // A missed standalone start can be moved. A split, a live booking or
+        // recorded work needs a repair that retains the original time line.
+        let repairing = pending.contains { task in
+            task.scheduleParts.contains { part in
+                part.startAt < now && (!task.plannedBlocks.isEmpty || part.end > now || seconds[task.id] != nil)
+            }
+        }
+        var history = [UUID: [ScheduledPart]](), affected = Set<UUID>()
+        var ongoing = [ScheduledPart]()
         var ordered = [Step]()
         while !unsorted.isEmpty {
             guard let index = unsorted.firstIndex(where: { ready.isSuperset(of: $0.project!.requires) }) else {
                 return [.failure("blocked")]
             }
             let task = unsorted.remove(at: index)
-            let work = task.estimatedMinutes - (seconds[task.id] ?? 0) / 60
-            guard work > 0 else { return [.failure("estimate")] }
+            let recorded = seconds[task.id] ?? 0
+            guard task.estimatedMinutes > recorded / 60 else { return [.failure("estimate")] }
             let bookings = task.scheduleParts
-            if !task.scheduleLocked && bookings.contains(where: { $0.startAt < now && ($0.end > now || bookings.count > 1) }) {
-                return [.failure("locked")]
-            }
+            let requires = task.project!.requires.filter(ids.contains)
+            var prefix = repairing ? bookings.filter { $0.startAt < now } : []
+            let future = Array(bookings.dropFirst(prefix.count))
+            let current = prefix.last.flatMap { $0.end > now ? $0 : nil }
+            // Elapsed reservations are not proof of work. Only the remaining
+            // whole minutes in a live block can cover unrecorded effort.
+            let liveMinutes = current.map { Int($0.end.timeIntervalSince(now) / 60) } ?? 0
+            if let current { ongoing.append(current) }
+            let elapsed = prefix.reduce(0) { $0 + $1.minutes } - liveMinutes
+            guard elapsed <= recorded / 60, prefix.isEmpty || requires.isEmpty else { return [.failure("review")] }
+            if !prefix.isEmpty || requires.contains(where: affected.contains) { affected.insert(task.id) }
+            let keep = task.scheduleLocked || (repairing && !affected.contains(task.id) && !future.isEmpty)
+            let work = task.estimatedMinutes - recorded / 60 - liveMinutes
+            if task.scheduleLocked && future.isEmpty && work > 0 { return [.failure("locked")] }
             var limit = horizon
             if let stamp = task.deadlineDay {
                 guard let day = DayStamp.date(stamp, calendar: local),
                       let end = local.dateInterval(of: .day, for: day)?.end else { return [.failure("bounds")] }
                 limit = min(end, horizon)
             }
-            ordered.append(Step(id: task.id, requires: task.project!.requires.filter(ids.contains), minutes: work,
-                                earliest: max(now, task.availableAt ?? now), fixed: task.scheduleLocked ? bookings : [],
-                                limit: limit))
+            if let current, work <= 0 {
+                // A live final block still determines when successors may begin.
+                guard !task.scheduleLocked || future.isEmpty else { return [.failure("locked")] }
+                prefix.removeLast()
+                ordered.append(Step(id: task.id, requires: [], minutes: current.minutes, earliest: current.startAt,
+                                    fixed: [current], limit: limit))
+            } else {
+                ordered.append(Step(id: task.id, requires: requires, minutes: work,
+                                    earliest: max(current?.end ?? now, task.availableAt ?? now),
+                                    fixed: keep ? future : [], limit: limit))
+            }
+            if !prefix.isEmpty { history[task.id] = prefix }
             ready.insert(task.id)
         }
 
@@ -1666,7 +1695,8 @@ enum DeliveryPlanner {
                 holds.append(Hold(owner: item.id, span: span))
             }
         }
-        let locks = pinned.values.flatMap(spans)
+        holds += spans(ongoing).map { Hold(owner: nil, span: $0) }
+        let locks = pinned.values.flatMap(spans).filter { $0.start >= now }
 
         func evaluate(moving item: TaskItem?, computeLatest: Bool) -> DeliveryOption {
             let omitted = item?.id
@@ -1696,7 +1726,7 @@ enum DeliveryPlanner {
                 shortage += max(0, step.minutes - covered)
             }
             var latest: Date?
-            if computeLatest, trial.finish <= deadline {
+            if computeLatest, !flexible.isEmpty || !locks.isEmpty, trial.finish <= deadline {
                 // Find the last feasible first minute without moving the chosen
                 // alternative again. Locked work bounds the search.
                 var low = Int(floor(now.timeIntervalSince1970 / 60))
@@ -1710,12 +1740,20 @@ enum DeliveryPlanner {
                 }
                 latest = Date(timeIntervalSince1970: Double(low) * 60)
             }
+            // Historical minutes belong in the write-back but not in the
+            // remaining-work total or the capacity available before delivery.
+            for (key, prefix) in history {
+                if let live = prefix.last, live.end > now {
+                    shortage += max(0, Int(ceil(live.end.timeIntervalSince(max(deadline, live.startAt)) / 60)))
+                }
+                trial.parts[key] = prefix + (trial.parts[key] ?? [])
+            }
             return DeliveryOption(parts: trial.parts, finish: trial.finish, latestStart: latest, shortage: shortage,
                                   moved: omitted, reason: nil)
         }
 
         let base = evaluate(moving: nil, computeLatest: !baseOnly)
-        if baseOnly { return [base] }
+        if baseOnly || repairing { return [base] }
         if let end = base.finish, end <= deadline { return [base] }
         // Try a bounded set of same-day deferrals, never another project, a
         // repeat, a running task, a custom reminder, a split or a lock.

@@ -1,6 +1,10 @@
 # TaskDeck Web
 
-TaskDeck Web 4.1.0 (Build 71) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+TaskDeck Web 4.2.0 (Build 72) is a bilingual English and Simplified Chinese trial of the macOS planner. It runs from one HTML file. It contains its own CSS, SVG and JavaScript, with no external fonts, trackers, accounts or backend.
+
+### 4.2.0 · Replan remaining work without rewriting history
+
+Keep started blocks and recorded focus while replanning remaining work and affected successors. Stop project timers and review unaccounted past blocks first. Undo is limited to changes that have not started.
 
 ### 4.1.0 · Respect working windows in project forecasts
 

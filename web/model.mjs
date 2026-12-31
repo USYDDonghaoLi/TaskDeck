@@ -3280,23 +3280,46 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
   const seconds = lifetimeFocusByTask(deck.focusSessions);
   const ready = new Set(members.filter(t => t.completedAt).map(t => t.id));
   const ids = new Set(pending.map(t => t.id)), ordered = [];
+  // A missed standalone start can move. Replan a started project in place.
+  const repairing = pending.some(task => scheduleParts(task).some(part => {
+    const {from,to} = spanOf(part);
+    return from < instant && (task.plannedBlocks.length || to > instant || seconds.has(task.id));
+  }));
+  const history = new Map(), affected = new Set(), ongoing = [];
   const unsorted = pending.slice().sort(byID);
   while (unsorted.length) {
     const index = unsorted.findIndex(t => t.project.requires.every(prior => ready.has(prior)));
     if (index < 0) return [failure('blocked')];
     const [task] = unsorted.splice(index,1);
-    const minutes = task.estimatedMinutes - Math.floor((seconds.get(task.id) ?? 0)/60);
-    if (minutes <= 0) return [failure('estimate')];
+    const recorded = seconds.get(task.id) ?? 0;
+    if (task.estimatedMinutes <= Math.floor(recorded/60)) return [failure('estimate')];
     const bookings = scheduleParts(task);
-    if (!task.scheduleLocked && bookings.some(part => {
-      const {from,to} = spanOf(part);
-      return from < instant && (to > instant || bookings.length > 1);
-    })) return [failure('locked')];
+    const requires = task.project.requires.filter(prior => ids.has(prior));
+    const prefix = repairing ? bookings.filter(p => spanOf(p).from < instant).map(p => ({...p})) : [];
+    const future = bookings.slice(prefix.length);
+    const current = prefix.length && spanOf(prefix.at(-1)).to > instant ? prefix.at(-1) : null;
+    // Elapsed reservations are not proof of work. Only the remaining
+    // whole minutes in a live block can cover unrecorded effort.
+    const liveMinutes = current ? Math.floor((spanOf(current).to-instant)/minuteMS) : 0;
+    if (current) ongoing.push(spanOf(current));
+    const elapsed = prefix.reduce((sum,p) => sum+p.minutes,0) - liveMinutes;
+    if (elapsed > Math.floor(recorded/60) || (prefix.length && requires.length)) return [failure('review')];
+    if (prefix.length || requires.some(prior => affected.has(prior))) affected.add(task.id);
+    const keep = task.scheduleLocked || (repairing && !affected.has(task.id) && future.length);
+    const minutes = task.estimatedMinutes - Math.floor(recorded/60) - liveMinutes;
+    if (task.scheduleLocked && !future.length && minutes > 0) return [failure('locked')];
     const limit = task.deadlineDay ? Math.min(horizon, plannerBounds(task.deadlineDay)?.end) : horizon;
     if (!Number.isFinite(limit)) return [failure('bounds')];
-    ordered.push({id:task.id, requires:task.project.requires.filter(prior => ids.has(prior)),
-      minutes, earliest:Math.max(instant,task.availableAt ? Date.parse(task.availableAt) : instant),
-      fixed:task.scheduleLocked ? bookings : [], limit});
+    if (current && minutes <= 0) {
+      if (task.scheduleLocked && future.length) return [failure('locked')];
+      prefix.pop();
+      ordered.push({id:task.id,requires:[],minutes:current.minutes,earliest:spanOf(current).from,fixed:[current],limit});
+    } else {
+      ordered.push({id:task.id,requires,minutes,
+        earliest:Math.max(current ? spanOf(current).to : instant,task.availableAt ? Date.parse(task.availableAt) : instant),
+        fixed:keep ? future : [],limit});
+    }
+    if (prefix.length) history.set(task.id,prefix);
     ready.add(task.id);
   }
 
@@ -3310,13 +3333,13 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
       if (first < step.earliest || spanOf(step.fixed.at(-1)).to > limit ||
           step.fixed.reduce((n,p) => n+p.minutes,0) < step.minutes) return [failure('locked')];
       pinned[step.id] = step.fixed.map(part => ({...part}));
-      locks.push(...step.fixed.map(spanOf));
+      locks.push(...step.fixed.map(spanOf).filter(h => h.from >= instant));
     } else flexible.push({...step,limit});
     for (const prior of step.requires) limits.set(prior, Math.min(limits.get(prior) ?? horizon,first ?? limit));
   }
   flexible.reverse().sort((a,b) => a.limit-b.limit);
   const outside = deck.tasks.filter(t => !t.completedAt && !t.deletedAt && t.project?.id !== id);
-  const holds = paddedBusy({busy},parseWorkHours(rules?.workHours));
+  const holds = paddedBusy({busy},parseWorkHours(rules?.workHours)).concat(ongoing);
   if (deck.activeFocus?.runningSince && focusUntil > instant) holds.push({from:instant,to:+focusUntil});
   for (const h of repeatReservations(outside,{start:instant,end:horizon},new Date(instant))) {
     if (!h.tentative) holds.push({from:h.from,to:h.to});
@@ -3415,7 +3438,7 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
       }
       shortage += Math.max(0,step.minutes-covered);
     }
-    if (computeLatest && trial.finish <= deadline) {
+    if (computeLatest && (flexible.length || locks.length) && trial.finish <= deadline) {
       let low = Math.floor(instant/minuteMS);
       let high = Math.floor(locks.reduce((end,h) => Math.min(end,h.from),deadline)/minuteMS);
       while (low < high) {
@@ -3425,11 +3448,17 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
       }
       latestStart = stamp(low*minuteMS);
     }
+    // Only restore history after evaluating the remaining capacity.
+    for (const [key,prefix] of history) {
+      const {from,to} = spanOf(prefix.at(-1));
+      if (to > instant) shortage += Math.max(0,Math.ceil((to-Math.max(deadline,from))/minuteMS));
+      trial.parts[key] = prefix.concat(trial.parts[key]);
+    }
     return {parts:trial.parts,finish:stamp(trial.finish),latestStart,shortage,moved:moving?.id ?? null,reason:null};
   }
 
   const base = evaluate(null,!baseOnly);
-  if (baseOnly) return [base];
+  if (baseOnly || repairing) return [base];
   if (base.finish && Date.parse(base.finish) <= deadline) return [base];
   const candidates = outside.filter(t => t.dueAt && Date.parse(t.dueAt) >= instant &&
     Date.parse(t.dueAt) < deadline && !t.project && t.id !== deck.activeFocus?.taskID &&
@@ -3516,7 +3545,7 @@ function deliverySnapshot(deck,busy,focusUntil) {
 }
 
 export function previewDelivery(deck,id,startMinute,endMinute,busy=[],focusUntil,now=new Date(),rules=null) {
-  return {id,startMinute,endMinute,rules:structuredClone(rules),snapshot:deliverySnapshot(deck,busy,focusUntil),
+  return {id,startMinute,endMinute,asOf:+now,rules:structuredClone(rules),snapshot:deliverySnapshot(deck,busy,focusUntil),
     history:JSON.stringify(deck.focusSessions),options:deliveryForecast(deck,id,now,startMinute,endMinute,busy,rules,focusUntil)};
 }
 
@@ -3538,10 +3567,19 @@ export function applyDelivery(deck,preview,index,busy=[],focusUntil,now=new Date
   });
   check(Object.keys(before).length > 0,'No schedule changes.');
   deck.tasks = proposed;
-  return {before,snapshot:deliverySnapshot(deck,busy,focusUntil)};
+  return {before,appliedAt:+now,snapshot:deliverySnapshot(deck,busy,focusUntil)};
 }
 
-export function undoDelivery(deck,undo,busy=[],focusUntil) {
+export function undoDelivery(deck,undo,busy=[],focusUntil,now=new Date()) {
   check(undo.snapshot === deliverySnapshot(deck,busy,focusUntil),'Review the latest project.');
-  deck.tasks = deck.tasks.map(task => undo.before[task.id] ? {...task,...undo.before[task.id]} : task);
+  const started = t => JSON.stringify(scheduleParts(t).filter(p => {
+    const {from} = spanOf(p);
+    return from >= undo.appliedAt && from < +now;
+  }));
+  deck.tasks = deck.tasks.map(task => {
+    if (!undo.before[task.id]) return task;
+    const restored = {...task,...undo.before[task.id]};
+    check(started(task) === started(restored),'Review the latest project.');
+    return restored;
+  });
 }

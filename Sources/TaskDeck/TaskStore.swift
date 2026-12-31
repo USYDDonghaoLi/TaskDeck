@@ -1491,6 +1491,7 @@ extension TaskStore {
 }
 
 struct DeliveryPreview {
+    let asOf: Date
     let options: [DeliveryOption]
     let rules: ScheduleOptions?
     fileprivate let state: TaskDatabase.ScheduleState
@@ -1504,6 +1505,7 @@ struct DeliveryPreview {
 
 struct DeliveryUndo {
     var projectID: UUID { preview.id }
+    fileprivate let appliedAt: Date
     fileprivate let original: [TaskItem]
     fileprivate let applied: [TaskItem]
     fileprivate let preview: DeliveryPreview
@@ -1554,7 +1556,7 @@ extension TaskStore {
         let options = DeliveryPlanner.forecast(tasks: state.tasks, sessions: state.sessions, active: state.active, id: id,
                                                now: now, startMinute: startMinute, endMinute: endMinute, busy: busy,
                                                calendar: calendar, rules: rules, focusUntil: focusUntil)
-        return DeliveryPreview(options: options, rules: rules, state: state, id: id, startMinute: startMinute, endMinute: endMinute,
+        return DeliveryPreview(asOf: now, options: options, rules: rules, state: state, id: id, startMinute: startMinute, endMinute: endMinute,
                                busy: busy, focusUntil: focusUntil, zone: calendar.timeZone.identifier)
     }
 
@@ -1584,15 +1586,23 @@ extension TaskStore {
             return updated
         }
         lastSchedule = nil
-        return DeliveryUndo(original: originals, applied: tasks, preview: preview)
+        return DeliveryUndo(appliedAt: now, original: originals, applied: tasks, preview: preview)
     }
 
-    func undoDelivery(_ undo: DeliveryUndo, busy: [DateInterval], focusUntil: Date?) throws {
+    func undoDelivery(_ undo: DeliveryUndo, busy: [DateInterval], focusUntil: Date?, now: Date = Date()) throws {
         guard busy == undo.preview.busy, focusUntil == undo.preview.focusUntil,
               calendar.timeZone.identifier == undo.preview.zone else { throw SmartScheduleError.cannotUndo }
         try changeSchedule(reason: "project-undo") { current in
             guard current.tasks == undo.applied, current.workspace == undo.preview.state.workspace,
                   current.active == undo.preview.state.active else { throw SmartScheduleError.cannotUndo }
+            // Compare only work that started since application. Previously
+            // missed bookings can still be restored without rewriting history.
+            let started: (ScheduledPart) -> Bool = { $0.startAt >= undo.appliedAt && $0.startAt < now }
+            for original in undo.original {
+                guard let applied = current.tasks.first(where: { $0.id == original.id }),
+                      applied.scheduleParts.filter(started) == original.scheduleParts.filter(started)
+                else { throw SmartScheduleError.cannotUndo }
+            }
             // The database operation restores scheduling columns only. Later sessions stay intact.
             return undo.original
         }
