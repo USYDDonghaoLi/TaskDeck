@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.6.0 (Build 76) - Review weekly commitments by project
+
+Weekly review and Markdown compare project commitments, current bookings, saved focus and unscheduled work. Forecasts use existing bookings without refreshing external calendars. Missing records remain distinct from measured zero.
+
 ## 4.5.0 (Build 75) - Reuse projects and chain selected tasks
 
 Use an existing project as a template with new IDs and deadline. Keep estimates and internal prerequisites without old bookings, reminders or focus history. Chain selected tasks in list order.

@@ -18,7 +18,7 @@ Last updated / 最后更新：2026-12-30
 
 计时间隔在本机计算。
 
-周承诺只记录周界、确认日、任务标识和分钟。保存在本地数据库或浏览器工作区及相应恢复副本中，不随交换 JSON 导出。合并保留本机承诺，替换工作区会重置。
+周承诺记录周界、确认日、任务标识和分钟。涉及项目时还记录项目标识、当时的成员任务标识与交付时刻，不另存项目名称。保存在本地数据库或浏览器工作区及相应恢复副本中，不随交换 JSON 导出。合并保留本机承诺，替换工作区会重置。
 
 批量录入在设备内解析，搜索范围存入本地视图。
 
@@ -128,7 +128,7 @@ The original stays in this browser until removed, replaced or site data is clear
 
 Timer gaps are calculated locally.
 
-Weekly commitments store week boundaries, capture dates, task IDs and minutes in the local database or browser workspace and its recovery copies. They do not travel in JSON transfers. Merging keeps local commitments and importing a replacement resets them.
+Weekly commitments store week boundaries, capture dates, task IDs and minutes in the local database or browser workspace and its recovery copies. When relevant, the snapshot also records project IDs, member task IDs and delivery times, without copying project names. They do not travel in JSON transfers. Merging keeps local commitments and importing a replacement resets them.
 
 Pasted lists are parsed locally. Saved views retain the selected search scope on this device.
 

@@ -1204,6 +1204,39 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         let minutes: Int
     }
     let items: [Item]
+    // The confirmation stores identifiers and deadlines only. Project names
+    // remain in the workspace and older snapshots need no backfill.
+    struct Baseline: Codable, Equatable, Sendable {
+        let id: UUID
+        let deadlineAt: Date
+        let members: [UUID]
+    }
+    let projects: [Baseline]?
+
+    private static func capture(_ tasks: [TaskItem], window: DateInterval) -> [Baseline]? {
+        let grouped = Dictionary(grouping: tasks.filter { !$0.isDeleted && $0.project != nil }) { $0.project!.id }
+        let rows = grouped.compactMap { id, members -> Baseline? in
+            guard let project = members.first?.project, members.contains(where: {
+                !$0.isCompleted || WeeklyReview.plannedMinutes($0, in: window) > 0 ||
+                    ($0.completedAt.map { $0 >= window.start && $0 < window.end } ?? false)
+            }) else { return nil }
+            return Baseline(id: id, deadlineAt: project.deadlineAt,
+                            members: members.map(\.id).sorted { $0.uuidString < $1.uuidString })
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        return rows.isEmpty ? nil : rows
+    }
+
+    private var validProjects: Bool {
+        var seen = Set<UUID>(), assigned = Set<UUID>()
+        for row in projects ?? [] {
+            guard seen.insert(row.id).inserted, DayStamp.supportsReminder(row.deadlineAt),
+                  (1...128).contains(row.members.count), row.members.allSatisfy({ assigned.insert($0).inserted }) else {
+                return false
+            }
+        }
+        return true
+    }
+
     let routines: [Routine]?
     var routineMinutes: Int { (routines ?? []).reduce(0) { $0 + $1.minutes } }
     var minutes: Int { items.reduce(routineMinutes) { $0 + $1.minutes } }
@@ -1235,6 +1268,7 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         self.end = end
         let window = DateInterval(start: start, end: end)
         items = Self.plan(tasks, in: window)
+        projects = Self.capture(tasks, window: window)
         guard includeRoutines else { routines = nil; return }
         routines = Planner.repeats(tasks, in: window, now: now, calendar: local).compactMap { hold -> Routine? in
             guard !hold.task.recurrenceFromCompletion, hold.start >= start,
@@ -1283,7 +1317,7 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
         let history = try JSONDecoder().decode([Self].self, from: Data(raw.utf8))
         guard history.count <= 4, Set(history.map(\.week)).count == history.count,
               history.allSatisfy({ snapshot in
-                  snapshot.validRoutines && DayStamp.isValid(snapshot.week) && DayStamp.isValid(snapshot.savedDay)
+                  snapshot.validProjects && snapshot.validRoutines && DayStamp.isValid(snapshot.week) && DayStamp.isValid(snapshot.savedDay)
                   && (518400.0...691200.0).contains(snapshot.end.timeIntervalSince(snapshot.start))
                   && Set(snapshot.items.map(\.id)).count == snapshot.items.count
                   && snapshot.items.allSatisfy { (1...TaskItem.maximumEstimatedMinutes).contains($0.minutes) }
@@ -1303,6 +1337,128 @@ struct WeeklyCommitment: Codable, Equatable, Identifiable, Sendable {
             return String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
         }
         NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+}
+
+// Weekly amounts use the selected week's boundaries. The outlook below is
+// deliberately live: only time still available in existing bookings counts.
+struct ProjectWeek: Identifiable, Sendable {
+    let id: UUID
+    let name: String?
+    let promised: Date?
+    let deadline: Date?
+    let committed: Int?
+    let latest: Int
+    let actual: Int?
+    let unbooked: Int?
+    let finish: Date?
+    let completed: Bool
+    let needsEstimate: Bool
+    let reviewBookings: Bool
+    var late: Bool { if let promised, let finish { return finish > promised }; return false }
+    var attention: Bool {
+        late || actual == nil || needsEstimate || reviewBookings ||
+            (name != nil && !completed && (latest == 0 || (unbooked ?? 0) > 0))
+    }
+
+    static func rows(tasks: [TaskItem], sessions: [FocusSession], saved: WeeklyCommitment?,
+                     current: [WeeklyCommitment.Item], seconds: [UUID: Int], interval: DateInterval, now: Date) -> [Self] {
+        let groups = Dictionary(grouping: tasks.filter { !$0.isDeleted && $0.project != nil }) { $0.project!.id }
+        let baselines = Dictionary(uniqueKeysWithValues: (saved?.projects ?? []).map { ($0.id, $0) })
+        guard !groups.isEmpty || !baselines.isEmpty else { return [] }
+        let original = Dictionary(uniqueKeysWithValues: (saved?.items ?? []).map { ($0.id, $0.minutes) })
+        let latest = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.minutes) })
+        let assigned = Set(baselines.values.flatMap(\.members))
+        var logged = [UUID: Int]()
+        for record in sessions { logged[record.taskID, default: 0] += record.durationSeconds }
+
+        // A double booking cannot justify a predicted completion time.
+        var overlaps = Set<UUID>(), previous: (UUID, Date)?
+        let spans = tasks.filter { !$0.isDeleted && !$0.isCompleted }.flatMap { task in
+            task.scheduleParts.filter { $0.end > now }.map { (task.id, $0) }
+        }.sorted { $0.1.startAt < $1.1.startAt }
+        for (id, part) in spans {
+            if let prior = previous, prior.1 > part.startAt {
+                overlaps.insert(prior.0)
+                overlaps.insert(id)
+            }
+            if previous == nil || part.end > previous!.1 { previous = (id, part.end) }
+        }
+
+        let ids = Set(groups.keys).union(baselines.keys)
+        return ids.compactMap { id -> Self? in
+            let group = groups[id] ?? [], plan = baselines[id]
+            let project = group.first?.project
+            let initial = plan.map { $0.members.reduce(0) { $0 + (original[$1] ?? 0) } }
+            let booked = group.reduce(0) { $0 + (latest[$1.id] ?? 0) }
+            // A moved task's sessions belong to its original project just once.
+            let members = (plan?.members ?? []) + group.map(\.id).filter { !assigned.contains($0) }
+            let records = members.compactMap { seconds[$0] }
+            let active = group.filter { !$0.isCompleted }
+            let lastDone = group.compactMap(\.completedAt).max()
+            guard plan != nil || booked > 0 || !records.isEmpty ||
+                  (!active.isEmpty && interval.start <= now && now < interval.end) ||
+                  (lastDone.map { $0 >= interval.start && $0 < interval.end } ?? false) else { return nil }
+
+            var uncovered = 0, revise = false, conflict = false
+            var finish: Date?
+            let steps = Dictionary(uniqueKeysWithValues: group.map { ($0.id, $0) })
+            for task in active {
+                let left = task.estimatedMinutes - (logged[task.id] ?? 0) / 60
+                if left <= 0 { revise = true }
+                let future = task.scheduleParts.filter { $0.end > now }
+                let reserved = future.reduce(0.0) { $0 + $1.end.timeIntervalSince(max(now, $1.startAt)) }
+                uncovered += max(0, left - Int(reserved / 60))
+                if overlaps.contains(task.id) { conflict = true }
+                guard let first = future.first, let last = future.last else { continue }
+                if let from = task.availableAt, from > first.startAt { conflict = true }
+                for predecessor in task.project?.requires ?? [] {
+                    guard let other = steps[predecessor] else { conflict = true; continue }
+                    if !other.isCompleted && (other.scheduleParts.last?.end ?? .distantFuture) > first.startAt {
+                        conflict = true
+                    }
+                }
+                finish = max(finish ?? last.end, last.end)
+            }
+            if uncovered > 0 || revise || conflict { finish = nil }
+            if active.isEmpty { finish = lastDone }
+            return Self(id: id, name: project?.name, promised: plan?.deadlineAt, deadline: project?.deadlineAt,
+                        committed: initial, latest: booked, actual: records.isEmpty ? nil : records.reduce(0, +),
+                        unbooked: project == nil ? nil : uncovered, finish: finish,
+                        completed: project != nil && active.isEmpty, needsEstimate: revise, reviewBookings: conflict)
+        }.sorted { a, b in
+            if a.attention != b.attention { return a.attention }
+            return a.id.uuidString < b.id.uuidString
+        }
+    }
+
+    func labels(in language: AppLanguage) -> (title: String, effort: String, outlook: String) {
+        let cn = language == .simplifiedChinese
+        func stamp(_ date: Date) -> String {
+            let calendar = DayStamp.gregorian(.current)
+            return DayStamp.string(date, calendar: calendar) + String(format: " %02d:%02d",
+                calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+        }
+        let title = name ?? (cn ? "原项目 " : "Former project ") + String(id.uuidString.prefix(8))
+        let initial = committed.map { DailyPlan.duration($0) } ?? (cn ? "未记录" : "Not saved")
+        let effort = [(cn ? "周承诺 " : "Committed ") + initial,
+                      latest == 0 ? (cn ? "该周未安排" : "No bookings for the week") :
+                        (cn ? "最新安排 " : "Latest ") + DailyPlan.duration(latest),
+                      (cn ? "实际专注 " : "Actual ") + WeeklyComparison.duration(actual, in: language)].joined(separator: " · ")
+        var parts = [String]()
+        if let promised { parts.append((cn ? "承诺交付 " : "Promised ") + stamp(promised)) }
+        if let deadline, deadline != promised { parts.append((cn ? "当前期限 " : "Current deadline ") + stamp(deadline)) }
+        if let finish {
+            let label = completed ? (cn ? "已完成 " : "Completed ") : (cn ? "预计 " : "Forecast ")
+            parts.append(label + stamp(finish))
+            if late { parts.append(cn ? "晚于承诺" : "After promise") }
+        } else if name != nil { parts.append(cn ? "暂无法预测" : "No forecast yet") }
+        if let unbooked, !completed, !needsEstimate || unbooked > 0 {
+            parts.append((cn ? "剩余未排 " : "Unbooked ") + DailyPlan.duration(unbooked))
+        }
+        if needsEstimate { parts.append(cn ? "请更新估时" : "Update estimate") }
+        if reviewBookings { parts.append(cn ? "请核对时段或依赖" : "Check bookings or dependencies") }
+        return (title, effort, parts.joined(separator: " · "))
     }
 }
 
@@ -1369,17 +1525,27 @@ struct WeeklyComparison: Sendable {
             totals.insert((cn ? "例行已记录 " : "Recorded on routines ") + Self.duration(breakdown.routineSeconds, in: language), at: 2)
         }
         let note = cn ? "按保存时的任务归类，显示当前完成状态。" : "Grouped by the saved plan. Status is current."
-        let lines = breakdown.rows.map { row in
+        var lines = breakdown.rows.map { row in
             let label = row.label(in: language)
             let plain = label.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let escaped = plain.map { "\\`*_{}[]()<>|~&".contains($0) ? "\\\($0)" : String($0) }.joined()
             return "- " + escaped + " — " + label.detail
+        }
+        if !projects.isEmpty {
+            lines += ["", cn ? "## 项目周复盘" : "## Project review", ""]
+            for project in projects {
+                let labels = project.labels(in: language)
+                let plain = labels.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let escaped = plain.map { "\\`*_{}[]()<>|~&".contains($0) ? "\\\($0)" : String($0) }.joined()
+                lines.append("- " + escaped + " — " + labels.effort + " · " + labels.outlook)
+            }
         }
         return (["# TaskDeck · \(title) · \(saved.week)", "", metrics.joined(separator: " · "), "",
                  totals.joined(separator: " · "), "", note, ""] + lines).joined(separator: "\n")
     }
 
     let breakdown: Breakdown?
+    let projects: [ProjectWeek]
     let saved: WeeklyCommitment?
     let latest: Int
     let actual: Int?
@@ -1387,7 +1553,7 @@ struct WeeklyComparison: Sendable {
     let added: Int
 
     init(weekStart: Date, history: [WeeklyCommitment], tasks: [TaskItem], sessions: [FocusSession],
-         calendar: Calendar = .current) {
+         calendar: Calendar = .current, now: Date = Date()) {
         let local = DayStamp.gregorian(calendar.timeZone)
         let week = DayStamp.string(weekStart, calendar: local)
         let snapshot = history.first { $0.week == week }
@@ -1403,6 +1569,8 @@ struct WeeklyComparison: Sendable {
             secondsByID[record.taskID, default: 0] += slice.durationSeconds
         }
         actual = secondsByID.isEmpty ? nil : secondsByID.values.reduce(0, +)
+        projects = ProjectWeek.rows(tasks: tasks, sessions: sessions, saved: snapshot, current: current,
+                                    seconds: secondsByID, interval: interval, now: now)
         guard let snapshot else { breakdown = nil; changes = []; added = 0; return }
         let original = Set(snapshot.items.map(\.id))
         let matched = snapshot.matchedRoutines(tasks)

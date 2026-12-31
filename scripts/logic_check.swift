@@ -39,6 +39,7 @@ struct LogicCheck {
         try checkSmartScheduleTransactions()
         try checkDailyReview()
         checkWeeklyReview()
+        try checkProjectWeeks()
         try checkWeeklyCommitments()
         checkQuickEntry()
         checkSlotSuggestions()
@@ -3932,6 +3933,49 @@ extension LogicCheck {
         // A skipped original still has its committed ID. Never count it twice.
         first.dueAt = day(1)
         precondition(plan.matchedRoutines([first])[first.id] == nil)
+    }
+
+    private static func checkProjectWeeks() throws {
+        let local = DayStamp.gregorian(.gmt)
+        let day = local.startOfDay(for: DayStamp.date("2027-03-01", calendar: local)!)
+        func at(_ hour: Int) -> Date { day.addingTimeInterval(Double(hour) * 3600) }
+        var task = TaskItem(direction: "", title: "Draft", estimatedMinutes: 60, dueAt: at(9), createdAt: day)
+        let id = UUID()
+        task.project = DeliveryProject(id: id, name: "Private", deadlineAt: at(10), requires: [])
+        let saved = WeeklyCommitment(tasks: [task], now: at(8), calendar: local)
+        let raw = String(decoding: try JSONEncoder().encode([saved]), as: UTF8.self)
+        let history = try WeeklyCommitment.decode(raw)
+        precondition(!raw.contains("Private") && history == [saved])
+        let zero = FocusSession(taskID: task.id, taskTitle: "", direction: "",
+                                startedAt: at(7), endedAt: at(7), durationSeconds: 0)
+        let logged = FocusSession(taskID: task.id, taskTitle: "", direction: "",
+                                  startedAt: at(6), endedAt: at(7), durationSeconds: 900)
+        func report(_ sessions: [FocusSession] = []) -> WeeklyComparison {
+            WeeklyComparison(weekStart: saved.start, history: history, tasks: [task], sessions: sessions,
+                             calendar: local, now: at(8))
+        }
+        precondition(report().projects.first?.actual == nil)
+        task.project?.deadlineAt = at(13)
+        task.dueAt = at(11)
+        let changed = report([zero])
+        let row = changed.projects[0]
+        precondition(row.committed == 60 && row.latest == 60 && row.actual == 0 && row.unbooked == 0)
+        precondition(row.promised == at(10) && row.deadline == at(13) && row.finish == at(12) && row.late)
+        precondition(changed.markdown(in: .english)!.contains("After promise"))
+        precondition(changed.markdown(in: .simplifiedChinese)!.contains("晚于承诺"))
+        task.dueAt = at(3)
+        let past = report([logged]).projects[0]
+        precondition(past.latest == 60 && past.unbooked == 45 && past.finish == nil)
+        task.dueAt = nil
+        let unplanned = report([logged]).projects[0]
+        precondition(unplanned.latest == 0 && unplanned.actual == 900 && unplanned.unbooked == 45)
+        task.project?.id = UUID()
+        let moved = report([logged]).projects
+        precondition(moved.count == 2 && moved.first { $0.id == id }?.actual == 900)
+        precondition(moved.first { $0.id != id }?.actual == nil && moved.first { $0.id != id }?.committed == nil)
+        let older = WeeklyComparison(weekStart: saved.start, history: [], tasks: [task], sessions: [],
+                                     calendar: local, now: at(8))
+        precondition(older.projects[0].committed == nil && older.projects[0].promised == nil)
     }
 
     private static func checkWeeklyCommitments() throws {

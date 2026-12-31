@@ -3594,6 +3594,38 @@ function openWeeklyReview() {
   }
   const tracked = seconds => seconds === null ? tr('Untracked','未计时') :
     seconds === 0 ? tr('0s','0秒') : exact(seconds);
+  function projectLabels(p) {
+    const title = p.name ?? (tr('Former project ','原项目 ')+p.id.slice(0,8));
+    const effort = [
+      tr('Committed ','周承诺 ')+(p.committed === null ? tr('Not saved','未记录') : minutes(p.committed)),
+      p.latest ? tr('Latest ','最新安排 ')+minutes(p.latest) : tr('No bookings for the week','该周未安排'),
+      tr('Actual ','实际专注 ')+tracked(p.actual)
+    ].join(' · ');
+    const outlook = [];
+    if (p.promised) outlook.push(tr('Promised ','承诺交付 ')+projectClock(p.promised));
+    if (p.deadline && p.deadline !== p.promised) outlook.push(tr('Current deadline ','当前期限 ')+projectClock(p.deadline));
+    if (p.finish) {
+      outlook.push((p.completed ? tr('Completed ','已完成 ') : tr('Forecast ','预计 '))+projectClock(p.finish));
+      if (p.late) outlook.push(tr('After promise','晚于承诺'));
+    } else if (p.name) outlook.push(tr('No forecast yet','暂无法预测'));
+    if (p.unbooked !== null && !p.completed && (!p.needsEstimate || p.unbooked > 0))
+      outlook.push(tr('Unbooked ','剩余未排 ')+minutes(p.unbooked));
+    if (p.needsEstimate) outlook.push(tr('Update estimate','请更新估时'));
+    if (p.reviewBookings) outlook.push(tr('Check bookings or dependencies','请核对时段或依赖'));
+    return [title,effort,outlook.join(' · ')];
+  }
+  function projectDetails(projects) {
+    if (!projects.length) return '';
+    const count = projects.filter(p=>p.attention).length;
+    return `<details class="weekEffort"><summary>${icon('down')}${tr('Project review · '+count+' to check','项目周复盘 · '+count+' 项待核对')}</summary>
+      <p>${tr('As of ','统计时间 ')+esc(projectClock(new Date().toISOString()))} · ${tr('Saved membership groups commitments and focus. Live forecasts and unbooked work use existing bookings and saved timers, without external calendars. Missing baselines stay unknown.',
+        '承诺与专注按保存时的项目归类。预测与剩余未排按当前时段和已存计时计算，未核对外部日历。未记录的承诺不回填。')}</p>
+      <div class="weekScroll">${projects.map(p=>{
+        const [title,effort,outlook] = projectLabels(p);
+        return `<div class="commitmentRow"><div><strong>${esc(title)}</strong><small>${esc(effort)}</small>
+          <small class="${p.attention?'projectLate':''}">${esc(outlook)}</small></div></div>`;
+      }).join('')}</div></details>`;
+  }
   function effortDetails(result) {
     const {saved,breakdown,actual,latest,committed} = result;
     if (!breakdown) return '';
@@ -3622,9 +3654,14 @@ function openWeeklyReview() {
         tr('Actual ','实际专注 ')+tracked(actual)
       ];
       if (result.routineMinutes) totals.push(tr('Projected routine ','预计例行 ')+minutes(result.routineMinutes));
+      const projects = result.projects.map(p=>{
+        const [title,effort,outlook] = projectLabels(p);
+        return '- '+markdownLine(title)+' — '+effort+' · '+outlook;
+      });
+      if (projects.length) projects.unshift('','## '+tr('Project review','项目周复盘'),'');
       const text = ['# TaskDeck · '+tr('Weekly plan comparison','周计划对照')+' · '+saved.week,'',
         totals.join(' · '),'',metrics.map(parts=>parts.join(' ')).join(' · '),'',note,'',
-        ...rows.map(([title,detail])=>'- '+markdownLine(title)+' — '+detail)].join('\n');
+        ...rows.map(([title,detail])=>'- '+markdownLine(title)+' — '+detail),...projects].join('\n');
       download('TaskDeck-Plan-'+saved.week+'.md',text+'\n','text/markdown;charset=utf-8');
     };
     return `<details class="weekEffort"><summary>${icon('down')}${result.routineMinutes ? tr('Original, routine and incidental focus','原任务、例行与临时投入') : tr('Committed and incidental focus','承诺内与临时投入')}</summary>
@@ -3662,6 +3699,7 @@ function openWeeklyReview() {
         '按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。')}</p>
       ${result.routineMinutes ? `<p>${tr('Commitment includes '+minutes(result.routineMinutes)+' of projected repeats. Latest counts existing tasks only.',
         '承诺含预计例行 '+minutes(result.routineMinutes)+'。最新安排只含已生成的任务。')}</p>` : ''}
+      ${projectDetails(result.projects)}
       ${effortDetails(result)}
       ${changes.length ? `<div class="weekScroll">${changes.map(comparisonRow).join('')}</div>` : ''}`;
     if (comparisonWeek === review.week && !saved) {
@@ -3673,6 +3711,8 @@ function openWeeklyReview() {
             ${tr('Include '+routineCount+' projected repeats','将 '+routineCount+' 次预计例行纳入承诺')} · ${minutes(projection)}</label>
             <small>${tr('Fixed repeats only. Completion-based repeats are excluded.','只含固定重复。按完成日重复的任务不计入预计。')}</small>
             <p id="commitmentSum" role="status"></p>` : ''}
+          ${proposed.projects?.length ? `<p>${tr('Includes membership IDs and deadlines for '+proposed.projects.length+' projects.',
+            '同时保存 '+proposed.projects.length+' 个项目的成员编号与交付时间。')}</p>` : ''}
           <p>${tr('Save once in this browser. Rescheduling will not rewrite this plan.',
               '本周仅保存一次，之后改期不会改写承诺。仅存于本浏览器。')}</p>
           <div class="shortcuts"><button type="button" class="small" data-week-action="cancel">${ui('Cancel')}</button>

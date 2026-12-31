@@ -3135,6 +3135,23 @@ function readCommitments(raw) {
     }
     const {week,savedDay,start,end} = row;
     const snapshot = {week,savedDay,start,end,items};
+    if (row.projects !== undefined) {
+      if (!Array.isArray(row.projects)) return undefined;
+      const assigned = new Set(), groups = new Set();
+      snapshot.projects = [];
+      for (const project of row.projects) {
+        if (!project || typeof project.id !== 'string' || !uuidPattern.test(project.id) || groups.has(project.id) ||
+            !Array.isArray(project.members) || !project.members.length || project.members.length > 128) return undefined;
+        groups.add(project.id);
+        try { if (!readReminder(project.deadlineAt)) return undefined; }
+        catch { return undefined; }
+        for (const member of project.members) {
+          if (typeof member !== 'string' || !uuidPattern.test(member) || assigned.has(member)) return undefined;
+          assigned.add(member);
+        }
+        snapshot.projects.push({id:project.id,deadlineAt:project.deadlineAt,members:[...project.members]});
+      }
+    }
     if (row.routines !== undefined) {
       if (!Array.isArray(row.routines)) return undefined;
       const dates = new Set();
@@ -3163,8 +3180,10 @@ export function removeSampleHistory(workspace) {
   workspace.commitments = readCommitments(history.flatMap(row => {
     const items = row.items.filter(item => !ids.has(item.id));
     const routines = row.routines?.filter(item => !ids.has(item.id));
-    return !items.length && !routines?.length && (row.items.length || row.routines?.length)
-      ? [] : [{...row,items,routines}];
+    const projects = row.projects?.map(project=>({...project,members:project.members.filter(id=>!ids.has(id))}))
+      .filter(project=>project.members.length);
+    return !items.length && !routines?.length && !projects?.length && (row.items.length || row.routines?.length || row.projects?.length)
+      ? [] : [{...row,items,routines,projects}];
   }));
 }
 
@@ -3252,6 +3271,15 @@ export function previewWeekPlan(deck, now = new Date(), includeRoutines = true) 
   const {week,next} = weekBounds(now);
   const start = +date(week), end = +date(next);
   const snapshot = {week,savedDay:dayKey(now),start,end,items:plannedInWindow(deck,start,end)};
+  // A week saves only IDs and deadlines, never task or project names.
+  const planned = new Set(snapshot.items.map(item=>item.id)), projects = [];
+  for (const [id,tasks] of weeklyProjectGroups(deck)) {
+    if (tasks.some(t=>!t.completedAt || planned.has(t.id) ||
+        (Date.parse(t.completedAt) >= start && Date.parse(t.completedAt) < end))) {
+      projects.push({id,deadlineAt:tasks[0].project.deadlineAt,members:tasks.map(t=>t.id).sort()});
+    }
+  }
+  if (projects.length) snapshot.projects = projects.sort((a,b)=>a.id < b.id ? -1 : 1);
   if (includeRoutines) {
     // Persist absolute local-day boundaries, so travel cannot move a forecast.
     snapshot.routines = repeatReservations(deck.tasks,{start,end},now)
@@ -3302,7 +3330,90 @@ export function confirmWeekPlan(workspace, expected, now = new Date()) {
   return true;
 }
 
-export function compareWeekPlan(workspace, week) {
+function weeklyProjectGroups(deck) {
+  const groups = new Map();
+  for (const task of deck.tasks) {
+    if (task.deletedAt || !task.project) continue;
+    if (!groups.has(task.project.id)) groups.set(task.project.id,[]);
+    groups.get(task.project.id).push(task);
+  }
+  return groups;
+}
+
+// Weekly minutes are historical. The outlook uses today's live bookings and
+// counts only their remaining duration, after deducting saved focus once.
+function projectWeeks(deck,saved,current,seconds,start,end,now) {
+  const groups = weeklyProjectGroups(deck);
+  const baselines = new Map((saved?.projects ?? []).map(p=>[p.id,p]));
+  if (!groups.size && !baselines.size) return [];
+  const assigned = new Set((saved?.projects ?? []).flatMap(p=>p.members));
+  const original = new Map((saved?.items ?? []).map(t=>[t.id,t.minutes]));
+  const latest = new Map(current.map(t=>[t.id,t.minutes]));
+  const logged = new Map();
+  for (const record of deck.focusSessions) {
+    logged.set(record.taskID,(logged.get(record.taskID) ?? 0)+record.durationSeconds);
+  }
+
+  const overlaps = new Set(), spans = [];
+  for (const task of deck.tasks) {
+    if (task.deletedAt || task.completedAt) continue;
+    for (const part of scheduleParts(task)) {
+      const from = Date.parse(part.startAt), to = from+part.minutes*60000;
+      if (to > now) spans.push({id:task.id,from,to});
+    }
+  }
+  let previous;
+  for (const span of spans.sort((a,b)=>a.from-b.from)) {
+    if (previous && previous.to > span.from) {
+      overlaps.add(previous.id);
+      overlaps.add(span.id);
+    }
+    if (!previous || span.to > previous.to) previous = span;
+  }
+
+  const rows = [];
+  for (const id of new Set([...groups.keys(),...baselines.keys()])) {
+    const group = groups.get(id) ?? [], plan = baselines.get(id), project = group[0]?.project;
+    const committed = plan ? plan.members.reduce((n,t)=>n+(original.get(t) ?? 0),0) : null;
+    const booked = group.reduce((n,t)=>n+(latest.get(t.id) ?? 0),0);
+    // Attribute focus to the saved project exactly once, even after a move.
+    const members = [...(plan?.members ?? []),...group.map(t=>t.id).filter(t=>!assigned.has(t))];
+    const actual = members.reduce((n,t)=>seconds.has(t) ? (n ?? 0)+seconds.get(t) : n,null);
+    const active = group.filter(t=>!t.completedAt);
+    const lastDone = Math.max(-Infinity,...group.filter(t=>t.completedAt).map(t=>Date.parse(t.completedAt)));
+    if (!plan && !booked && actual === null && !(active.length && start <= now && now < end) &&
+        !(start <= lastDone && lastDone < end)) continue;
+
+    let uncovered = 0, needsEstimate = false, reviewBookings = false, finish = -Infinity;
+    const steps = new Map(group.map(t=>[t.id,t]));
+    for (const task of active) {
+      const left = task.estimatedMinutes-Math.floor((logged.get(task.id) ?? 0)/60);
+      if (left <= 0) needsEstimate = true;
+      const future = scheduleParts(task).map(spanOf).filter(p=>p.to > now);
+      const reserved = future.reduce((n,p)=>n+p.to-Math.max(now,p.from),0);
+      uncovered += Math.max(0,left-Math.floor(reserved/60000));
+      if (overlaps.has(task.id)) reviewBookings = true;
+      if (!future.length) continue;
+      if (Date.parse(task.availableAt) > future[0].from) reviewBookings = true;
+      for (const prerequisite of task.project.requires) {
+        const other = steps.get(prerequisite);
+        if (!other || (!other.completedAt && (scheduleParts(other).map(spanOf).at(-1)?.to ?? Infinity) > future[0].from))
+          reviewBookings = true;
+      }
+      finish = Math.max(finish,future.at(-1).to);
+    }
+    if (uncovered || needsEstimate || reviewBookings) finish = -Infinity;
+    if (!active.length) finish = lastDone;
+    const late = !!plan && finish > Date.parse(plan.deadlineAt);
+    const attention = late || actual === null || needsEstimate || reviewBookings || !!(active.length && (!booked || uncovered));
+    rows.push({id,name:project?.name ?? null,promised:plan?.deadlineAt ?? null,deadline:project?.deadlineAt ?? null,
+      committed,latest:booked,actual,unbooked:project ? uncovered : null,finish:Number.isFinite(finish) ? iso(new Date(finish)) : null,
+      completed:!!project && !active.length,needsEstimate,reviewBookings,late,attention});
+  }
+  return rows.sort((a,b)=>Number(b.attention)-Number(a.attention) || (a.id < b.id ? -1 : 1));
+}
+
+export function compareWeekPlan(workspace, week, now = new Date()) {
   const {deck} = workspace;
   const history = readCommitments(workspace.commitments) ?? [];
   const saved = history.find(row=>row.week === week);
@@ -3320,6 +3431,7 @@ export function compareWeekPlan(workspace, week) {
     }
   }
   const result = {saved,latest:sum(current),actual,changes:[],added:0};
+  result.projects = projectWeeks(deck,saved,current,secondsByID,start,end,+now);
   if (!saved) return result;
   const tasks = new Map(deck.tasks.filter(t=>!t.deletedAt).map(t=>[t.id,t]));
   const original = new Set(saved.items.map(row=>row.id));

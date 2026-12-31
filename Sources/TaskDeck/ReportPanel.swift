@@ -1251,6 +1251,7 @@ private struct WeeklyCommitmentPanel: View {
                 let comparison = WeeklyComparison(weekStart: weeks[offset], history: history,
                                                   tasks: store.tasks, sessions: focus.sessions)
                 summary(comparison)
+                if !comparison.projects.isEmpty { projectDetails(comparison.projects) }
                 if let breakdown = comparison.breakdown {
                     effortDetails(breakdown, report: comparison)
                 }
@@ -1262,6 +1263,10 @@ private struct WeeklyCommitmentPanel: View {
                             .toggleStyle(.checkbox)
                         Text(language.text("仅含固定重复。按完成日重复的任务不计入预计。",
                                            "Fixed repeats only. Completion-based repeats are excluded."))
+                            .font(.caption).foregroundStyle(DeckTheme.muted)
+                    }
+                    if let count = forecast.projects?.count {
+                        Text(language.format("同时保存 %d 个项目的成员编号与交付时间。", "Includes membership IDs and deadlines for %d projects.", count))
                             .font(.caption).foregroundStyle(DeckTheme.muted)
                     }
                     Button {
@@ -1329,6 +1334,35 @@ private struct WeeklyCommitmentPanel: View {
         Text(language.text("按时段开始日统计，实际只含已保存的计时。多周标记表示多次承诺且仍未完成。",
                            "Blocks count by start date. Actual includes saved sessions. Repeat flags mark open tasks committed in multiple weeks."))
             .font(.caption).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func projectDetails(_ projects: [ProjectWeek]) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(language.text("统计时间 ", "As of ") + Date().formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
+                Text(language.text("承诺与专注按保存时的项目归类。预测与剩余未排按当前时段和已存计时计算，未核对外部日历。未记录的承诺不回填。",
+                                   "Saved membership groups commitments and focus. Live forecasts and unbooked work use existing bookings and saved timers, without external calendars. Missing baselines stay unknown."))
+                    .font(.caption).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(projects) { row in
+                            let labels = row.labels(in: language.current)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(labels.title).lineLimit(2).help(labels.title)
+                                Text(labels.effort).font(.caption.monospacedDigit())
+                                Text(labels.outlook).font(.caption.monospacedDigit())
+                                    .foregroundStyle(row.attention ? DeckTheme.warning : DeckTheme.muted)
+                            }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                            Divider()
+                        }
+                    }
+                }.frame(height: min(230, CGFloat(projects.count * 106)))
+            }.padding(.vertical, 5)
+        } label: {
+            Text(language.format("项目周复盘 · %d 项待核对", "Project review · %d to check", projects.filter(\.attention).count))
+                .font(.system(size: 13, weight: .medium))
+        }
     }
 
     private func effortDetails(_ breakdown: WeeklyComparison.Breakdown, report: WeeklyComparison) -> some View {
