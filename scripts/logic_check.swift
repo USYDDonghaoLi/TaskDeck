@@ -12,6 +12,7 @@ struct LogicCheck {
         try checkLegacyTaskMigration()
         try checkLegacyFocusMigration()
         try checkPreviousAppGroupDatabaseMigration()
+        checkProjectLoad()
         try checkSharedStorageMigration()
         try checkCorruptDatabaseProtection()
         try checkSchedulesAndWidgetCompletion()
@@ -1465,6 +1466,66 @@ struct LogicCheck {
         let backedUpRuntimeData = try Data(contentsOf: backupRoot.appendingPathComponent("focus-runtime-before-sqlite.json"))
         precondition(backedUpSessionsData == sessionsData)
         precondition(backedUpRuntimeData == runtimeData)
+    }
+
+    private static func checkProjectLoad() {
+        let local = DayStamp.gregorian(.gmt)
+        let day = local.startOfDay(for: DayStamp.date("2027-03-05", calendar: local)!)
+        func at(_ h: Int, _ m: Int = 0) -> Date { day.addingTimeInterval(Double(h * 60 + m) * 60) }
+        var items = ["A", "B"].map { name -> TaskItem in
+            var task = TaskItem(direction: "", title: name, estimatedMinutes: 90, createdAt: day)
+            task.project = DeliveryProject(id: UUID(), name: name, deadlineAt: at(11), requires: [])
+            return task
+        }
+        let ids = Set(items.compactMap { $0.project?.id })
+        var rules = ScheduleOptions()
+        rules.split = true
+        func check(_ busy: [DateInterval] = []) -> [ProjectLoad] {
+            ProjectLoad.compare(tasks: items, sessions: [], active: nil, ids: ids, now: at(8), startMinute: 540,
+                                endMinute: 720, busy: busy, calendar: local, rules: rules, focusUntil: nil)
+        }
+        let plans = check()
+        precondition(plans.count == 2 && plans[0].rows.first?.id != plans[1].rows.first?.id)
+        precondition(plans.allSatisfy { $0.shortage == 60 && $0.rows.map(\.finish) == [at(10,30),at(12)] })
+        items[0].dueAt = at(9)
+        items[1].dueAt = at(9)
+        precondition(check().first?.shortage == 60)
+        items[0].scheduleLocked = true
+        precondition(check().allSatisfy { option in
+            option.rows.first { $0.id == items[0].project?.id }?.finish == at(10,30)
+        })
+        items[0].scheduleLocked = false
+        items.append(TaskItem(direction: "", title: "External", estimatedMinutes: 15, dueAt: at(9), createdAt: day))
+        precondition(check().first?.shortage == 75)
+        items.removeLast()
+        rules.workHours.buffer = 15
+        precondition(check([DateInterval(start: at(9), end: at(9,15))]).first?.shortage == 90)
+        rules.workHours.days[4] = "-"
+        precondition(check().first?.shortage == 180)
+        items[0].project?.requires = [UUID()]
+        precondition(check().allSatisfy { $0.shortage == nil && $0.reason == "blocked" && $0.rows.isEmpty })
+
+        // Preserve a started project's independent sibling from the first trial.
+        items[0].project?.requires = []
+        items[0].dueAt = nil
+        items[1].project?.deadlineAt = at(12)
+        items[1].estimatedMinutes = 60
+        items[1].dueAt = at(7)
+        items[1].plannedBlocks = [ScheduledPart(startAt: at(7), minutes: 30), ScheduledPart(startAt: at(9), minutes: 30)]
+        var sibling = TaskItem(direction: "", title: "Independent", estimatedMinutes: 30, dueAt: at(10), createdAt: day)
+        sibling.project = items[1].project
+        var next = TaskItem(direction: "", title: "Successor", estimatedMinutes: 15, dueAt: at(9,30), createdAt: day)
+        next.project = items[1].project
+        next.project?.requires = [items[1].id]
+        items += [sibling, next]
+        let session = FocusSession(taskID: items[1].id, taskTitle: "", direction: "",
+                                   startedAt: at(7), endedAt: at(7,30), durationSeconds: 1800)
+        let repairs = ProjectLoad.compare(tasks: items, sessions: [session], active: nil, ids: ids,
+                                          now: at(8), startMinute: 540, endMinute: 720, busy: [],
+                                          calendar: local, rules: ScheduleOptions(split: true), focusUntil: nil)
+        precondition(repairs.count == 2 && repairs[0].shortage == 0 && repairs[1].shortage == 45)
+        precondition(repairs[0].rows.map(\.finish) == [at(11),at(11,45)])
+        precondition(repairs[1].rows.map(\.finish) == [at(10,30),at(11,45)])
     }
 
     @MainActor

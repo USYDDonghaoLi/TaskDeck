@@ -14,6 +14,7 @@ import {newDeck, isWaiting, deadlineBeforeAvailability, repeatReservations, repe
   defaultWorkHours, parseWorkHours, workWindows,
   plannerDays, plannerBounds, plannerSlot, plannerInstant, plannerSuggestion, plannerFits, planBlocks, plannerConflicts, repeatMoveReview, movePlan, previewBudgetMoves, smartPreview, affectedBookings, scheduleContext, scheduleDefaults, scheduleParts, scheduleMoves, applySmartPlan, undoSmartPlan,
   previewCapture, applyCapture, undoCapture, searchTasks,
+  compareProjectLoad,
   projectBlocked, saveProject, previewDelivery, applyDelivery, undoDelivery,
   parseQuickEntry, correctQuickTime, unresolvedQuickTime, quickTemplates, slotSuggestions, reviseRemaining, priorityFilters, dateFilters, parseSavedViews, matchesTaskFilters} from './model.mjs';
 import {readLanguage, selectLanguage, tr, t, bindShell} from './i18n.mjs';
@@ -223,6 +224,7 @@ function refreshWorkspace() {
     clearRecordUndo();
     if (deferred) {
       pendingRefresh = true;
+      $('#loadResults')?.replaceChildren();
       suspendReminders();
       if (modal.open) error(draftWarning);
       return warn(latest === null ? 'This workspace was cleared elsewhere. Export a copy before reloading.' : draftWarning);
@@ -4178,6 +4180,63 @@ function projectError(message) {
   $('#formError')?.scrollIntoView({block:'nearest'});
 }
 
+function projectCapacity(list, group, hours) {
+  const title = tr('Project capacity','多项目负荷');
+  const form = dialog(title,`<section class="projectPanel">
+    <p>${tr('Select commitments to compare. Only their movable future blocks are reconsidered. Other bookings stay reserved. Neither trial changes your calendar.',
+      '勾选本次一起试排的承诺。只重排所选项目的未来可移动时段，保留其他占用。两个方案分别计算，均不写入日程。')}</p>
+    <div class="projectRows">${list.map(p=>`<div class="projectStep">
+      <label class="inline"><input type="checkbox" name="commitment" value="${esc(p.id)}" checked>${esc(p.name)}</label>
+      <time>${projectClock(p.deadlineAt)}</time></div>`).join('')}</div>
+    <p>${tr('Select at least two projects. The gap totals the work remaining at each deadline.',
+      '至少选择两个项目。缺口为各项目到期时未排完的工时之和。')}${reviewScope()}</p>
+    <div class="projectActions">
+      <button type="button" class="small" id="loadBack">${tr('Back','返回')}</button>
+      <button type="submit" class="primary">${tr('Compare orders','比较两种顺序')}</button>
+    </div>
+    <div class="projectChoices" id="loadResults" aria-live="polite"></div>
+  </section>`,null,data=>{
+    if (pendingRefresh) return projectError(draftWarning);
+    const selected = data.getAll('commitment');
+    const output = $('#loadResults');
+    output.replaceChildren();
+    $('#formError').textContent = '';
+    if (selected.length < 2) return projectError(tr('Select at least two projects.','请至少选择两个项目。'));
+    const [start,end,rules] = hours;
+    const plans = compareProjectLoad(state.deck,selected,new Date(),start,end,calendarIntervals,rules,currentFocusEnd());
+    if (!plans.length) return projectError(draftWarning);
+    const reasons = {
+      blocked:tr('Check prerequisites.','请检查前置任务。'),
+      estimate:tr('Update work left.','请更新剩余工时。'),
+      active:tr('Finish the project timer first.','请先结束项目计时。'),
+      locked:tr('Review locked and ongoing blocks.','请检查固定和进行中的时段。'),
+      review:tr('Check earlier blocks and focus time.','请核对已排时段和专注记录。'),
+      bounds:tr('Check the 14-day horizon.','请检查 14 天试排范围。')
+    };
+    output.innerHTML = plans.map((result,i)=>{
+      const heading = i ? tr('B · Different first project','B · 调整先后') : tr('A · Deadline order','A · 按交付时间');
+      const failure = reasons[result.reason] || tr('No complete plan found. Review your hours or deadline.','没有找到完整方案，请检查时段或期限。');
+      if (result.failed) return `<article><h3>${heading}</h3><strong class="projectLate">${esc(result.failed.name)}</strong><p>${failure}</p></article>`;
+      const gap = result.shortage;
+      return `<article><h3>${heading}</h3><strong class="${gap?'projectLate':'projectStatus'}">
+        ${gap?tr('Total gap ','合计缺 ')+minutes(gap):tr('All on time','全部按时')}</strong>
+        <ol class="projectRows">${result.rows.map(row=>`<li class="projectBlock">
+          <strong>${esc(row.project.name)}</strong>
+          <time>${tr('Due ','交付 ')}${projectClock(row.project.deadlineAt)}</time>
+          <time>${tr('Finish ','预计 ')}${projectClock(row.finish)}</time>
+          ${row.shortage?`<small class="projectLate">${tr('Gap ','到期还差 ')}${minutes(row.shortage)}</small>`:''}
+        </li>`).join('')}</ol></article>`;
+    }).join('');
+    const stamp = document.createElement('small');
+    stamp.textContent = tr('Compared at ','比较时间 ')+projectClock(new Date().toISOString());
+    stamp.style.gridColumn = '1 / -1';
+    output.prepend(stamp);
+    output.scrollIntoView({block:'nearest'});
+  });
+  form.onchange = () => { $('#loadResults').replaceChildren(); $('#formError').textContent = ''; };
+  $('#loadBack').onclick = () => openProjects(group.id,hours);
+}
+
 function projectTasks(id) {
   const samples = new Set(state.samples);
   return state.deck.tasks.filter(t => !t.deletedAt && !samples.has(t.id) && t.recurrence === 'none'
@@ -4253,6 +4312,7 @@ function openProjects(id = null, hours = projectHours(), status = '') {
     return;
   }
 
+  const openCommitments = list.filter(p => p.tasks.some(t => !t.completedAt));
   const remaining = group.tasks.filter(t => !t.completedAt);
   const done = group.tasks.length - remaining.length;
   const byID = new Map(group.tasks.map(t=>[t.id,t]));
@@ -4282,6 +4342,7 @@ function openProjects(id = null, hours = projectHours(), status = '') {
       <div class="projectMeta"><span>${tr('Due','交付')} <time>${projectClock(group.deadlineAt)}</time></span>
         <span>${done} / ${group.tasks.length} ${tr('done','完成')}</span></div>
       <progress max="${group.tasks.length}" value="${done}" aria-label="${tr('Progress','进度')}"></progress>
+      ${openCommitments.length >= 2 ? `<button type="button" class="small" id="reviewCapacity">${tr('Check project capacity','检查多项目负荷')}</button>` : ''}
       <ul class="projectRows">${rows.map(r=>r.html).join('')}</ul>
       ${remaining.length ? `<div class="projectBasics">
         <label class="inline"><input type="checkbox" name="useWorkHours" ${rule.override?'':'checked'}>
@@ -4325,6 +4386,12 @@ function openProjects(id = null, hours = projectHours(), status = '') {
   $('#projectPick').onchange = e => openProjects(e.target.value,hours);
   $('#newProject').onclick = () => editProject(null,hours);
   $('#editProject').onclick = () => editProject(group,hours);
+  const capacity = $('#reviewCapacity');
+  if (capacity) capacity.onclick = () => {
+    if (pendingRefresh) return projectError(draftWarning);
+    try { projectCapacity(openCommitments,group,remaining.length ? readProjectHours(form,hours) : hours); }
+    catch (err) { projectError(err.message); }
+  };
   const undoButton = $('#undoDelivery');
   if (undoButton) undoButton.onclick = async () => {
     if (pendingRefresh || deliveryUndo?.id !== group.id) return projectError(draftWarning);

@@ -2,6 +2,10 @@
 
 All notable TaskDeck changes are recorded here. Version numbers follow semantic versioning, while `CFBundleVersion` uses a monotonically increasing integer.
 
+## 4.3.0 (Build 73) - Compare competing projects against one calendar
+
+Select open projects to compare two orders over shared capacity. Check individual and total shortfalls around locked time, other bookings and busy intervals. This comparison is read-only.
+
 ## 4.2.0 (Build 72) - Replan remaining work without rewriting history
 
 Keep started blocks and recorded focus while replanning remaining work and affected successors. Stop project timers and review unaccounted past blocks first. Undo is limited to changes that have not started.

@@ -2203,6 +2203,115 @@ private struct PlannerTimeline: View {
     }
 }
 
+private struct ProjectLoadSheet: View {
+    let projects: [DeliveryProject]
+    let review: (Set<UUID>) -> [ProjectLoad]
+    let reason: (String) -> String
+    @EnvironmentObject private var language: LanguageStore
+    @EnvironmentObject private var focus: FocusStore
+    @EnvironmentObject private var store: TaskStore
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var availability = CalendarAvailability.shared
+    @State private var selected = Set<UUID>()
+    @State private var options: [ProjectLoad]?
+    @State private var comparedAt = Date()
+    private var calendar: Calendar { DayStamp.gregorian(.current) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(language.text("多项目负荷", "Project capacity"), systemImage: "square.stack.3d.up").font(.headline)
+                Spacer()
+                Button(language.text("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text(language.text("勾选本次一起试排的承诺。只重排所选项目的未来可移动时段，保留其他占用。两个方案分别计算，均不写入日程。",
+                               "Select commitments to compare. Only their movable future blocks are reconsidered. Other bookings stay reserved. Neither trial changes your calendar."))
+                .font(.callout).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(projects, id: \.id) { p in
+                        Toggle(isOn: Binding(get: { selected.contains(p.id) }, set: { checked in
+                            if checked { selected.insert(p.id) } else { selected.remove(p.id) }
+                            options = nil
+                        })) {
+                            HStack {
+                                Text(p.name).lineLimit(2)
+                                Spacer()
+                                Text(PlannerText.stamp(p.deadlineAt, calendar: calendar))
+                                    .monospacedDigit().foregroundStyle(DeckTheme.muted)
+                            }
+                        }
+                    }
+                }.padding(.trailing, 8)
+            }.frame(maxHeight: 134)
+            HStack {
+                Text(language.text("至少选择两个项目", "Select at least two projects"))
+                    .font(.caption).foregroundStyle(DeckTheme.muted)
+                Spacer()
+                Button(language.text("比较两种顺序", "Compare orders")) { comparedAt = Date(); options = review(selected) }
+                    .buttonStyle(.borderedProminent).tint(DeckTheme.cyan).foregroundStyle(DeckTheme.void)
+                    .disabled(selected.count < 2)
+            }
+            Divider()
+            ScrollView {
+                if let options {
+                    Text(language.text("比较时间 ", "Compared at ") + PlannerText.stamp(comparedAt, calendar: calendar))
+                        .font(.caption).foregroundStyle(DeckTheme.muted)
+                    if options.isEmpty {
+                        Text(language.text("任务或日历已变更，请返回并检查后重试。", "Check tasks and calendar access before trying again."))
+                    } else {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(options.indices, id: \.self) { i in
+                                card(options[i], first: i == 0)
+                            }
+                        }
+                    }
+                } else {
+                    Text(language.text("先按交付时间试排，再试着把另一项目放在最前。缺口为各项目到期时未排完的工时之和。",
+                                       "Compare deadline order with a different first project. The gap totals the work remaining at each deadline."))
+                        .foregroundStyle(DeckTheme.muted)
+                }
+            }.frame(maxHeight: .infinity)
+        }
+        .padding(18)
+        .frame(width: min(710, max(560, (NSScreen.main?.visibleFrame.width ?? 820) - 100)),
+               height: min(600, max(420, (NSScreen.main?.visibleFrame.height ?? 720) - 100)))
+        .background(DeckTheme.void).foregroundStyle(DeckTheme.text)
+        .onAppear { selected = Set(projects.map(\.id)) }
+        .onChange(of: store.tasks) { _ in options = nil }
+        .onChange(of: focus.sessions) { _ in options = nil }
+        .onChange(of: focus.active) { _ in options = nil }
+        .onChange(of: availability.revision) { _ in options = nil }
+    }
+
+    private func card(_ result: ProjectLoad, first: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(first ? language.text("A · 按交付时间", "A · Deadline order") :
+                    language.text("B · 调整先后", "B · Different first project")).fontWeight(.semibold)
+            if let failed = result.failed {
+                Text(failed.name).foregroundStyle(DeckTheme.warning)
+                Text(reason(result.reason ?? "capacity")).font(.callout)
+            } else if let gap = result.shortage {
+                Text(gap == 0 ? language.text("全部按时", "All on time") :
+                     language.text("合计缺 ", "Total gap ") + DailyPlan.duration(gap))
+                    .font(.headline).foregroundStyle(gap > 0 ? DeckTheme.warning : DeckTheme.cyan)
+                ForEach(result.rows) { row in
+                    Divider()
+                    Text(row.project.name).fontWeight(.medium)
+                    Text(language.text("交付 ", "Due ") + PlannerText.stamp(row.project.deadlineAt, calendar: calendar))
+                        .font(.caption).foregroundStyle(DeckTheme.muted)
+                    Text(language.text("预计 ", "Finish ") + PlannerText.stamp(row.finish, calendar: calendar)).font(.caption)
+                    if row.shortage > 0 {
+                        Text(language.text("到期还差 ", "Gap ") + DailyPlan.duration(row.shortage))
+                            .foregroundStyle(DeckTheme.warning).font(.callout)
+                    }
+                }
+            }
+        }.padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 // Project definitions and proposed bookings stay separate. Changing a draft
 // never writes task dates, and the previous preview cannot be applied to it.
 private struct DeliveryDraft: Equatable {
@@ -2256,6 +2365,11 @@ struct DeliveryProjectsView: View {
     @State private var useWorkHours = true
     @State private var blockMinimum = 15
     @State private var preview: DeliveryPreview?
+    @State private var checkingLoad = false
+    private var openCommitments: [DeliveryProject] {
+        let ids = Set(snapshot.filter { !$0.isDeleted && !$0.isCompleted }.compactMap { $0.project?.id })
+        return projects.filter { ids.contains($0.id) }
+    }
     @State private var rollback: DeliveryUndo?
     @State private var message = ""
     @State private var failed = false
@@ -2535,6 +2649,19 @@ struct DeliveryProjectsView: View {
                                            "Check when the project could finish. If moving another booking helps, compare both plans."))
                     }
                 }.padding(.trailing, 6).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if openCommitments.count >= 2 {
+                Button(language.text("检查多项目负荷", "Check project capacity")) { checkingLoad = true }
+                    .disabled(stale || dirty || start >= end)
+                    .sheet(isPresented: $checkingLoad) {
+                        ProjectLoadSheet(projects: openCommitments, review: { ids in
+                            guard !stale, let spans = busy() else { return [] }
+                            return ProjectLoad.compare(tasks: snapshot, sessions: focus.sessions, active: focus.active,
+                                                       ids: ids, now: Date(), startMinute: start, endMinute: end,
+                                                       busy: spans, calendar: calendar, rules: deliveryRules,
+                                                       focusUntil: focus.runningGoalEnd)
+                        }, reason: reason)
+                    }
             }
             Button { predict() } label: {
                 Text(language.text("试排项目", "Preview delivery")).frame(maxWidth: .infinity)

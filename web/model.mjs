@@ -3115,6 +3115,73 @@ function plannedInWindow(deck, start, end) {
   return items.sort((a,b)=>a.id.localeCompare(b.id));
 }
 
+// Repairs may move only started steps and their open successors. Use
+// identical membership for the shared pool and each project's own forecast.
+function deliveryRepairTargets(pending,instant,recorded) {
+  const started = pending.filter(t=>Date.parse(t.dueAt) < instant);
+  if (!started.some(t=>t.plannedBlocks.length || recorded.has(t.id) || spanOf(scheduleParts(t)[0]).to > instant))
+    return new Set();
+  const successors = new Map();
+  for (const task of pending) {
+    for (const prior of task.project.requires) {
+      if (!successors.has(prior)) successors.set(prior,[]);
+      successors.get(prior).push(task.id);
+    }
+  }
+  const affected = new Set(started.map(t=>t.id));
+  for (const id of affected) {
+    for (const next of successors.get(id) ?? []) affected.add(next);
+  }
+  return affected;
+}
+
+// Compare project orders against one pool of minutes, without editing the deck.
+export function compareProjectLoad(deck, ids, now, startMinute, endMinute, busy, rules, focusUntil) {
+  const selected = new Set(ids), projects = new Map();
+  for (const task of deck.tasks) {
+    if (!task.completedAt && !task.deletedAt && selected.has(task.project?.id))
+      projects.set(task.project.id, task.project);
+  }
+  const order = [...projects.values()].sort((a,b) =>
+    Date.parse(a.deadlineAt)-Date.parse(b.deadlineAt) || (a.id < b.id ? -1 : 1));
+  if (order.length < 2 || projects.size !== selected.size) return [];
+
+  const preserved = new Set(), recorded = new Set(deck.focusSessions.map(s=>s.taskID));
+  for (const project of order) {
+    const pending = deck.tasks.filter(t=>!t.deletedAt && !t.completedAt && t.project?.id === project.id);
+    const targets = deliveryRepairTargets(pending,+now,recorded);
+    if (targets.size) for (const task of pending) if (!targets.has(task.id)) preserved.add(task.id);
+  }
+
+  function trial(sequence) {
+    // Unselected and locked bookings still occupy time. Keep started work.
+    const tasks = deck.tasks.map(t => {
+      if (!selected.has(t.project?.id) || t.completedAt || t.deletedAt ||
+          preserved.has(t.id) || t.scheduleLocked || t.id === deck.activeFocus?.taskID) return t;
+      const kept = scheduleParts(t).filter(p => Date.parse(p.startAt) < +now);
+      return {...t,dueAt:kept[0]?.startAt ?? null,plannedBlocks:kept};
+    });
+    const rows = [];
+    for (const project of sequence) {
+      for (let i=0; i<tasks.length; i++) {
+        if (deck.tasks[i].project?.id === project.id) tasks[i] = deck.tasks[i];
+      }
+      const choice = deliveryForecast({...deck,tasks},project.id,now,startMinute,endMinute,busy,rules,focusUntil,true)[0];
+      if (!choice?.finish || choice.reason) return {rows:[],shortage:null,failed:project,reason:choice?.reason ?? 'capacity'};
+      rows.push({project,finish:choice.finish,shortage:choice.shortage});
+      for (let i=0; i<tasks.length; i++) {
+        const parts = choice.parts[tasks[i].id];
+        if (parts?.length) tasks[i] = {...tasks[i],dueAt:parts[0].startAt,plannedBlocks:parts};
+      }
+    }
+    return {rows,shortage:rows.reduce((sum,r)=>sum+r.shortage,0),failed:null,reason:null};
+  }
+  const base = trial(order);
+  const delayed = base.rows.filter(r=>r.shortage>0).sort((a,b)=>b.shortage-a.shortage)[0]?.project;
+  const lead = [base.failed,delayed,order.at(-1)].find(p=>p && p.id!==order[0].id);
+  return [base,trial([lead,...order.filter(p=>p.id!==lead.id)])];
+}
+
 export function previewWeekPlan(deck, now = new Date(), includeRoutines = true) {
   const {week,next} = weekBounds(now);
   const start = +date(week), end = +date(next);
@@ -3281,11 +3348,9 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
   const ready = new Set(members.filter(t => t.completedAt).map(t => t.id));
   const ids = new Set(pending.map(t => t.id)), ordered = [];
   // A missed standalone start can move. Replan a started project in place.
-  const repairing = pending.some(task => scheduleParts(task).some(part => {
-    const {from,to} = spanOf(part);
-    return from < instant && (task.plannedBlocks.length || to > instant || seconds.has(task.id));
-  }));
-  const history = new Map(), affected = new Set(), ongoing = [];
+  const affected = deliveryRepairTargets(pending,instant,seconds);
+  const repairing = affected.size > 0;
+  const history = new Map(), ongoing = [];
   const unsorted = pending.slice().sort(byID);
   while (unsorted.length) {
     const index = unsorted.findIndex(t => t.project.requires.every(prior => ready.has(prior)));
@@ -3304,7 +3369,6 @@ export function deliveryForecast(deck, id, now, startMinute, endMinute, busy = [
     if (current) ongoing.push(spanOf(current));
     const elapsed = prefix.reduce((sum,p) => sum+p.minutes,0) - liveMinutes;
     if (elapsed > Math.floor(recorded/60) || (prefix.length && requires.length)) return [failure('review')];
-    if (prefix.length || requires.some(prior => affected.has(prior))) affected.add(task.id);
     const keep = task.scheduleLocked || (repairing && !affected.has(task.id) && future.length);
     const minutes = task.estimatedMinutes - Math.floor(recorded/60) - liveMinutes;
     if (task.scheduleLocked && !future.length && minutes > 0) return [failure('locked')];

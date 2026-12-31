@@ -1438,6 +1438,86 @@ struct WeeklyComparison: Sendable {
     }
 }
 
+// Compare two provisional orders, with a single shared pool of minutes.
+// A trial is a value copy. No proposed time is written to the user's tasks.
+struct ProjectLoad {
+    struct Row: Identifiable {
+        var id: UUID { project.id }
+        let project: DeliveryProject
+        let finish: Date
+        let shortage: Int
+    }
+
+    let rows: [Row]
+    let failed: DeliveryProject?
+    let reason: String?
+    var shortage: Int? { failed == nil ? rows.reduce(0) { $0 + $1.shortage } : nil }
+
+    static func compare(tasks: [TaskItem], sessions: [FocusSession], active: ActiveFocus?, ids: Set<UUID>,
+                        now: Date, startMinute: Int, endMinute: Int, busy: [DateInterval],
+                        calendar: Calendar, rules: ScheduleOptions, focusUntil: Date?) -> [Self] {
+        var seen = Set<UUID>()
+        let order = tasks.compactMap { task -> DeliveryProject? in
+            guard !task.isCompleted, !task.isDeleted, let project = task.project, ids.contains(project.id),
+                  seen.insert(project.id).inserted else { return nil }
+            return project
+        }.sorted { a, b in
+            a.deadlineAt == b.deadlineAt ? a.id.uuidString < b.id.uuidString : a.deadlineAt < b.deadlineAt
+        }
+        guard order.count >= 2, seen == ids else { return [] }
+
+        let recorded = Set(sessions.map(\.taskID))
+        var preserved = Set<UUID>()
+        for project in order {
+            let pending = tasks.filter { !$0.isDeleted && !$0.isCompleted && $0.project?.id == project.id }
+            let targets = DeliveryPlanner.repairTargets(pending, now: now, recorded: recorded.contains)
+            if !targets.isEmpty {
+                for task in pending where !targets.contains(task.id) { preserved.insert(task.id) }
+            }
+        }
+
+        func trial(_ sequence: [DeliveryProject]) -> Self {
+            var simulated = tasks
+            // Release only movable future reservations for selected projects.
+            // Unselected work and locks stay in the forecast from the start.
+            for i in simulated.indices {
+                let task = simulated[i]
+                guard let project = task.project, ids.contains(project.id), !task.scheduleLocked,
+                      !preserved.contains(task.id), !task.isCompleted, !task.isDeleted,
+                      active?.taskID != task.id else { continue }
+                let kept = task.scheduleParts.filter { $0.startAt < now }
+                simulated[i].dueAt = kept.first?.startAt
+                simulated[i].plannedBlocks = kept
+            }
+            var rows = [Row]()
+            for project in sequence {
+                // Restore this project's original plan for its own forecast,
+                // including the exact duration of any work already in progress.
+                for i in simulated.indices where tasks[i].project?.id == project.id { simulated[i] = tasks[i] }
+                let choice = DeliveryPlanner.forecast(tasks: simulated, sessions: sessions, active: active, id: project.id,
+                                                     now: now, startMinute: startMinute, endMinute: endMinute, busy: busy,
+                                                     calendar: calendar, rules: rules, focusUntil: focusUntil, baseOnly: true).first
+                guard let choice, let finish = choice.finish, choice.reason == nil else {
+                    return Self(rows: [], failed: project, reason: choice?.reason ?? "capacity")
+                }
+                rows.append(Row(project: project, finish: finish, shortage: choice.shortage))
+                for i in simulated.indices {
+                    if let parts = choice.parts[simulated[i].id], let first = parts.first {
+                        simulated[i].dueAt = first.startAt
+                        simulated[i].plannedBlocks = parts
+                    }
+                }
+            }
+            return Self(rows: rows, failed: nil, reason: nil)
+        }
+
+        let base = trial(order)
+        let delayed = base.rows.filter { $0.shortage > 0 }.max { $0.shortage < $1.shortage }?.project
+        let lead = [base.failed, delayed].compactMap { $0 }.first { $0.id != order[0].id } ?? order[order.count - 1]
+        return [base, trial([lead] + order.filter { $0.id != lead.id })]
+    }
+}
+
 struct DeliveryOption: Equatable {
     let parts: [UUID: [ScheduledPart]]
     let finish: Date?
@@ -1453,6 +1533,26 @@ struct DeliveryOption: Equatable {
 
 // Calendar buffers apply to calendar events only, not the separate running timer hold.
 enum DeliveryPlanner {
+    // Both the shared pool and each forecast must reserve independent
+    // siblings from the outset. Only started steps and their successors move.
+    fileprivate static func repairTargets(_ pending: [TaskItem], now: Date,
+                                          recorded: (UUID) -> Bool) -> Set<UUID> {
+        let started = pending.filter { ($0.dueAt ?? .distantFuture) < now }
+        guard started.contains(where: {
+            !$0.plannedBlocks.isEmpty || recorded($0.id) || ($0.scheduleParts.first?.end ?? .distantPast) > now
+        }) else { return [] }
+        var successors = [UUID: [UUID]]()
+        for task in pending {
+            for prior in task.project?.requires ?? [] { successors[prior, default: []].append(task.id) }
+        }
+        var stack = started.map(\.id)
+        var affected = Set(stack)
+        while let id = stack.popLast() {
+            for next in successors[id] ?? [] where affected.insert(next).inserted { stack.append(next) }
+        }
+        return affected
+    }
+
     private struct Step {
         let id: UUID
         let requires: [UUID]
@@ -1611,12 +1711,9 @@ enum DeliveryPlanner {
         let ids = Set(pending.map(\.id))
         // A missed standalone start can be moved. A split, a live booking or
         // recorded work needs a repair that retains the original time line.
-        let repairing = pending.contains { task in
-            task.scheduleParts.contains { part in
-                part.startAt < now && (!task.plannedBlocks.isEmpty || part.end > now || seconds[task.id] != nil)
-            }
-        }
-        var history = [UUID: [ScheduledPart]](), affected = Set<UUID>()
+        let affected = repairTargets(pending, now: now) { seconds[$0] != nil }
+        let repairing = !affected.isEmpty
+        var history = [UUID: [ScheduledPart]]()
         var ongoing = [ScheduledPart]()
         var ordered = [Step]()
         while !unsorted.isEmpty {
@@ -1637,7 +1734,6 @@ enum DeliveryPlanner {
             if let current { ongoing.append(current) }
             let elapsed = prefix.reduce(0) { $0 + $1.minutes } - liveMinutes
             guard elapsed <= recorded / 60, prefix.isEmpty || requires.isEmpty else { return [.failure("review")] }
-            if !prefix.isEmpty || requires.contains(where: affected.contains) { affected.insert(task.id) }
             let keep = task.scheduleLocked || (repairing && !affected.contains(task.id) && !future.isEmpty)
             let work = task.estimatedMinutes - recorded / 60 - liveMinutes
             if task.scheduleLocked && future.isEmpty && work > 0 { return [.failure("locked")] }
